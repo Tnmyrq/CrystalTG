@@ -3,7 +3,7 @@
   "parent": "nightAccent",
   "isDark": true,
   "tinted": true,
-  "wallpaper": "none",
+  "wallpaper": "builtin",
   "copyright": "Telegram",
   "accentList": [
     "#2ea6ff",

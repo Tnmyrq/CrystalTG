@@ -524,11 +524,14 @@ def main():
     parser.add_argument("--jobs", type=int, default=default_jobs(), help="parallel jobs (default: CPUs available to this process if known)")
     parser.add_argument("--scratch", type=Path, default=PACKAGE / ".build", help="the build folder (default: .build)")
     parser.add_argument("--sample-account", action="store_true", help="a release build starts with --sample too, as tools/render-compare needs it")
+    parser.add_argument("--measure", action="store_true", default=os.environ.get("TELEGRAM_MEASURE") == "1",
+                        help="on Windows, a release build for measuring speed: with --sample-account and the names of the functions (default: TELEGRAM_MEASURE=1)")
     parser.add_argument("--services", type=Path, help="on macOS, a Telegram.app of the same commit, whose helper services decode photos, stickers and films here too")
     parser.add_argument("--unchecked", action="store_true", help="build also when the check at the start says that something is missing")
     parser.add_argument("--only-app", action="store_true", help="on Linux and Windows, take the helper programs of the last build and stop if their sources have changed")
     parser.add_argument("--test", action="store_true", help="also run the tests")
     options = parser.parse_args()
+    options.sample_account |= options.measure
     # Only the app itself is built with the engine: the helpers would leave out their Rust library if they saw it.
     os.environ.pop("TELEGRAM_ENGINE", None)
     if SYSTEM not in ("Linux", "Windows", "Darwin"):
@@ -583,6 +586,8 @@ def main():
     if SYSTEM == "Windows":
         shutil.copyfile(LIBRARY / "loom_gpui.dll.lib", LIBRARY / "loom_gpui.lib")
         flags += ["-Xlinker", windows_resource(PACKAGE, scratch, information)]
+        if options.measure:
+            flags += [part for flag in ("-debug", "-opt:ref") for part in ("-Xlinker", flag)]
     elif SYSTEM == "Darwin":
         flags += [*mac.FLAGS, "-Xlinker", "-rpath", "-Xlinker", ROOT / "rust/app/build"]
     else:
@@ -604,7 +609,7 @@ def main():
     if SYSTEM == "Linux":
         build_webkit(output, options.jobs)
     copy_plane(output)
-    if SYSTEM == "Windows" and options.configuration == "debug" and "CFBundleIdentifier" in information:
+    if SYSTEM == "Windows" and (options.configuration == "debug" or options.sample_account) and "CFBundleIdentifier" in information:
         # The settings are kept under this name: a test must not change those of the installed program.
         information = information | {"CFBundleIdentifier": information["CFBundleIdentifier"] + ".Debug"}
     (output / "Info.plist").write_bytes(plistlib.dumps(information))

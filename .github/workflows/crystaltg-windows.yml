@@ -1,16 +1,17 @@
 name: CrystalTG for Windows
 
-# By hand, or by moving the branch "build" to the commit to be built.
+# By hand, or by moving a branch to the commit to be built: "build" makes the installer,
+# "measure" a program with a made-up account and the names of its functions, to see what is slow.
 on:
   workflow_dispatch:
   push:
-    branches: [build]
+    branches: [build, measure]
 
 permissions:
   contents: read
 
 concurrency:
-  group: crystaltg-windows
+  group: crystaltg-windows-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -71,20 +72,23 @@ jobs:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           CRYSTALTG_KEYS: C:\k
+          TELEGRAM_MEASURE: ${{ github.ref_name == 'measure' && '1' || '0' }}
+          PACKAGE_KIND: ${{ github.ref_name != 'measure' && '--setup --smoke' || '' }}
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=%VCToolsInstallDir%bin\Hostx64\x64\link.exe"
           python -c "import json,os,pathlib; i,h=os.environ.get('TELEGRAM_API_ID'),os.environ.get('TELEGRAM_API_HASH'); p=pathlib.Path(r'C:\k'); p.mkdir(); i and h and (p/'api.json').write_text(json.dumps({'api_id':int(i),'api_hash':h}))"
-          python -B tools\package-app\package.py --tree packages\TelegramHost --jobs 4 --setup --smoke C:\p\CrystalTG-windows-x64
+          python -B tools\package-app\package.py --tree packages\TelegramHost --jobs 4 %PACKAGE_KIND% C:\p\CrystalTG-windows-x64
       - name: Disk left
         if: always()
         shell: bash
         run: df -h /c
       - uses: actions/upload-artifact@v4
         with:
-          name: CrystalTG-windows-x64
+          name: CrystalTG-windows-x64${{ github.ref_name == 'measure' && '-measure' || '' }}
           path: |
             C:\p\*.zip
             C:\p\*.exe
+            C:\p\**\*.pdb
           if-no-files-found: error
           retention-days: 7

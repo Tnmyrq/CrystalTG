@@ -670,6 +670,9 @@ def crystal_information(root, number, feed):
             information |= {"TelegramAPIID": str(api["api_id"]), "TelegramAPIHash": api["api_hash"]}
         else:
             sys.exit(f"{keys} needs api_id (a number) and api_hash (32 letters and digits) from https://my.telegram.org")
+    if os.environ.get("TELEGRAM_MEASURE") == "1":
+        # As build.py does: the settings of a test are not those of the installed program.
+        information["CFBundleIdentifier"] += ".Debug"
     return information
 
 

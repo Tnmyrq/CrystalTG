@@ -3,7 +3,7 @@
   "parent": "dark",
   "isDark": true,
   "tinted": false,
-  "wallpaper": "none",
+  "wallpaper": "builtin",
   "copyright": "Telegram",
   "accentList": [
     "#0088ff",

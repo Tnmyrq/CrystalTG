@@ -685,7 +685,7 @@ public struct ThemePaletteSettings: Codable, ValueEquatable {
 
     private init() {
         self.palette = dayClassicPalette
-        self.bubbled = false
+        self.bubbled = true
         self.fontSize = 13
         self.wallpaper = ThemeWallpaper()
         self.defaultDark = DefaultTheme(local: .nightAccent, cloud: nil)
