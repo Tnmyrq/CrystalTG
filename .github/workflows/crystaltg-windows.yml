@@ -1,7 +1,10 @@
 name: CrystalTG for Windows
 
+# By hand, or by moving the branch "build" to the commit to be built.
 on:
   workflow_dispatch:
+  push:
+    branches: [build]
 
 permissions:
   contents: read
@@ -20,9 +23,11 @@ jobs:
       TMP: C:\t
       TEMP: C:\t
     steps:
-      - name: Long paths
+      - name: Room on the disk and long paths
         shell: bash
         run: |
+          rm -rf /c/Android /c/hostedtoolcache/windows/CodeQL
+          df -h /c
           mkdir -p /c/t
           git config --global core.longpaths true
           git config --global core.symlinks true
@@ -53,12 +58,13 @@ jobs:
           "C:\Program Files\NASM" >> $env:GITHUB_PATH
           "C:\Program Files (x86)\Inno Setup 6" >> $env:GITHUB_PATH
       - name: Engine
-        shell: bash
+        shell: cmd
         run: |
-          swift --version
-          python -B tools/engine/stage.py --jobs 4 C:/e
-          rm -rf /c/e/cache/lean-*
-          df -h /c
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=%VCToolsInstallDir%bin\Hostx64\x64\link.exe"
+          swift --version || exit /b 1
+          python -B tools\engine\stage.py --jobs 4 C:\e || exit /b 1
+          for /d %%d in (C:\e\cache\lean-*) do rmdir /s /q "%%d"
       - name: Program and installer
         shell: cmd
         env:
@@ -66,7 +72,7 @@ jobs:
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           CRYSTALTG_KEYS: C:\k
         run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=%VCToolsInstallDir%bin\Hostx64\x64\link.exe"
           python -c "import json,os,pathlib; i,h=os.environ.get('TELEGRAM_API_ID'),os.environ.get('TELEGRAM_API_HASH'); p=pathlib.Path(r'C:\k'); p.mkdir(); i and h and (p/'api.json').write_text(json.dumps({'api_id':int(i),'api_hash':h}))"
           python -B tools\package-app\package.py --tree packages\TelegramHost --jobs 4 --setup --smoke C:\p\CrystalTG-windows-x64
