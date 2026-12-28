@@ -604,6 +604,9 @@ def main():
     if SYSTEM == "Linux":
         build_webkit(output, options.jobs)
     copy_plane(output)
+    if SYSTEM == "Windows" and options.configuration == "debug" and "CFBundleIdentifier" in information:
+        # The settings are kept under this name: a test must not change those of the installed program.
+        information = information | {"CFBundleIdentifier": information["CFBundleIdentifier"] + ".Debug"}
     (output / "Info.plist").write_bytes(plistlib.dumps(information))
     if options.test:
         with short_folder(scratch) as short:

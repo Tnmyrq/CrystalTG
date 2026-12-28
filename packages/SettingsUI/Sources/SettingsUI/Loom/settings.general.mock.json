@@ -8,7 +8,8 @@
       "loomDeveloper": false,
       "forceTouch": true,
       "grammarCheck": true,
-      "autostart": false
+      "autostart": false,
+      "windowButtons": false
     },
     "liteMode": false,
     "spellWhileTyping": true,
@@ -28,6 +29,7 @@
     "sending": "enter",
     "profileId": false,
     "autostart": false,
+    "macButtons": false,
     "closeAction": "tray"
   },
   "scenarios": {
@@ -40,7 +42,8 @@
           "loomDeveloper": true,
           "forceTouch": true,
           "grammarCheck": true,
-          "autostart": false
+          "autostart": false,
+          "windowButtons": false
         },
         "liteMode": true,
         "spellWhileTyping": false,
@@ -60,6 +63,7 @@
         "sending": "cmd_enter",
         "profileId": true,
         "autostart": false,
+        "macButtons": false,
         "closeAction": "tray"
       }
     },
@@ -72,7 +76,8 @@
           "loomDeveloper": false,
           "forceTouch": true,
           "grammarCheck": true,
-          "autostart": false
+          "autostart": false,
+          "windowButtons": false
         },
         "liteMode": false,
         "spellWhileTyping": false,
@@ -92,6 +97,7 @@
         "sending": "enter",
         "profileId": false,
         "autostart": false,
+        "macButtons": false,
         "closeAction": "tray"
       }
     },
@@ -104,7 +110,8 @@
           "loomDeveloper": true,
           "forceTouch": true,
           "grammarCheck": true,
-          "autostart": false
+          "autostart": false,
+          "windowButtons": false
         },
         "liteMode": false,
         "spellWhileTyping": false,
@@ -124,6 +131,7 @@
         "sending": "enter",
         "profileId": false,
         "autostart": false,
+        "macButtons": false,
         "closeAction": "tray"
       }
     },
@@ -136,7 +144,8 @@
           "loomDeveloper": false,
           "forceTouch": false,
           "grammarCheck": false,
-          "autostart": true
+          "autostart": true,
+          "windowButtons": true
         },
         "liteMode": false,
         "spellWhileTyping": false,
@@ -156,6 +165,7 @@
         "sending": "enter",
         "profileId": false,
         "autostart": false,
+        "macButtons": false,
         "closeAction": "tray"
       }
     },
@@ -173,7 +183,8 @@
           "loomDeveloper": false,
           "forceTouch": false,
           "grammarCheck": false,
-          "autostart": true
+          "autostart": true,
+          "windowButtons": true
         },
         "liteMode": false,
         "spellWhileTyping": false,
@@ -193,6 +204,7 @@
         "sending": "enter",
         "profileId": false,
         "autostart": true,
+        "macButtons": false,
         "closeAction": "minimize"
       }
     }

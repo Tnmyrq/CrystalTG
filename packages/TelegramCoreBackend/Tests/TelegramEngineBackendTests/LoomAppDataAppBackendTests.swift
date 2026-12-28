@@ -75,7 +75,7 @@ final class LoomAppDataAppBackendTests: XCTestCase {
     private let shortcuts = Shortcuts()
 
     static let documentedKeys = [
-        "app.autostart", "app.calls_tab", "app.close_action", "app.contacts_tab", "app.copy_formatting", "app.empty_tips", "app.folder_tabs", "app.force_touch", "app.in_app_sounds", "app.interface_scale", "app.menu_bar_icon", "app.preview_chats",
+        "app.autostart", "app.calls_tab", "app.close_action", "app.contacts_tab", "app.copy_formatting", "app.empty_tips", "app.folder_tabs", "app.force_touch", "app.in_app_sounds", "app.interface_scale", "app.mac_window_buttons", "app.menu_bar_icon", "app.preview_chats",
         "app.show_ids", "app.sidebar", "app.translate_bar", "emoji.large", "emoji.replace", "emoji.suggest", "emoji.suggest_custom", "input.auto_correct", "input.channel_hashtag_used", "input.grammar_check",
         "input.send_with", "input.smart_quotes", "input.spell_check", "media.group_attachments", "media.high_quality_stories", "media.send_large_photos", "power.keys", "power.liquid_glass", "power.low_battery", "power.saving",
     ]
@@ -146,8 +146,8 @@ final class LoomAppDataAppBackendTests: XCTestCase {
         #else
         let isMac: Value = false
         #endif
-        XCTAssertEqual(values, [["assistantTab": false, "plugins": true, "loomDeveloper": true, "forceTouch": isMac, "grammarCheck": isMac, "accountWindows": isMac, "autostart": false],
-                                ["assistantTab": true, "plugins": true, "loomDeveloper": true, "forceTouch": isMac, "grammarCheck": isMac, "accountWindows": isMac, "autostart": false]])
+        XCTAssertEqual(values, [["assistantTab": false, "plugins": true, "loomDeveloper": true, "forceTouch": isMac, "grammarCheck": isMac, "accountWindows": isMac, "autostart": false, "windowButtons": .bool(PlatformWindowButtons.canBeChosen)],
+                                ["assistantTab": true, "plugins": true, "loomDeveloper": true, "forceTouch": isMac, "grammarCheck": isMac, "accountWindows": isMac, "autostart": false, "windowButtons": .bool(PlatformWindowButtons.canBeChosen)]])
     }
 
     private final class QuietSystem: PlatformSystemProxy, PlatformNetwork, @unchecked Sendable {

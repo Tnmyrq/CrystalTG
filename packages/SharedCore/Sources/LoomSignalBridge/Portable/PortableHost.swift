@@ -566,11 +566,7 @@ final class PortableHosts: HostProvider {
     }
 
     func focusAnchor(copied: @escaping () -> Void, selected: @escaping () -> String?, resigned: @escaping () -> Void) -> LoomFocusTarget { FocusAnchor(copied: copied, selected: selected, resigned: resigned) }
-    #if os(Windows)
-    var controlsInset: CGFloat { 84 }
-    #else
-    var controlsInset: CGFloat { 0 }
-    #endif
+    var controlsInset: CGFloat { PlatformWindowButtons.likeMacAtStart ? 84 : 0 }
     var flipsScreenY: Bool { true }
     func controlClickHandled() {}
     func clip(_ host: LoomHost) { host.hostView?.masksToBounds = true }

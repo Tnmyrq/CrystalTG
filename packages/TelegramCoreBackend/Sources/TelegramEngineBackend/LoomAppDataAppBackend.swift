@@ -118,7 +118,7 @@ public final class LoomAppDataAppBackend: LoomAppDataBackend {
             let info = hooks.info()
             emit(LoomAppDataUpdate(LoomAppData.appInfo(name: info.name, version: info.version, build: info.build, channel: info.channel, liquidGlass: info.liquidGlass, arch: LoomAppDataAppBackend.arch)))
             return {}
-        case .features: signal = hooks.features |> map { features in .record(LoomRecord(features.merging(["forceTouch": LoomAppSettingsCatalog.isMac, "grammarCheck": LoomAppSettingsCatalog.isMac, "accountWindows": LoomAppSettingsCatalog.isMac, "autostart": self.hooks.autostart != nil]) { $1 }.mapValues(Value.bool))) }
+        case .features: signal = hooks.features |> map { features in .record(LoomRecord(features.merging(["forceTouch": LoomAppSettingsCatalog.isMac, "grammarCheck": LoomAppSettingsCatalog.isMac, "accountWindows": LoomAppSettingsCatalog.isMac, "autostart": self.hooks.autostart != nil, "windowButtons": PlatformWindowButtons.canBeChosen]) { $1 }.mapValues(Value.bool))) }
         case .callDevices, .callInputLevel: return callDevices.start(requestRead, emit)
         case .captureDefaults:
             func send() { emit(LoomAppDataUpdate(LoomAppData.captureDefaults(camera: FastSettings.defaultVideoShare().map { "camera:" + $0 }, screen: FastSettings.defaultScreenShare().map { "desktop:" + $0 }))) }
@@ -255,6 +255,7 @@ package enum LoomAppSettingsCatalog {
                 NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
             }),
             stored("app.close_action", .choice(PlatformCloseAction.allCases.map(\.rawValue)), read: { .string(PlatformCloseAction.current.rawValue) }, write: { PlatformCloseAction.current = PlatformCloseAction(rawValue: $0.text) ?? .tray }),
+            fast("app.mac_window_buttons", { PlatformWindowButtons.likeMac }, { PlatformWindowButtons.likeMac = $0 }),
             fast("app.copy_formatting", { FastSettings.enableRTF }, { FastSettings.enableRTF = $0 }),
             fast("app.empty_tips", { FastSettings.emptyTips }, FastSettings.updateEmptyTips),
             stored("app.folder_tabs", .choice(["default", "text", "both", "icons"]), read: { .string(UserDefaults.settings.string(forKey: "folderTabsAppearance") ?? "default") }, write: { UserDefaults.settings.set($0.text, forKey: "folderTabsAppearance") }),

@@ -72,6 +72,11 @@ test "start with the computer and the close button are on the page of a computer
     handle("closePicked", args: ["quit"])
     expectCall("settings.set", args: ["app.close_action", "quit"], count: 1)
 }
-test "the Mac shows neither" {
-    expect(!element("autostart").exists && !element("closeAction").exists)
+test "Windows offers the window buttons of a Mac" {
+    scenario("startup")
+    tap("macButtons")
+    expectCall("settings.set", args: ["app.mac_window_buttons", true], count: 1)
+}
+test "the Mac shows none of them" {
+    expect(!element("autostart").exists && !element("closeAction").exists && !element("macButtons").exists)
 }

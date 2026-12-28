@@ -78,7 +78,7 @@ do {
     StartSound.install()
     #elseif os(Windows)
     WindowsServices.install(options: WindowsServices.Options(input: WindowInput.start(), films: StartFilms.make()))
-    windowButtons = CGPoint(x: 26, y: 26)
+    if PlatformWindowButtons.likeMacAtStart { windowButtons = CGPoint(x: 26, y: 26) }
     #else
     Platform.install(Platform.headless(input: WindowInput.start(), films: StartFilms.make()))
     #endif
