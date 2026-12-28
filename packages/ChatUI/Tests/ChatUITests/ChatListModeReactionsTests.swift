@@ -1,0 +1,156 @@
+import Colors
+import Foundation
+import ChatHistoryModel
+import ColorPalette
+import InputDataUI
+import LoomUI
+import Postbox
+import TelegramCore
+import TelegramMediaResources
+import TelegramTheme
+import ThemeSettings
+import XCTest
+@testable import ChatUI
+
+extension ChatHistoryMediaModeTests {
+    private func testAvailableReactions() -> AvailableReactions {
+        func media(_ id: Int64, _ resource: TelegramMediaResource, _ mime: String) -> TelegramMediaFile {
+            makeChatTestMediaFile(fileId: MediaId(namespace: Namespaces.Media.CloudFile, id: id), resource: resource, mimeType: mime, size: nil, attributes: [])
+        }
+        let icons: [(String, PlatformColor)] = [("NSAddTemplate", PlatformColor(0x007aff)), ("NSBookmarksTemplate", PlatformColor(0xff3b30)), ("NSActionTemplate", PlatformColor(0xff9500)), ("NSGoRightTemplate", PlatformColor(0xffcc00)), ("NSRefreshTemplate", PlatformColor(0xaf52de))]
+        return AvailableReactions(hash: 1, reactions: ["👍", "❤", "🔥", "😁", "🎉"].enumerated().map { i, emoji in
+            let base = Int64(9_100_000 + i * 10), f = { media(base + $0, LocalFileMediaResource(fileId: base + $0), "image/webp") }, ic = { media(base + $0, LocalBundleResource(name: icons[i].0, ext: "", color: icons[i].1), "bundle/jpeg") }
+            return AvailableReactions.Reaction(isEnabled: true, isPremium: false, value: .builtin(emoji), title: emoji, staticIcon: ic(0), appearAnimation: f(1), selectAnimation: ic(2), activateAnimation: f(3), effectAnimation: f(4), aroundAnimation: nil, centerAnimation: nil)
+        })
+    }
+
+    func testListModeReactionsForTextPhotosAndAlbums() throws {
+        let context = try sharedCardAccount()
+        context.reactions.installAvailable(testAvailableReactions())
+        let me = user(context.peerId, name: "Me")
+        let others = [user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(31)), name: "Alice"), user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(32)), name: "Bob")]
+        let group = makeChatTestGroup(id: PeerId(namespace: Namespaces.Peer.CloudGroup, id: ._internalFromInt64Value(30)), title: "Group", participantCount: 3)
+        let seeded = expectation(description: "seed")
+        let seed = context.account.postbox.transaction { $0.updatePeersInternal([me, group] + others, update: { _, u in u }) }.start(completed: { seeded.fulfill() })
+        wait(for: [seeded], timeout: 5); seed.dispose()
+
+        let previousTheme = theme
+        defer { telegramUpdateTheme(previousTheme, animated: false) }
+        let peers = SimpleDictionary<PeerId, Peer>([group.id: group, me.id: me, others[0].id: others[0], others[1].id: others[1]])
+        let specs: [(Int32, TelegramUser, Bool, [MessageReaction], [ReactionsMessageAttribute.RecentPeer])] = [
+            (1, others[0], true, [.init(value: .builtin("👍"), count: 2, chosenOrder: nil)], []),
+            (2, others[1], true, [.init(value: .builtin("❤"), count: 1, chosenOrder: 0)], []),
+            (3, me, false, [.init(value: .builtin("🔥"), count: 1, chosenOrder: nil)], [.init(value: .builtin("🔥"), isLarge: false, isUnseen: false, isMy: false, peerId: others[0].id, timestamp: nil)]),
+            (4, others[1], true, [.init(value: .builtin("😁"), count: 3, chosenOrder: nil), .init(value: .builtin("🎉"), count: 1, chosenOrder: 0)], [.init(value: .builtin("🎉"), isLarge: false, isUnseen: false, isMy: true, peerId: me.id, timestamp: nil)])
+        ]
+        for render: ChatItemRenderType in [.bubble, .list] {
+            telegramUpdateTheme(generateTheme(palette: dayClassicPalette, cloudTheme: nil, bubbled: render == .bubble, fontSize: 13, wallpaper: ThemeWallpaper(), liquidGlass: false), animated: false)
+            let interaction = ChatInteraction(chatLocation: .peer(group.id), context: context, mode: .history)
+            let entries: [ChatHistoryEntry] = specs.map { id, author, incoming, reactions, recent in
+                let m = makeChatTestMessage(stableId: UInt32(id), id: MessageId(peerId: group.id, namespace: Namespaces.Message.Cloud, id: id), timestamp: 1_800_000_000 + id * 60, flags: incoming ? [.Incoming] : [], author: author, text: "Message \(id)", attributes: [ReactionsMessageAttribute(canViewList: true, isTags: false, reactions: reactions, recentPeers: recent, topPeers: [])], peers: peers)
+                return .MessageEntry(m, m.index, true, render, .Full(rank: nil, rankType: .none, header: .normal), nil, .init())
+            }
+            let rows = prepareRows(entries, interaction: interaction)
+            let items = rows.compactMap { $0 as? ChatCompactTextItem }
+            XCTAssertEqual(items.count, entries.count)
+            let frame = CGRect(x: 0, y: 0, width: 520, height: 900)
+            let window = UITestBootstrap.window(size: frame.size, deferred: false)
+            defer { window.close() }
+            let list = try XCTUnwrap(ChatLoomHistoryList(context: context, environment: LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) }, frame: frame, bubbleShape: .direct))
+            window.mount(list.view)
+            list.set(newestFirst: Array(rows.reversed()), animated: false, drawnWidth: .init(points: frame.width, epoch: 1, isSettled: true))
+            window.showChanges()
+            for item in items {
+                let id = try XCTUnwrap(item.message?.id.id), layout = try XCTUnwrap(item.reactionsLayout)
+                let expected = Set(layout.reactions.map { "reaction-" + ChatLoomDrawnReactions.id($0.value.value) })
+                let key = list.key(for: item), row = try XCTUnwrap(list.realizedRowElement(key: key)), rowRect = try XCTUnwrap(list.drawnRowRect(key: key))
+                var drawn = Set<String>()
+                row.forEachDescendant { el in
+                    guard expected.contains(el.style.id), list.view.isRendered(el) else { return }
+                    XCTAssertTrue(el.frame.width > 0 && el.frame.height > 0 && el.frame.maxY <= rowRect.height + 0.5)
+                    drawn.insert(el.style.id)
+                }
+                XCTAssertEqual(drawn, expected)
+                XCTAssertEqual(layout.reactions.flatMap { $0.avatars.map(\.id) }, id == 3 ? [others[0].id] : [])
+                if id == 4 {
+                    let first = try XCTUnwrap(layout.reactions.first), last = try XCTUnwrap(layout.reactions.last)
+                    let s1 = first.rect.size, s2 = last.rect.size
+                    layout.measure(for: 1)
+                    XCTAssertTrue(!layout.oneLine && first.rect == CGRect(origin: .zero, size: s1) && last.rect == CGRect(origin: CGPoint(x: 0, y: first.rect.maxY + layout.presentation.insetInner), size: s2) && layout.lastLineSize == s2 && layout.size == CGSize(width: max(first.rect.width, last.rect.width), height: last.rect.maxY))
+                }
+            }
+        }
+
+        let peer = user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(41)), name: "Friend")
+        let interaction = ChatInteraction(chatLocation: .peer(peer.id), context: context, mode: .history)
+        let attr = ReactionsMessageAttribute(canViewList: true, isTags: false, reactions: [.init(value: .builtin("👍"), count: 2, chosenOrder: nil)], recentPeers: [], topPeers: [])
+        func photoEntry(_ id: Int32, caption: String, reacted: Bool, group: MessageGroupInfo? = nil) -> ChatHistoryEntry {
+            let img = TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: Int64(id)), representations: [TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 480, height: 320), resource: LocalFileMediaResource(fileId: Int64(id)), progressiveSizes: [], immediateThumbnailData: nil)], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+            let m = makeChatTestMessage(stableId: UInt32(id), id: MessageId(peerId: peer.id, namespace: Namespaces.Message.Cloud, id: id), groupingKey: group.map { Int64($0.stableId) }, groupInfo: group, timestamp: 1_800_000_000 + id, flags: [.Incoming], author: peer, text: caption, attributes: reacted ? [attr] : [], media: [img], peers: SimpleDictionary([peer.id: peer]))
+            return .MessageEntry(m, m.index, true, .list, .Full(rank: nil, rankType: .none, header: .normal), nil, .init())
+        }
+        func row(_ entry: ChatHistoryEntry) throws -> ChatCompactMediaItem {
+            let item = try XCTUnwrap(prepareRows([entry], interaction: interaction).first as? ChatCompactMediaItem)
+            _ = item.makeSize(460, oldWidth: 0); return item
+        }
+        let album = MessageGroupInfo(stableId: 77)
+        let mediaCases: [(ChatHistoryEntry, ChatHistoryEntry)] = [
+            (photoEntry(1, caption: "", reacted: false), photoEntry(1, caption: "", reacted: true)),
+            (photoEntry(2, caption: "Look at this", reacted: false), photoEntry(2, caption: "Look at this", reacted: true)),
+            (.groupedPhotos([photoEntry(3, caption: "", reacted: false, group: album), photoEntry(4, caption: "", reacted: false, group: album)], groupInfo: album),
+             .groupedPhotos([photoEntry(3, caption: "", reacted: true, group: album), photoEntry(4, caption: "", reacted: false, group: album)], groupInfo: album))
+        ]
+        for (plain, reacted) in mediaCases {
+            let base = try row(plain), item = try row(reacted)
+            let frame = try XCTUnwrap(item.reactionsFrame)
+            XCTAssertTrue(base.reactionsFrame == nil && item.reactionsLayout?.reactions.flatMap { $0.avatars.map(\.id) } == [peer.id] && frame.minY >= max(item.geometry.media.maxY, item.geometry.caption?.maxY ?? 0) && frame.maxY <= item.height + 0.5 && frame.size == item.reactionsLayout?.size && item.height > base.height)
+        }
+    }
+
+    func testCardsKeepTheirContentAndMakeRoomForReactionsInBothModes() throws {
+        try cardContext { context, peer, interaction in
+            context.reactions.installAvailable(testAvailableReactions())
+            let options = ["Yes", "No"].enumerated().map { TelegramMediaPollOption(text: $1, entities: [], opaqueIdentifier: Data([UInt8($0)]), date: nil, addedBy: nil) }
+            let cards: [(String, Media)] = [
+                ("poll", TelegramMediaPoll(pollId: MediaId(namespace: Namespaces.Media.CloudPoll, id: 1), publicity: .anonymous, kind: .poll(multipleAnswers: false), text: "Shall we?", textEntities: [], options: options, correctAnswers: nil, results: TelegramMediaPollResults(voters: nil, totalVoters: 0, recentVoters: [], solution: nil, hasUnseenVotes: false, canViewStats: false), isClosed: false, deadlineTimeout: nil, deadlineDate: nil, pollHash: 0)),
+                ("todo", TelegramMediaTodo(flags: [], text: "Trip", textEntities: [], items: [.init(text: "Book", entities: [], id: 1)], completions: [])),
+                ("contact", TelegramMediaContact(firstName: "Ada", lastName: "Lovelace", phoneNumber: "+15550100", peerId: nil, vCardData: nil)),
+                ("call", TelegramMediaAction(action: .phoneCall(callId: 1, discardReason: .busy, duration: nil, isVideo: false))),
+                ("giveaway", TelegramMediaGiveaway(flags: [], channelPeerIds: [peer.id], countries: [], quantity: 3, prize: .premium(months: 3), untilDate: 1_900_000_000, prizeDescription: nil))
+            ]
+            let reactions = ReactionsMessageAttribute(canViewList: true, isTags: false, reactions: ["👍", "❤", "🔥", "😁", "🎉"].map { .init(value: .builtin($0), count: 2, chosenOrder: nil) }, recentPeers: [], topPeers: [])
+            let buttons = ReplyMarkupMessageAttribute(rows: [.init(buttons: [.init(title: "Open", titleWhenForwarded: nil, action: .url("https://example.com"), style: nil)])], flags: [.inline], placeholder: nil)
+            for render: ChatItemRenderType in [.bubble, .list] {
+                for (name, media) in cards {
+                    for width: CGFloat in [260, 460, 900] {
+                        for extra in [[], [buttons]] as [[MessageAttribute]] {
+                            func row(_ attributes: [MessageAttribute]) throws -> ChatCompactCardItem {
+                                let message = makeChatTestMessage(stableId: 1, id: MessageId(peerId: peer.id, namespace: Namespaces.Message.Cloud, id: 1), timestamp: 1_800_000_000, flags: [.Incoming], author: peer, attributes: attributes, media: [media], peers: SimpleDictionary([peer.id: peer]))
+                                let entry = ChatHistoryEntry.MessageEntry(message, message.index, true, render, .Full(rank: nil, rankType: .none, header: .normal), nil, .init())
+                                let item = try XCTUnwrap(ChatCompactCardItem.make(CGSize(width: width, height: 0), entry: entry, interaction: interaction, presentation: theme), name)
+                                _ = item.makeSize(width, oldWidth: 0)
+                                return item
+                            }
+                            let label = "\(name) \(render) \(width) \(extra.count)"
+                            let plain = try row(extra), item = try row(extra + [reactions])
+                            let geometry = try XCTUnwrap(item.geometry, label)
+                            let frame = try XCTUnwrap(item.reactionsFrame(geometry), label)
+                            XCTAssertNotNil(plain.drawnBubble(width: width, textOffset: 0, backingScale: 2), label)
+                            let drawn = try XCTUnwrap(item.drawnBubble(width: width, textOffset: 0, backingScale: 2), label)
+                            XCTAssertTrue(frame.width > 0 && frame.height > 0, label)
+                            XCTAssertGreaterThanOrEqual(frame.minY, geometry.contentFrame.maxY, label)
+                            XCTAssertGreaterThan(item.height, plain.height, label)
+                            XCTAssertLessThanOrEqual(frame.maxY, item.height + 0.5, label)
+                            let shown = drawn.extras.anchors.filter { $0.id.hasPrefix("markup:") }.map(\.frame)
+                            if render == .list {
+                                XCTAssertGreaterThanOrEqual(item.height - plain.height, frame.height, label)
+                                XCTAssertEqual(shown.count, extra.count, label)
+                                XCTAssertTrue(shown.allSatisfy { $0.minY >= frame.maxY && $0.maxY <= item.height + 0.5 }, label)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

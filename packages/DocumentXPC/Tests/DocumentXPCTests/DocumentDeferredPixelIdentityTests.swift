@@ -1,0 +1,133 @@
+import PlatformServices
+import MacPixels
+import XCTest
+import AppKit
+import IOSurface
+import BoundedMemory
+import ContentDigest
+import PlatformRasterMac
+@testable import DocumentServer
+@testable import DocumentXPC
+import DocumentNative
+
+final class DocumentDeferredPixelIdentityTests: XCTestCase {
+    func testRecognitionReservesBothAlignedSurfacesBeforeSubmitting() throws {
+        let helper = FakeDocumentHelper(), client = helper.client()
+        let image = try makeTestImage(width: 71, height: 197)
+        let full = try XCTUnwrap(DocumentClient.surface(PlatformImage(image), space: .deviceRGB))
+        let strip = try XCTUnwrap(DocumentLimits.makeSurface(width: image.width, height: 64))
+        let remaining = DocumentLimits.maximumPendingBytes - full.allocationSize - strip.allocationSize
+        XCTAssertTrue(client.requests.reserve(remaining + 1))
+        XCTAssertNil(awaitCallback { client.recognize(image: image, mode: .text, completion: $0) })
+        XCTAssertTrue(helper.requests.isEmpty)
+        client.requests.release(remaining + 1)
+        XCTAssertTrue(client.requests.reserve(remaining))
+        XCTAssertNotNil(awaitCallback { client.recognize(image: image, mode: .text, completion: $0) })
+        XCTAssertEqual(helper.requests.count, 1)
+        client.requests.release(remaining)
+        XCTAssertEqual(client.requests.usage.bytes, 0)
+    }
+
+    private func context(width: Int = 71, height: Int = 41) throws -> CGContext {
+        let row = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4)
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: row, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        context.setFillColor(CGColor(red: 0.8, green: 0.2, blue: 0.1, alpha: 0.5))
+        context.fill(CGRect(x: 0, y: 0, width: width / 2, height: height))
+        return context
+    }
+
+    private func digest(prefix: String, context: CGContext) throws -> Data {
+        let pixels = [UInt8](try XCTUnwrap(context.makeImage()?.dataProvider?.data) as Data)
+        XCTAssertEqual(pixels.count, context.bytesPerRow * context.height)
+        return Data(SHA256Digest.hash(Array(prefix.utf8) + [0] + pixels))
+    }
+
+    func testDeferredDigestDeterminismNamespacesAndMutationIsolation() throws {
+        let image = try XCTUnwrap(context().makeImage())
+        let transport = try context()
+        transport.clear(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        transport.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let expected = try digest(prefix: "vision:71:41", context: transport)
+        XCTAssertEqual(DocumentDigest.pixels(PlatformImage(image), prefix: "vision:71:41"), expected)
+        let other = try XCTUnwrap(context(width: 72).makeImage())
+        XCTAssertNotEqual(expected, DocumentDigest.pixels(PlatformImage(other), prefix: "vision:72:41"))
+        XCTAssertNotEqual(expected, DocumentDigest.pixels(PlatformImage(image), prefix: "native-pixels:71:41"))
+    }
+
+    func testCopyStagingStreamsTilesAndMatchesSixKDigestWithReusableScratch() throws {
+        for space in [CGColorSpaceCreateDeviceRGB(), try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)), try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))] {
+            for alpha in [CGImageAlphaInfo.premultipliedLast, .premultipliedFirst, .noneSkipLast] {
+                let source = try XCTUnwrap(CGContext(data: nil, width: 71, height: 41, bitsPerComponent: 8, bytesPerRow: 320, space: space, bitmapInfo: alpha.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+                for x in 0 ..< 71 {
+                    source.setFillColor(CGColor(red: CGFloat(x) / 71, green: 0.37, blue: 0.91, alpha: CGFloat(x) / 71))
+                    source.fill(CGRect(x: x, y: 0, width: 1, height: 31))
+                }
+                let image = try XCTUnwrap(source.makeImage())
+                let original = try context(), staged = try context()
+                for bitmap in [original, staged] { bitmap.clear(CGRect(x: 0, y: 0, width: image.width, height: image.height)) }
+                original.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                staged.setBlendMode(.copy)
+                staged.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                XCTAssertEqual(try digest(prefix: "pixels", context: staged), try digest(prefix: "pixels", context: original))
+            }
+        }
+        let tallSrc = try context(height: 197)
+        for y in 0 ..< tallSrc.height {
+            tallSrc.setFillColor(CGColor(red: CGFloat(y % 251) / 251, green: 0.37, blue: 0.91, alpha: CGFloat(y % 127) / 127))
+            tallSrc.fill(CGRect(x: 0, y: y, width: tallSrc.width, height: 1))
+        }
+        let tall = try XCTUnwrap(tallSrc.makeImage())
+        let canonical = try context(height: 197)
+        canonical.clear(CGRect(x: 0, y: 0, width: tall.width, height: tall.height))
+        canonical.draw(tall, in: CGRect(x: 0, y: 0, width: tall.width, height: tall.height))
+        let expectedTall = try digest(prefix: "vision:71:197", context: canonical)
+        XCTAssertEqual(DocumentDigest.pixels(PlatformImage(tall), prefix: "vision:71:197"), expectedTall)
+        XCTAssertEqual(DocumentPixelLayout(PlatformImage(tall))?.scratchBytes, NSRoundUpToMultipleOfPageSize(canonical.bytesPerRow * 64))
+
+        let sixK = try XCTUnwrap(context(width: 6000, height: 3375).makeImage())
+        let sixKCanonical = try context(width: 6000, height: 3375)
+        sixKCanonical.clear(CGRect(x: 0, y: 0, width: sixK.width, height: sixK.height))
+        sixKCanonical.draw(sixK, in: CGRect(x: 0, y: 0, width: sixK.width, height: sixK.height))
+        XCTAssertEqual(DocumentDigest.pixels(PlatformImage(sixK), prefix: "vision:6000:3375"), try digest(prefix: "vision:6000:3375", context: sixKCanonical))
+    }
+
+    func testPixelInitializationChannelOrderAndStaging() throws {
+        for bgra in [false, true] {
+            let info = bgra ? CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue : CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let c = try XCTUnwrap(CGContext(data: nil, width: 71, height: 15, bitsPerComponent: 8, bytesPerRow: 320, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info))
+            XCTAssertEqual(DocumentClient.surface(PlatformImage(try XCTUnwrap(c.makeImage())), space: .deviceRGB)?.pixelFormat, bgra ? 0x42475241 : 0x52474241)
+        }
+        for width in [1, 127, 300] {
+            let height = 15
+            let image = try makeTestImage(width: width, height: height) { c in
+                c.setFillColor(CGColor(red: 0.3, green: 0.6, blue: 0.1, alpha: 0.25))
+                c.fill(CGRect(x: 0, y: 0, width: width / 2, height: height))
+            }
+            let surface = try XCTUnwrap(DocumentClient.surface(PlatformImage(image), space: .deviceRGB))
+            let row = surface.bytesPerRow, allocation = surface.allocationSize
+            let rendered = try XCTUnwrap(image.bytes(in: CGColorSpaceCreateDeviceRGB(), bytesPerRow: row, limit: allocation))
+            XCTAssertEqual(surface.copyBytes(offset: 0, count: allocation), rendered + Data(count: allocation - rendered.count))
+        }
+        XCTAssertEqual(DocumentDigest.bytes(Data([1, 2, 3]), prefix: "tag").map { String(format: "%02x", $0) }.joined(), "eeda1a3f98f8fba825f9305e447845afe3798ea34d709fb4862d73227e997c40")
+    }
+
+    #if DEBUG
+    func testADisplayProfileIsNamedByTheDigestOfItsBytes() throws {
+        for name in [CGColorSpace.adobeRGB1998, CGColorSpace.rommrgb, CGColorSpace.itur_2020] {
+            let space = try XCTUnwrap(CGColorSpace(name: name))
+            let profile = try [UInt8](XCTUnwrap(space.copyICCData()) as Data)
+            let expected = SHA256Digest.hash(profile)
+            MacDisplayProfile.testColorSpace = { space }
+            defer { MacDisplayProfile.testColorSpace = nil }
+            let image = try makeTestImage(width: 16, height: 12, space: space)
+            let page = try XCTUnwrap(DocumentReceivedPDFWire.encodeSurface(metadata: DocumentPDFMetadata(text: "", pageCount: 1, pageSize: CGSize(width: 16, height: 12)), image: image))
+            XCTAssertEqual(page.metadata[24 ..< 28], Data(repeating: 255, count: 4))
+            XCTAssertEqual(page.metadata[28 ..< 60], Data(expected))
+            var forged = page.metadata
+            forged[28] ^= 1
+            XCTAssertNotNil(DocumentReceivedPDFWire.decode(metadata: page.metadata, surface: page.surface))
+            XCTAssertNil(DocumentReceivedPDFWire.decode(metadata: forged, surface: page.surface))
+        }
+    }
+    #endif
+}

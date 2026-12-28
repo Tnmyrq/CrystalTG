@@ -1,0 +1,73 @@
+import AppWiring
+import FeatureScreensUI
+import Foundation
+import LoomCore
+import LoomTelegramAPI
+import LoomUI
+import PlatformServices
+import SceneEffects
+import SettingsUI
+import SwiftSignalKit
+import TelegramCoreBackend
+import TelegramUtils
+
+func installSettingsUIHooks() {
+    HiddenSpaceRevealTransition.makeEffect = { host, point, cellSize in
+        guard let view = (host as? LoomHost)?.appKitView else { return nil }
+        let effect = RadialDustView(panel: view, host: view, originView: view, origin: point, cellSize: cellSize)
+        return (effect.snapshot, { [weak view] cover in
+            cover.autoresizingMask = [.width, .height]
+            view?.addSubview(cover)
+        }, { effect.start(backdrop: $0, firstFrame: $1, completion: $2) }, effect.cancel)
+    }
+}
+
+private var keyboardShortcutsMenuSync: Disposable?
+private var keyboardShortcutsLaunchObserver: NSObjectProtocol?
+
+func installKeyboardShortcuts() {
+    KeyboardShortcutsCatalog.install()
+    let shortcuts = Shortcuts.shared
+    keyboardShortcutsLaunchObserver = NotificationCenter.default.addObserver(forName: Platform.current.application.notification(.didFinishLaunching), object: nil, queue: .main) { _ in
+        keyboardShortcutsMenuSync = shortcuts.changes.start(next: { _ in
+            guard let menu = Platform.current.application.nativeMainMenu, shortcuts.isCatalogLoaded || shortcuts.isCustomized else { return }
+            shortcuts.applyMenuEquivalents(to: menu)
+        })
+    }
+}
+
+#if !APP_STORE
+func loomAppUpdates() -> Signal<LoomAppUpdate, NoError> {
+    AppUpdater.stateSignal |> map { state in
+        switch state {
+        case let .failed(error): return LoomAppUpdate(status: "failed", error: error.localizedDescription)
+        case .initializing, .nonInited: return LoomAppUpdate(status: "checking")
+        case let .loading(item, current, total): return LoomAppUpdate(status: "downloading", downloadedBytes: current, totalBytes: total, version: item.versionTitle, text: item.updateText, critical: item.isCritical)
+        case .uptodate: return LoomAppUpdate(status: "uptodate")
+        case let .unarchiving(item): return LoomAppUpdate(status: "unarchiving", version: item.versionTitle, text: item.updateText, critical: item.isCritical)
+        case let .readyToInstall(item): return LoomAppUpdate(status: "ready", version: item.versionTitle, text: item.updateText, critical: item.isCritical)
+        case .installing: return LoomAppUpdate(status: "installing")
+        }
+    }
+}
+
+func loomAppUpdateAction(_ action: LoomAppDataAction) {
+    switch action {
+    case .checkUpdate: checkForAppUpdates()
+    case .downloadUpdate: AppUpdater.driver?.downloadUpdate()
+    case .installUpdate: AppUpdater.driver?.install(withToolAndRelaunch: true)
+    case .installUpdateWithNotes: updateApplication(sharedContext: appDelegate?.sharedApplicationContextValue?.sharedContext)
+    default: return
+    }
+}
+#else
+func loomAppUpdates() -> Signal<LoomAppUpdate, NoError> {
+    storeUpdateAvailability() |> map { LoomAppUpdate(status: $0 ? "ready" : "uptodate", store: true) }
+}
+func loomAppUpdateAction(_ action: LoomAppDataAction) {
+    if action == .installUpdateWithNotes {
+        execute(inapp: .external(link: itunesAppLink, false))
+        storeUpdateDismissed.putNext(false)
+    }
+}
+#endif

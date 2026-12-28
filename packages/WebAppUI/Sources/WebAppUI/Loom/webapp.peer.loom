@@ -1,0 +1,5 @@
+import people from "telegram:people"
+
+func webAppNonemptyTitle(title) = title == nil || title == "" ? " " : title
+
+func webAppPeerTitle(peer) = peer.user == nil ? (peer.fallbackTitle ?? webAppNonemptyTitle(peer.title)) : people.longName(peer.user)

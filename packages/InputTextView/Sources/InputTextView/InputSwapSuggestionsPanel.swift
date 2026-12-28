@@ -1,0 +1,271 @@
+import Foundation
+import PlatformServices
+import TelegramCore
+import Postbox
+import SwiftSignalKit
+import InAppSettings
+import Strings
+import TelegramContext
+import InputView
+import TelegramTheme
+import TelegramUtils
+import InlineStickerLayer
+import InputDataUI
+import LoomCore
+import LoomUI
+
+private func customEmojiAltText(_ file: TelegramMediaFile) -> String? {
+    for attr in file.attributes {
+        if case let .CustomEmoji(_, _, alt, _) = attr {
+            return alt
+        }
+    }
+    return nil
+}
+
+final class LoomAnimatedClueLayer: LoomLayerProvider {
+    private let content = SimpleLayer()
+    var nativeContent: LoomHostLayer { content }
+    private let account: Account
+    private let file: TelegramMediaFile
+    private weak var hostView: PlatformHost? { didSet { sticker?.superview = hostView } }
+    private var sticker: InlineStickerItemLayer?
+    private var size: CGSize = .zero
+    private var playable = false
+
+    init(account: Account, file: TelegramMediaFile) {
+        self.account = account
+        self.file = file
+    }
+
+    var playsMedia: Bool { true }
+
+    func attached(to view: LoomHost?) { hostView = view as? PlatformHost }
+
+    func setPlayable(_ playable: Bool) {
+        self.playable = playable
+        sticker?.isPlayable = playable && !isLite(.emoji)
+    }
+
+    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
+        guard self.size != size, size.width > 0, size.height > 0 else { return }
+        self.size = size
+        sticker?.removeFromSuperlayer()
+        let sticker = InlineStickerItemLayer(account: account, file: file, size: size)
+        sticker.superview = hostView
+        sticker.frame = CGRect(origin: .zero, size: size)
+        sticker.isPlayable = playable && !isLite(.emoji)
+        content.addSublayer(sticker)
+        self.sticker = sticker
+    }
+}
+
+public final class InputSwapSuggestionsPanel {
+
+    private static let mediaPrefix = "swapClue:"
+
+    private let inputView: InputEditingSession
+    private let context: any AccountContextProtocol
+    private var screen: LoomEmbeddedScreen?
+    private weak var anchorView: PlatformHost?
+    private weak var relativeView: PlatformHost?
+    private let highlightRect: (NSRange) -> NSRect
+    public var allowsSelection: ((NSRange, String) -> Bool)?
+
+    private var range: NSRange?
+    private var filesById: [String: TelegramMediaFile] = [:]
+    private var filesByMedia: [String: TelegramMediaFile] = [:]
+    private var pushed: Value?
+    private var leaving: InputSwapSuggestionsPanel?
+    private var scrollObserver: Int?
+
+    public init(inputView: InputEditingSession, anchorView: PlatformHost, relativeView: PlatformHost, context: any AccountContextProtocol, presentation: TelegramPresentationTheme = theme, highlightRect: @escaping (NSRange) -> NSRect) {
+        self.highlightRect = highlightRect
+        self.inputView = inputView
+        self.anchorView = anchorView
+        self.context = context
+        self.relativeView = relativeView
+        scrollObserver = inputView.scrollView.addScrollObserver { [weak self] _ in
+            self?.updateRect()
+        }
+
+        if let environment = (context as? LoomUIContextProviding)?.loomUI,
+           let source = LoomScreenRegistry.entry("input.swap.suggestions")?.source,
+           let screen = LoomEmbeddedScreen(
+               source,
+               environment: environment,
+               account: context as AnyObject,
+               frame: .zero,
+               state: ["rows": .list([])],
+               layers: { [weak self] element in
+                   guard let self, let file = self.filesByMedia[element.style.image] else { return nil }
+                   return LoomAnimatedClueLayer(account: self.context.account, file: file)
+               }
+           ) {
+            screen.presentationOverride = presentation
+            screen.onEvent = { [weak self] name, args in
+                switch (name, args.first) {
+                case ("select", .string(let id)?): self?.select(id: id)
+                case ("left", _): self?.removeFromSuperview()
+                default: break
+                }
+            }
+            screen.view.passesThroughUnpainted = true
+            screen.view.autoresizingMask = [.width, .height]
+            self.screen = screen
+        }
+    }
+
+    private func select(id: String) {
+        guard let file = filesById[id] else { return }
+        let draft = inputView.interactions.presentation
+        let textInputState = draft.textInputState()
+        guard let stringRange = AppActions.perform(.inputTextViewContextQueryRange, context, (textInputState, false)) ?? nil else { return }
+
+        let query = NSRange(string: textInputState.inputText, range: stringRange)
+        let text = textInputState.inputText as NSString
+        guard query.location <= text.length, query.length <= text.length - query.location else { return }
+        let replacementText = text.substring(with: query)
+        let allowed = allowsSelection?(query, replacementText) != false
+        func draftIsCurrent() -> Bool {
+            let current = inputView.interactions.presentation
+            return current == draft && NSMaxRange(query) <= current.length
+        }
+        guard let screen, draftIsCurrent() else { return }
+
+        let runtime = LoomRuntime(document: screen.view.runtime.document, lazy: true, trust: screen.trust)
+        guard runtime.handle("beginReplacement", [.int(query.location), .int(query.length), .bool(allowed)]) else { return }
+        while case let .record(step)? = runtime.value(of: "replacementRun") {
+            if case let .int(location)? = step["next"] {
+                guard location >= 0, location <= query.location, query.length <= text.length - location else { return }
+                let candidate = NSRange(location: location, length: query.length)
+                let animated = textInputState.isAnimatedEmoji(at: candidate)
+                let matches = text.substring(with: candidate) == replacementText
+                guard runtime.handle("replacementCandidate", [.bool(matches), .bool(animated)]) else { return }
+                continue
+            }
+
+            guard case let .int(start)? = step["start"], start >= 0, start <= query.location,
+                  case let .int(count)? = step["count"], count >= 0, draftIsCurrent() else { return }
+            var replacement = Updated_ChatTextInputState()
+            for _ in 0 ..< count {
+                replacement = replacement.appending(.animated(file, text: replacementText))
+            }
+            inputView.insertText(replacement, range: start ..< NSMaxRange(query))
+            return
+        }
+    }
+
+    deinit {
+        scrollObserver.map(inputView.scrollView.removeScrollObserver)
+    }
+
+    public func apply(_ items: [TelegramMediaFile], range: NSRange, animated: Bool, isNew: Bool) {
+        guard let relativeView, let screen else { return }
+
+        self.range = range
+        relativeView.attachSlot(screen.view, below: nil)
+
+        var seen: [Int64: Int] = [:]
+        var nextById: [String: TelegramMediaFile] = [:]
+        var nextByMedia: [String: TelegramMediaFile] = [:]
+        var records: [Value] = []
+        records.reserveCapacity(items.count)
+        for file in items {
+            let rawId = file.fileId.id
+            let count = seen[rawId, default: 0]
+            seen[rawId] = count + 1
+            let id = count == 0 ? "\(rawId)" : "\(rawId).\(count)"
+            let media = Self.mediaPrefix + id + ":" + file.resource.id.stringRepresentation
+            nextById[id] = file
+            nextByMedia[media] = file
+            records.append(.record([
+                "id": .string(id),
+                "media": .string(media),
+                "alt": customEmojiAltText(file).map(Value.string) ?? .null,
+                "stickerText": file.stickerText.map(Value.string) ?? .null,
+            ]))
+        }
+        filesById = nextById
+        filesByMedia = nextByMedia
+
+        let value = Value.list(records)
+        let nextRows = value != pushed ? value : .null
+        pushed = value
+        let structuralAnimation = screen.view.structuralAnimation
+        if !animated { screen.view.structuralAnimation = 0 }
+        Platform.current.compositor.begin(animated: animated)
+        place(animated: animated, first: isNew, nextRows: nextRows)
+        Platform.current.compositor.commit()
+        screen.view.structuralAnimation = structuralAnimation
+    }
+
+    public func updateRect(animated: Bool = false) {
+        place(animated: animated, first: false, nextRows: .null)
+    }
+
+    private func place(animated: Bool, first: Bool, nextRows: Value) {
+        guard let anchorView, let relativeView, let range, let screen else { return }
+        let rect = highlightRect(range)
+        let anchor = anchorView.rect(rect, toHost: relativeView)
+        let visible = NSPointInRect(NSPoint(x: rect.midX, y: rect.midY), inputView.view.shownRect)
+        screen.view.frame = relativeView.bounds
+        screen.view.runtime.handle("place", [
+            .double(Double(anchor.midX)), .double(Double(anchor.minY)), .double(Double(relativeView.frame.width)),
+            .bool(visible), .bool(animated), .bool(first), nextRows,
+        ])
+        screen.view.updateNow()
+    }
+
+    public func removeFromSuperview() {
+        screen?.view.removeFromSuperview()
+        leaving = nil
+    }
+
+    public func close(animated: Bool) {
+        guard animated, screen?.handle("close") == true else { return removeFromSuperview() }
+        leaving = self
+    }
+}
+private let emojiSwapQueue = Queue(name: "EmojiSwapSuggestions", qos: .utility)
+
+private extension TelegramEngine {
+    func emojiSwapCandidates(_ query: String) -> Signal<([StickerPackItem], [StickerPackItem], RecentUsedEmoji), NoError> {
+        let installed = account.postbox.transaction { transaction in
+            transaction.searchItemCollection(namespace: Namespaces.ItemCollection.CloudEmojiPacks, query: .exact(ValueBoxKey(query)))
+                .compactMap { $0 as? StickerPackItem }
+        }
+        let featured = account.viewTracker.featuredEmojiPacks() |> map { $0.flatMap(\.topItems) }
+        return combineLatest(queue: emojiSwapQueue, installed, featured, recentUsedEmoji(postbox: account.postbox))
+    }
+}
+
+private func swapIdentity(_ id: MediaId) -> Value {
+    .string("\(id.namespace):\(id.id)")
+}
+
+public func InputSwapSuggestionsPanelItems(_ query: String, peerId: PeerId, context: any AccountContextProtocol, ignorePremium: Bool = false) -> Signal<[TelegramMediaFile], NoError> {
+    guard let source = LoomScreenRegistry.entry("input.swap.suggestions")?.source,
+          let document = try? source.bundledDocument() else { return .single([]) }
+    let runtime = LoomRuntime(document: document, lazy: true, trust: .app)
+    runtime.handle("eligibility", [.bool(ignorePremium), .bool(peerId == context.peerId), .bool(context.isPremium), .bool(FastSettings.suggestSwapEmoji)])
+    guard runtime.value(of: "permitted")?.isTruthy == true else { return .single([]) }
+
+    let query = query.emojiUnmodified
+    return context.engine.emojiSwapCandidates(query) |> map { installed, featured, recent in
+        let local = installed.map { swapIdentity($0.file.fileId) }
+        let other: [Value] = featured.map { item in
+            .record([
+                "id": swapIdentity(item.file.fileId),
+                "alt": customEmojiAltText(item.file._parse()).map(Value.string) ?? .null,
+            ])
+        }
+        runtime.handle("rank", [.list(local), .list(other), .list(recent.animated.map(swapIdentity)), .string(query)])
+        guard case let .list(indices)? = runtime.value(of: "ranked") else { return [] }
+        let items = installed + featured
+        return indices.compactMap { position in
+            guard case let .int(index) = position, items.indices.contains(index) else { return nil }
+            return items[index].file._parse()
+        }
+    }
+}

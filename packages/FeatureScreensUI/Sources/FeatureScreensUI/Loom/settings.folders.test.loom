@@ -1,0 +1,51 @@
+test "folder colors have the same diameter with and without sharing" {
+    expect(element("tag.1").frame.width == 20)
+    expect(element("tag.1").frame.height == 20)
+    expect(element("tag.2").frame.width == 20)
+    expect(element("tag.2").frame.height == 20)
+}
+
+test "shared and private folder colors keep their diameter in narrow layouts" {
+    scenario("narrow")
+    expect(element("tag.1").frame.width == 20)
+    expect(element("tag.1").frame.height == 20)
+    expect(element("tag.2").frame.width == 20)
+    expect(element("tag.2").frame.height == 20)
+}
+
+test "adding the second recommended folder uses its index" {
+    scenario("suggested")
+    tap("recommended.1")
+    expectCall("folders.addRecommended", args: [1])
+}
+
+test "folder placement and appearance dispatch separate preferences" {
+    handle("open", args: ["left"])
+    expectCall("folders.setSidebar", args: [true])
+    handle("open", args: ["top"])
+    expectCall("folders.setSidebar", args: [false])
+    handle("open", args: ["both"])
+    expectCall("settings.set", args: ["app.folder_tabs", "both"])
+    handle("open", args: ["icons"])
+    expectCall("settings.set", args: ["app.folder_tabs", "icons"])
+}
+
+test "All Chats does not take a folder slot with Premium" {
+    set(limits: ["premium": true, "current": ["folders": 4], "max": ["folders": 4]])
+    expect(element("add").exists)
+    tap("add")
+    expectCall("folders.create")
+}
+
+test "recommended folders stay while the account has room for a folder" {
+    set(limits: ["premium": false, "current": ["folders": 10], "max": ["folders": 30]], data: ["ready": true, "sidebar": false, "showTags": false, "filters": [["id": "0", "all": true, "title": "F0", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "1", "all": false, "title": "F1", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "2", "all": false, "title": "F2", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "3", "all": false, "title": "F3", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "4", "all": false, "title": "F4", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "5", "all": false, "title": "F5", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "6", "all": false, "title": "F6", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "7", "all": false, "title": "F7", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "8", "all": false, "title": "F8", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "9", "all": false, "title": "F9", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false]], "suggested": [["index": 0, "title": "Unread", "text": "New messages"]]])
+    expect(element("recommended.0").exists)
+    set(data: ["ready": true, "sidebar": false, "showTags": false, "filters": [["id": "0", "all": true, "title": "F0", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "1", "all": false, "title": "F1", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "2", "all": false, "title": "F2", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "3", "all": false, "title": "F3", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "4", "all": false, "title": "F4", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "5", "all": false, "title": "F5", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "6", "all": false, "title": "F6", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "7", "all": false, "title": "F7", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "8", "all": false, "title": "F8", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "9", "all": false, "title": "F9", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false], ["id": "10", "all": false, "title": "F10", "icon": "", "iconWidth": 24, "count": 1, "tagColor": "", "shared": false]], "suggested": [["index": 0, "title": "Unread", "text": "New messages"]]])
+    expect(!element("recommended.0").exists)
+    set(limits: ["premium": true, "current": ["folders": 30], "max": ["folders": 30]])
+    expect(element("recommended.0").exists)
+}
+
+test "the introduction keeps its distance from the next section in the compact layout" {
+    expect(!compactIntro() || element("intro").frame.y + element("intro").frame.height - element("introText").frame.y - element("introText").frame.height == 22)
+}

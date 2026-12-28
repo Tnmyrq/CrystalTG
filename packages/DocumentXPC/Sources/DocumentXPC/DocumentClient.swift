@@ -1,0 +1,242 @@
+import DocumentClientCore
+import DocumentMessages
+import DocumentRecords
+import Foundation
+#if canImport(CoreGraphics)
+import MacPixels
+#endif
+import PlatformServices
+
+public final class DocumentClient {
+    private static let logLock = NSLock()
+    private static var logSink: ((String) -> Void)?
+    public static var log: ((String) -> Void)? {
+        get { logLock.withLock { logSink } }
+        set { logLock.withLock { logSink = newValue } }
+    }
+
+    public static let shared = bundled("pdf", parts: .pdf, document: .document, recognition: .documentRecognition)
+    public static let fast = bundled("fast", parts: [.text, .contact], document: .documentFast)
+
+    private static func bundled(_ name: String, parts: DocumentWarmupParts, document: IsolatedHelper, recognition: IsolatedHelper? = nil) -> DocumentClient {
+        DocumentMemoryPressure.install()
+        return DocumentClient(name: name, poisonFile: FailureLedger.documentFile, parts: parts, lossBudget: .process,
+                              recognition: recognition.map { helper in { Platform.current.isolatedService(helper) } }) { Platform.current.isolatedService(document) }
+    }
+
+    private enum Reply<Value> {
+        case value(Value), nothing, malformed
+    }
+
+    private final class Worker {
+        let queue: DispatchQueue
+        let service: () -> IsolatedService
+        let warmth: DocumentWarmth
+        let pixels = DispatchSemaphore(value: 1)
+
+        init(_ name: String, parts: DocumentWarmupParts, budget: DocumentLossBudget, service: @escaping () -> IsolatedService) {
+            queue = DispatchQueue(label: "org.telegram.Document." + name, qos: .userInitiated, autoreleaseFrequency: .workItem)
+            self.service = service
+            warmth = DocumentWarmth(service: service, parts: parts, budget: budget, message: { DocumentRequest(.warmUp($0)).message },
+                                    prewarmDisplayProfile: DocumentReceivedPDFWire.prewarmDisplayProfile) { DocumentClient.log?("DocumentClient[\(name)] " + $0) }
+        }
+    }
+
+    private let name: String
+    let callbacks = DispatchQueue(label: "org.telegram.Document.callbacks", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private let poison: DocumentPoison
+    private let document: Worker
+    private let recognition: Worker
+    private let subject: Worker
+    let requests = DocumentBudget(count: DocumentLimits.maximumQueued, bytes: DocumentLimits.maximumPendingBytes)
+    let messages = DocumentBudget(count: DocumentLimits.maximumQueuedMessages, bytes: DocumentLimits.maximumPendingMessageBytes)
+    let contactCache = DocumentContactCache()
+    let contactRequests = DocumentContactRequests()
+    let contactPrefetcher = DocumentContactPrefetcher()
+
+    public convenience init(poisonFile: URL? = nil, recognition: (() -> IsolatedService)? = nil, document: @escaping () -> IsolatedService) {
+        self.init(name: "document", poisonFile: poisonFile, parts: [.pdf, .text], lossBudget: DocumentLossBudget(), recognition: recognition, document: document)
+    }
+
+    init(name: String, poisonFile: URL?, parts: DocumentWarmupParts, lossBudget: DocumentLossBudget, recognition: (() -> IsolatedService)?, document: @escaping () -> IsolatedService) {
+        self.name = name
+        poison = DocumentPoison(file: poisonFile)
+        self.document = Worker(name, parts: parts, budget: lossBudget, service: document)
+        self.recognition = Worker("recognition", parts: .vision, budget: lossBudget, service: recognition ?? document)
+        subject = Worker("subject", parts: .subject, budget: DocumentLossBudget(), service: recognition ?? document)
+    }
+
+    var warmths: [DocumentWarmth] { [document, recognition, subject].map(\.warmth) }
+
+    public func prewarm(completion: ((Bool) -> Void)? = nil) { document.warmth.prepare(completion: completion) }
+    public func prewarmRecognition(completion: ((Bool) -> Void)? = nil) { recognition.warmth.prepare(completion: completion) }
+    public func prewarmSubjectLifting(completion: ((Bool) -> Void)? = nil) { subject.warmth.prepare(completion: completion) }
+    public func keepWarm(prewarm: Bool = true) -> DocumentCancellation { document.warmth.hold(prewarm: prewarm) }
+    func trimForMemoryPressure() { [document, recognition].forEach { $0.service().endIfIdle() } }
+
+    @discardableResult
+    public func renderReceivedPDFPreview(data: Data, completion: @escaping (DocumentPDFPage?) -> Void) -> DocumentCancellation {
+        guard DocumentReceivedMedia.requiresPDFService(data, isLocal: false) else { return deliver(nil, to: completion) }
+        return submit(.receivedPDF, data: data, to: document, decode: { reply in
+            guard let (metadata, surface) = DocumentReply.picture(reply) else { return .malformed }
+            return DocumentReceivedPDFWire.decode(metadata: metadata, surface: surface).map(Reply.value) ?? .nothing
+        }, completion: completion)
+    }
+
+    @discardableResult
+    public func renderPDFNatural(data: Data, page: Int = 0, includeText: Bool = true, completion: @escaping (DocumentPDFPage?) -> Void) -> DocumentCancellation {
+        submit(.naturalPDF(page: page, includeText: includeText), data: data, to: document, decode: { reply in
+            guard let result = reply.copyBulk().flatMap(DocumentNaturalWire.decode), page < result.pageCount else { return .malformed }
+            return .value(result)
+        }, completion: completion)
+    }
+
+    @discardableResult
+    public func importSanitizedText(data: Data, format: DocumentTextFormat, completion: @escaping (DocumentAttributedText?) -> Void) -> DocumentCancellation {
+        guard let format = [.rtf: .sanitizedRTF, .rtfd: .sanitizedRTFD, .html: .sanitizedHTML][format.sourceFormat] as DocumentTextFormat? else { return deliver(nil, to: completion) }
+        return submit(.text(format, nil), data: data, to: document, decode: { reply in
+            guard let value = DocumentWire.decode(DocumentAttributedText.self, data: reply.copyBulk()), value.isSanitized else { return .malformed }
+            return .value(value)
+        }, completion: completion)
+    }
+
+    @discardableResult
+    public func importInlineMarkdown(data: Data, arriving: Bool = false, display: Bool = true, lockdown: DocumentMarkdownLockdown? = nil, completion: @escaping (DocumentInlineMarkdown?) -> Void) -> DocumentCancellation {
+        let format: DocumentTextFormat = display ? (arriving ? .streamingMarkdown : .inlineMarkdown) : .outgoingMarkdown
+        return submit(.text(format, lockdown), data: data, to: document, within: messages, decode: { reply in
+            guard let value = DocumentWire.decode(DocumentInlineMarkdown.self, data: reply.copyBulk()), lockdown == nil || value.isLockedDown else { return .malformed }
+            return .value(value)
+        }, completion: completion)
+    }
+
+    @available(macOS 12.0, *)
+    @discardableResult
+    public func importMarkdownArticle(data: Data, completion: @escaping (DocumentMarkdownArticle?) -> Void) -> DocumentCancellation {
+        submit(.text(.preparedMarkdown, nil), data: data, to: document, decode: { reply in
+            reply.copyBulk().flatMap { DocumentMarkdownArticle(message: $0) }.map(Reply.value) ?? .malformed
+        }, completion: completion)
+    }
+
+    @discardableResult
+    public func recognize(image: PlatformImage, mode: DocumentRecognitionMode, progress: ((Double) -> Void)? = nil, completion: @escaping ([DocumentRecognition]?) -> Void) -> DocumentCancellation {
+        submit(.recognize(mode, reportsProgress: progress != nil), image: image, to: recognition, progress: progress, decode: { reply in
+            reply.copyBulk().flatMap(DocumentRecordWire.decodeRecognitions).map(Reply.value) ?? .malformed
+        }, completion: completion)
+    }
+
+    @discardableResult
+    public func liftSubject(image: PlatformImage, point: CGPoint?, completion: @escaping (DocumentLiftedSubject?) -> Void) -> DocumentCancellation {
+        guard DocumentSubjectWire.validInput(width: image.width, height: image.height), let transport = DocumentSubjectWire.transport(image.colorSpace) else { return deliver(nil, to: completion) }
+        subject.warmth.yield()
+        return submit(.liftSubject(point.flatMap(DocumentSubjectWire.validPoint)), data: transport.data, image: image, space: transport.space, to: subject, decode: { reply in
+            guard !reply.data.isEmpty else { return .nothing }
+            guard let (metadata, surface) = DocumentReply.picture(reply), let result = DocumentSubjectWire.lifted(metadata, surface: surface) else { return .malformed }
+            return .value(result)
+        }, completion: completion)
+    }
+
+    @discardableResult
+    func parseNative<Value>(data: Data, kind: DocumentNativeKind, decode: @escaping (Data) -> Value?, completion: @escaping (Value?) -> Void) -> DocumentCancellation {
+        submit(.native(kind), data: data, to: document, decode: { reply in
+            reply.copyBulk().flatMap(decode).map(Reply.value) ?? .malformed
+        }, completion: completion)
+    }
+
+    @discardableResult
+    func parseNative<Value: Decodable>(data: Data, kind: DocumentNativeKind, as type: Value.Type, completion: @escaping (Value?) -> Void) -> DocumentCancellation {
+        parseNative(data: data, kind: kind, decode: { DocumentWire.decode(type, data: $0) }, completion: completion)
+    }
+
+    func deliver<Value>(_ value: Value?, to completion: @escaping (Value?) -> Void) -> DocumentCancellation {
+        let cancellation = DocumentCancellation()
+        callbacks.async { if !cancellation.isCancelled { completion(value) } }
+        return cancellation
+    }
+
+    private func submit<Value>(_ kind: DocumentRequest.Kind, data: Data = Data(), image: PlatformImage? = nil, space: PlatformColorSpace = .deviceRGB, to worker: Worker, within budget: DocumentBudget? = nil,
+                               progress: ((Double) -> Void)? = nil, decode: @escaping (IsolatedMessage) -> Reply<Value>, completion: @escaping (Value?) -> Void) -> DocumentCancellation {
+        guard kind.accepts(bytes: data.count, image: image.map { ($0.width, $0.height) }) else { return deliver(nil, to: completion) }
+        var bytes = data.count
+        if let image {
+            guard let layout = DocumentPixelLayout(image) else { return deliver(nil, to: completion) }
+            bytes += layout.surfaceBytes + layout.scratchBytes
+        }
+        let budget = budget ?? requests, cost = bytes
+        guard budget.reserve(cost) else { return deliver(nil, to: completion) }
+        let cancellation = DocumentCancellation(), poison = self.poison, name = self.name
+        let finish: (Value?) -> Void = { value in
+            budget.release(cost)
+            if !cancellation.isCancelled { completion(value) }
+        }
+        worker.queue.async { [callbacks] in
+            let identity = { kind.identity(data, image: image) }
+            if image != nil { worker.pixels.wait() }
+            let abandon = {
+                if image != nil { worker.pixels.signal() }
+                callbacks.async { finish(nil) }
+            }
+            guard !cancellation.isCancelled, !poison.denies(identity) else { return abandon() }
+            let surface = image.flatMap { Self.surface($0, space: space) }
+            guard image == nil || surface != nil, let message = DocumentRequest(kind, data: data, surface: surface).message else { return abandon() }
+            let operation = kind.operation
+            let handle = worker.service().submit(operation.id, message: message, timeout: .infinity, priority: .user, progress: progress.map { progress in
+                { if !cancellation.isCancelled { progress($0) } }
+            }) { result in
+                if image != nil { worker.pixels.signal() }
+                var value: Value?
+                switch result {
+                case let .success(reply):
+                    worker.warmth.succeeded()
+                    switch decode(reply) {
+                    case let .value(decoded): value = decoded
+                    case .nothing: break
+                    case .malformed: (identity()?.request).map(poison.record)
+                    }
+                case .failure(.cancelled): break
+                case let .failure(error):
+                    let blamed = error.blames(identity)
+                    blamed.map(poison.record)
+                    DocumentClient.log?("DocumentClient[\(name)] lost \(operation): \(error) poisoned=\(blamed != nil)")
+                }
+                finish(value)
+            }
+            cancellation.install { kind.stopsWhenCancelled ? handle.cancel() : handle.cancelIfWaiting() }
+        }
+        return cancellation
+    }
+}
+
+extension DocumentPixelLayout {
+    init?(_ image: PlatformImage) {
+        guard DocumentLimits.validDimensions(width: image.width, height: image.height) else { return nil }
+        self.init(width: image.width, height: image.height, bytesPerRow: DocumentLimits.alignedRow(width: image.width), pageSize: DocumentLimits.pageSize)
+    }
+}
+
+private extension DocumentRequest.Kind {
+    var stopsWhenCancelled: Bool {
+        switch self {
+        case .recognize, .liftSubject: return true
+        case .warmUp, .receivedPDF, .naturalPDF, .text, .native: return false
+        }
+    }
+}
+
+private extension IsolatedServiceError {
+    func blames(_ identity: () -> DocumentIdentity?) -> Data? {
+        switch self {
+        case .crashed, .timeLimitExceeded: return identity()?.source
+        case .invalidReply, .rejected(.malformedInput): return identity()?.request
+        default: return nil
+        }
+    }
+}
+
+enum DocumentMemoryPressure {
+    private static let observation = Platform.current.memoryPressure.observe(on: .global(qos: .utility)) { _ in
+        DocumentClient.shared.trimForMemoryPressure()
+        DocumentClient.fast.trimForMemoryPressure()
+    }
+
+    static func install() { _ = observation }
+}

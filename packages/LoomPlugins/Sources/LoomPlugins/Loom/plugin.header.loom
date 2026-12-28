@@ -1,0 +1,9 @@
+meta background = "clear"
+
+state buttons = []
+
+HStack(spacing: 4) {
+    for button in buttons key button.id {
+        PluginBarButton(title: button.title).onTap { emit("pick", button.id) }
+    }
+}.padding(h: 4, v: 3).fillWidth().fillHeight()

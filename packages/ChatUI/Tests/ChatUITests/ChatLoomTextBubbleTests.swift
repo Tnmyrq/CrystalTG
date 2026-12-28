@@ -1,0 +1,377 @@
+import Foundation
+import InlineStickerLayer
+import XCTest
+import ChatHistoryModel
+import ColorPalette
+import LoomCore
+import LoomUI
+import Postbox
+import TelegramTheme
+import HostedRows
+import Colors; import FoundationUtils
+#if canImport(AppKit)
+import LoomAppKit
+#endif
+import InputView
+@testable import ChatUI
+import LoomCompiler
+
+final class ChatLoomTextBubbleTests: ChatUITestCase {
+    private final class LinkValue: NSObject {}
+
+    func text(_ string: String, width: CGFloat = 200, extra: [NSAttributedString.Key: Any] = [:]) -> TelegramTextLayout {
+        var attrs: [NSAttributedString.Key: Any] = [.font: LoomFont.systemFont(ofSize: 13), .foregroundColor: PlatformColor.black.textValue]
+        attrs.merge(extra) { _, added in added }
+        return TelegramTextLayout(NSAttributedString(string: string, attributes: attrs), width: width)
+    }
+
+    func image(color: CGFloat = 1) throws -> LoomPixelImage { try makeChatTestImage(CGSize(width: 64, height: 64), gray: color) }
+
+    func bubble(_ layout: TelegramTextLayout, mask: LoomPixelImage, edited: Bool = true, x: CGFloat = 20, fill: LoomPixelImage? = nil) -> ChatLoomTextBubble {
+        let time = text("14:30"), edit = text("edited")
+        var extras = ChatLoomTextBubble.Extras()
+        if edited { extras.lead = .init(origin: CGPoint(x: x + 43, y: 31), texts: [("le", .init(edit, drawingSize: edit.layoutSize, origin: .zero))], marks: []) }
+        return ChatLoomTextBubble(
+            backdrop: ChatLoomBubbleBackdrop(frame: CGRect(x: x, y: 3, width: 130, height: 48), fill: fill ?? mask, mask: mask, slice: "slice 12 13 12 12", assetScale: 1),
+            body: .init(layout, drawingSize: layout.layoutSize, origin: CGPoint(x: x + 8, y: 8)),
+            time: .init(time, drawingSize: time.layoutSize, origin: CGPoint(x: x + 82, y: 31)),
+            state: nil, read: nil, extras: extras
+        )
+    }
+
+    func drawnDocument() throws -> Document {
+        var packages = URL(fileURLWithPath: #filePath)
+        for _ in 0 ..< 4 { packages.deleteLastPathComponent() }
+        return try Document(data: try LoomScreenBuild.binary(at: packages.appendingPathComponent("ChatUI/Sources/ChatUI/Loom/chat.history.list.drawn.loomb"), profile: .telegram), limits: .bundled)
+    }
+
+    func boundView(_ document: Document, scope: ChatLoomDrawnRows, theme: LoomTheme, frame: CGRect,
+                           began: ((LoomLazyRowLifetime) -> Void)? = nil, candidate: @escaping (Int) -> ChatLoomDrawnRows.Candidate) throws -> LoomView {
+        var context = LoomUIContext(theme: theme, localize: { $0 })
+        context.libraries = context.libraries.merged(with: LoomLibraries.rowData(scope))
+        let view = LoomView(document: document, context: context, initialState: ["rows": .list([])], frame: frame, trust: .app, startsSources: false, rendersInitially: false, hostTextRegistry: scope.registry)
+        try bind(view, scope: scope, palette: theme.identity, began: began, candidate: candidate)
+        view.startSources()
+        return view
+    }
+
+    func bind(_ view: LoomView, scope: ChatLoomDrawnRows, palette: Int,
+                      began: ((LoomLazyRowLifetime) -> Void)? = nil, candidate: @escaping (Int) -> ChatLoomDrawnRows.Candidate) throws {
+        let list = try XCTUnwrap(view.runtime.lazyForEaches.first)
+        XCTAssertTrue(view.bindLazyRowResources(to: list, prepare: { lifetime, value in
+            guard let row = LoomTableRow.identity(value), lifetime.key == .int(row.key) else { return XCTFail("Bad row") }
+            began?(lifetime)
+            scope.begin(lifetime, key: row.key, revision: row.revision, palette: palette, candidate: candidate(row.key))
+        }, retire: { scope.end($0) }))
+    }
+
+    func publish(_ rows: [(key: Int, revision: Int)], in view: LoomView) {
+        view.runtime.set("rows", .list(rows.map { .record(LoomRecord(shape: LoomTableRow.revisionShape, values: [.double(60), .int(0), .int($0.key), .int($0.revision), .null])) }))
+        view.updateNow()
+    }
+
+    private func observedCost(_ candidate: ChatLoomTextBubble, palette: Int) throws -> Int {
+        let scope = ChatLoomDrawnRows(textOffset: 0)
+        scope.begin(NSObject(), key: 1, revision: 1, palette: palette, candidate: .bubble(candidate))
+        return try XCTUnwrap(scope.registration(for: 1)).cost
+    }
+
+    private func assertRegisteredPaint(_ row: ChatLoomTextBubble.Registered, key: Int, expectedText: String, in view: LoomView) throws {
+        let reg = try XCTUnwrap(row.registrations.first)
+        var body: Element?
+        try XCTUnwrap(view.element(id: "m\(key)")).forEachDescendant { part in
+            if part.kind == .text, case let .list(spans) = part.style.spans, case let .record(span) = spans.first,
+               span["host"]?.asString == reg.id, span["gen"]?.asInt == Int(exactly: reg.gen), span["text"]?.asString == expectedText { body = part }
+        }
+        let painted = try XCTUnwrap(body)
+        XCTAssertFalse(view.rect(of: painted).intersection(view.bounds).isEmpty)
+        #if canImport(AppKit)
+        try assertInkAndSpokenText(painted, expectedText: expectedText, in: view)
+        #endif
+    }
+
+    func testPublicationStagesReplacementLateEndAndSpeculativeLookup() throws {
+        let palette = LoomTheme.light.identity, mask = try image()
+        let originalLayout = text("Original body"), sameSizeLayout = text("Original body")
+        XCTAssertEqual(sameSizeLayout.layoutSize, originalLayout.layoutSize)
+
+        for measures in [false, true] {
+            let scope = ChatLoomDrawnRows(textOffset: 0, options: .init(measures: measures)), token = NSObject()
+            scope.begin(token, key: 7, revision: 1, palette: palette, candidate: .bubble(bubble(originalLayout, mask: mask)))
+            let prev = try XCTUnwrap(scope.registration(for: 7))
+            let prevCount = scope.registry.count, prevCost = scope.registry.cost
+            scope.stage([(7, 2)], palette: palette) { _ in .bubble(self.bubble(sameSizeLayout, mask: mask, edited: false, x: 35)) }
+            let next = try XCTUnwrap(scope.registration(for: 7))
+            XCTAssertTrue(prev.value != next.value && scope.token(for: 7) == ObjectIdentifier(token) && prev.isValid(in: scope.registry, palette: palette) && next.isValid(in: scope.registry, palette: palette))
+            XCTAssertTrue(scope.presentation(key: 7, revision: 1) == prev.value && scope.presentation(key: 7, revision: 2) == next.value)
+            XCTAssertTrue(Set(prev.registrations.map(\.gen)).isDisjoint(with: next.registrations.map(\.gen)) && next.registrations.count == 2)
+            guard case let .record(record) = next.value, case let .list(spans) = record["text"], case let .record(span) = spans.first else { return XCTFail("Missing span") }
+            XCTAssertTrue(record["x"] == .double(35) && record["lead"] == nil && span["host"]?.asString == next.registrations[0].id)
+            if measures {
+                XCTAssertTrue(scope.starts == [7: 1] && scope.attempts == [7: 2] && scope.stagedAttempts == 1 && scope.admissions == 2 && scope.peakCount == prevCount + 2)
+            }
+            scope.finishPublication(previousCount: prevCount, previousCost: prevCost)
+            XCTAssertTrue(scope.presentation(key: 7, revision: 1) == .null && prev.registrations.allSatisfy { scope.registry.entry($0.id) == nil })
+            scope.end(token)
+            XCTAssertTrue(scope.registry.count == 0 && scope.registry.cost == 0 && scope.retiredIDs == (measures ? 5 : 0))
+            if !measures { XCTAssertTrue(scope.starts.isEmpty && scope.attempts.isEmpty && scope.admissions == 0) }
+        }
+
+        let scope = ChatLoomDrawnRows(textOffset: 0, options: .init(measures: true))
+        let candidate = bubble(text("Same row"), mask: mask), first = NSObject(), second = NSObject()
+        scope.begin(first, key: 1, revision: 7, palette: palette, candidate: .bubble(candidate))
+        let old = try XCTUnwrap(scope.registration(for: 1))
+        scope.stage([(1, nil)], palette: palette) { _ in XCTFail("Removed row must not prepare"); return .hosted }
+        scope.finishPublication(previousCount: scope.registry.count, previousCost: scope.registry.cost)
+        XCTAssertTrue(scope.presentation(key: 1, revision: 7) == .null && old.isValid(in: scope.registry, palette: palette))
+        scope.begin(second, key: 1, revision: 7, palette: palette, candidate: .bubble(candidate))
+        let new = try XCTUnwrap(scope.registration(for: 1))
+        XCTAssertTrue(scope.token(for: 1) == ObjectIdentifier(second) && Set(new.registrations.map(\.id)).isDisjoint(with: old.registrations.map(\.id)))
+        scope.end(first); scope.end(first)
+        XCTAssertTrue(scope.presentation(key: 1, revision: 7) == new.value && new.isValid(in: scope.registry, palette: palette) && old.registrations.allSatisfy { scope.registry.entry($0.id) == nil })
+        let libs = LoomLibraries.rowData(scope)
+        XCTAssertTrue(libs.callPure("app.rowData", [.int(1), .int(7)]) == new.value && libs.callPure("app.rowData", [.int(1), .int(3)]) == .null)
+        let returned = expectation(description: "speculative lookup")
+        DispatchQueue.global().async { XCTAssertEqual(libs.callPure("app.rowData", [.int(1), .int(7)]), .null); returned.fulfill() }
+        wait(for: [returned], timeout: 2)
+        scope.end(second)
+        XCTAssertTrue(scope.registry.count == 0 && scope.retiredIDs == old.registrations.count + new.registrations.count)
+    }
+
+    func testCountByteImageBudgetsLimitsAndDuplicateBeginRollbacks() throws {
+        for limit in [-3, 0, 1, Int.max] {
+            let s = ChatLoomDrawnRows(textOffset: 0, options: .init(entryLimit: limit, costLimit: limit))
+            XCTAssertEqual(s.committedEntryLimit, limit == Int.max ? ChatLoomDrawnRows.entryLimit / 2 : 0)
+            XCTAssertEqual(s.committedCostLimit, limit == Int.max ? ChatLoomDrawnRows.costLimit / 2 : 0)
+        }
+        let scope = ChatLoomDrawnRows(textOffset: 0, options: .init(entryLimit: 9, measures: true))
+        let mask = try image()
+        let stable = bubble(text("Stable"), mask: mask, edited: false)
+        let initial = bubble(text("Original"), mask: mask, edited: false)
+        let replacement = bubble(text("Replacement"), mask: mask, edited: false)
+        let rejected = bubble(text("Rejected"), mask: try image(color: 0.5))
+        var theme = LoomTheme.light; theme.images = { [weak images = scope.images] in images?.image($0) }
+        let palette = theme.identity
+        let view = try boundView(drawnDocument(), scope: scope, theme: theme, frame: CGRect(x: 0, y: 0, width: 240, height: 240)) { $0 == 1 ? .bubble(stable) : ($0 == 2 ? .bubble(initial) : .hosted) }
+        #if canImport(AppKit)
+        final class ScaleWindow: Window { override var backingScaleFactor: CGFloat { 1 } }
+        let window = ScaleWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        #else
+        let window = UITestBootstrap.window(size: view.bounds.size)
+        #endif
+        window.mount(view); defer { window.close() }
+        view.structuralAnimation = 0
+        publish([(1, 1), (2, 1), (3, 1)], in: view)
+        let unaffected = try XCTUnwrap(scope.registration(for: 1)), token = scope.token(for: 2)
+        var previous = try XCTUnwrap(scope.registration(for: 2)), prevCandidate = initial
+        for revision in 2 ... 5 {
+            let cost = scope.registry.cost, nextCandidate = revision.isMultiple(of: 2) ? replacement : initial
+            scope.stage([(3, revision), (2, revision)], palette: palette) { .bubble($0 == 3 ? rejected : nextCandidate) }
+            let next = try XCTUnwrap(scope.registration(for: 2))
+            XCTAssertTrue(scope.token(for: 2) == token && scope.registry.count == 6 && scope.images.count == 1)
+            try assertRegisteredPaint(previous, key: 2, expectedText: prevCandidate.body.layout.attributedString.string, in: view)
+            publish([(1, 1), (2, revision), (3, revision)], in: view); window.showChanges()
+            try assertRegisteredPaint(unaffected, key: 1, expectedText: "Stable", in: view)
+            try assertRegisteredPaint(next, key: 2, expectedText: nextCandidate.body.layout.attributedString.string, in: view)
+            XCTAssertTrue(view.element(id: "m3") != nil && view.subviews.isEmpty)
+            scope.finishPublication(previousCount: 4, previousCost: cost)
+            XCTAssertTrue(previous.registrations.allSatisfy { scope.registry.entry($0.id) == nil } && scope.registry.count == scope.committedEntryLimit)
+            previous = next; prevCandidate = nextCandidate
+        }
+        XCTAssertTrue(scope.textRejects == 4 && scope.generationRejects == 0 && scope.imageRejects == 0)
+        publish([(1, 1), (3, 5)], in: view); publish([(1, 1), (2, 5), (3, 5)], in: view)
+        XCTAssertTrue(scope.starts[2] == 2 && scope.registration(for: 2)?.registrations.first?.id != previous.registrations.first?.id)
+
+        let first = bubble(text("AAAAAA"), mask: mask, edited: false), second = bubble(text("BBBBBB"), mask: mask, edited: false)
+        let costly = bubble(text("CCCCCCCCCC"), mask: mask, fill: try image(color: 0.5))
+        let committed = try observedCost(stable, palette: palette) + observedCost(second, palette: palette)
+        let rejectedCost = try observedCost(costly, palette: palette)
+        let byteScope = ChatLoomDrawnRows(textOffset: 0, options: .init(costLimit: 2 * committed + 1, imageLimit: 2, measures: true))
+        let o1 = NSObject(), o2 = NSObject(), o3 = NSObject()
+        byteScope.begin(o1, key: 1, revision: 1, palette: palette, candidate: .bubble(stable))
+        byteScope.begin(o2, key: 2, revision: 1, palette: palette, candidate: .bubble(first))
+        byteScope.begin(o3, key: 3, revision: 1, palette: palette, candidate: .hosted)
+        byteScope.stage([(3, 2), (2, 2)], palette: palette) { .bubble($0 == 3 ? costly : second) }
+        XCTAssertTrue(byteScope.registration(for: 3) == nil && byteScope.textRejects == 1 && byteScope.images.count == 1 && byteScope.peakCount == 7 && byteScope.peakCost == committed + rejectedCost)
+        byteScope.finishPublication(previousCount: 4, previousCost: committed)
+        byteScope.end(o2); byteScope.end(o1)
+        byteScope.stage([(3, 3)], palette: palette) { _ in .bubble(costly) }
+        byteScope.finishPublication(previousCount: 0, previousCost: 0)
+        XCTAssertTrue(byteScope.images.count == 2 && byteScope.registry.cost == rejectedCost)
+
+        let dupScope = ChatLoomDrawnRows(textOffset: 0, options: .init(entryLimit: 9, measures: true))
+        let d1 = NSObject(), d2 = NSObject(), d3 = NSObject()
+        dupScope.begin(d1, key: 1, revision: 1, palette: palette, candidate: .bubble(stable))
+        dupScope.begin(d2, key: 2, revision: 1, palette: palette, candidate: .bubble(costly))
+        dupScope.begin(d2, key: 2, revision: 1, palette: palette, candidate: .bubble(stable))
+        dupScope.begin(d3, key: 3, revision: 1, palette: palette, candidate: .bubble(stable))
+        XCTAssertTrue(Set(dupScope.registered.keys) == [1, 3] && dupScope.attempts == [1: 1, 2: 1, 3: 1] && dupScope.textRejects == 1)
+        [d1, d2, d3].forEach(dupScope.end)
+
+        let other = bubble(text("replacement"), mask: try image(color: 0.5), fill: try image(color: 0.25))
+        let imgScope = ChatLoomDrawnRows(textOffset: 0, options: .init(imageLimit: 2, measures: true))
+        let i1 = NSObject(), i2 = NSObject()
+        imgScope.begin(i1, key: 1, revision: 1, palette: palette, candidate: .bubble(bubble(text("body"), mask: mask)))
+        let live = try XCTUnwrap(imgScope.registration(for: 1)), liveCount = imgScope.registry.count, liveCost = imgScope.registry.cost
+        imgScope.begin(i2, key: 2, revision: 1, palette: palette, candidate: .bubble(other))
+        let otherCost = try observedCost(other, palette: palette)
+        XCTAssertTrue(imgScope.imageRejects == 1 && imgScope.images.count == 1 && imgScope.registry.count == liveCount && imgScope.peakCost == liveCost + otherCost && live.isValid(in: imgScope.registry, palette: palette))
+        withExtendedLifetime((i1, i2)) {}
+    }
+
+    final class TranslatedRow {
+        let quoteText = "Fields of Silence\nIsle of Prayer", translatedText: String
+        let source: ChatLoomTextBubble, translation: ChatLoomTextBubble
+        let view: LoomView
+        private let scope = ChatLoomDrawnRows(textOffset: 0)
+        private let theme: LoomTheme
+        private let makeOriginal: (String?, CGFloat) -> ChatLoomTextBubble
+
+        init(_ test: ChatLoomTextBubbleTests) throws {
+            let mask = try test.image(), quoteText = self.quoteText
+            func original(opening: String?, width: CGFloat) -> ChatLoomTextBubble {
+                let quote = TextViewBlockQuoteData(id: 1, colors: .init(main: PlatformColor(0xff0000).cgColor, secondary: nil, tertiary: nil))
+                let layouts = (opening.map { [test.text($0)] } ?? []) + [test.text(quoteText, width: width, extra: [TextInputAttributes.quote: quote]), test.text("Closing remarks")]
+                let whole = NSMutableAttributedString(string: "")
+                for layout in layouts {
+                    if whole.length > 0 { whole.append(NSAttributedString(string: "\n", attributes: layout.attributedString.attributes(at: 0, effectiveRange: nil).filter { $0.key != TextInputAttributes.quote })) }
+                    whole.append(layout.attributedString)
+                }
+                let folded = ChatLoomFoldedText(string: whole, revealed: [], interactions: TextViewInteractions(), strokeLinks: false, spoilerColor: nil, mayItems: true, selectText: PlatformColor(0x0000ff), width: width)
+                let parts = folded.blocks.map { ChatLoomTextBubble.Text($0.text, drawingSize: $0.text.layoutSize, origin: CGPoint(x: 28, y: 8 + $0.y), fold: $0.fold) }
+                var result = ChatLoomTextBubble(backdrop: test.bubble(layouts[0], mask: mask, edited: false).backdrop, body: parts[0], time: nil, state: nil, read: nil)
+                result.extras.parts = parts.dropFirst().enumerated().map { .init(suffix: "t\($0 + 1)", text: $1) }
+                result.families = .richText
+                return result
+            }
+            source = original(opening: "Opening remarks", width: 200)
+            translatedText = "Introduction\n\(quoteText)\nConclusion"
+            var translation = test.bubble(test.text(translatedText), mask: mask, edited: false)
+            let footer = test.text("Link preview")
+            translation.extras.parts = [.init(suffix: "preview", text: .init(footer, drawingSize: footer.layoutSize, origin: CGPoint(x: 28, y: 104)))]
+
+            self.translation = translation
+            makeOriginal = original
+            let source = self.source, scope = self.scope
+            var theme = LoomTheme.light; theme.images = { [weak images = scope.images] in images?.image($0) }
+            self.theme = theme
+            view = try test.boundView(test.drawnDocument(), scope: scope, theme: theme, frame: CGRect(x: 0, y: 0, width: 260, height: 160)) { _ in .bubble(source) }
+            view.structuralAnimation = 0
+        }
+
+        func original(opening: String?, width: CGFloat) -> ChatLoomTextBubble { makeOriginal(opening, width) }
+
+        func step(_ rev: Int, _ next: ChatLoomTextBubble, morph: Bool) {
+            let count = scope.registry.count, cost = scope.registry.cost
+            if rev > 1 { scope.stage([(1, rev)], palette: theme.identity) { _ in .bubble(next) } }
+            view.runtime.set("rows", .list([.record(LoomRecord(shape: LoomTableRow.revisionShape, values: [.double(160), .int(0), .int(1), .int(rev), morph ? .bool(true) : .null]))]))
+            view.updateNow(); scope.finishPublication(previousCount: count, previousCost: cost)
+        }
+
+        func element(_ expected: String) -> Element? {
+            var found: Element?
+            view.element(id: "m1")?.forEachDescendant { if $0.kind == .text, case let .record(s) = $0.style.spans.asList?.first, s["text"]?.asString == expected { found = $0 } }
+            return found
+        }
+    }
+
+    func testTranslationReplacesTheQuoteAndBringsItBackToItsPlace() throws {
+        let row = try TranslatedRow(self), view = row.view
+        row.step(1, row.source, morph: false)
+        let initial = try XCTUnwrap(row.element(row.quoteText)), frame = view.rect(of: initial), id = initial.style.id
+        row.step(2, row.translation, morph: true)
+        XCTAssertNil(row.element(row.quoteText))
+        XCTAssertNotNil(row.element(row.translatedText))
+        XCTAssertNotNil(row.element("Link preview"))
+        row.step(3, row.source, morph: true)
+        let restored = try XCTUnwrap(row.element(row.quoteText))
+        XCTAssertTrue(restored.style.id == id && view.rect(of: restored) == frame)
+        XCTAssertNil(row.element(row.translatedText))
+        row.step(4, row.original(opening: nil, width: 110), morph: true)
+        let moved = try XCTUnwrap(row.element(row.quoteText))
+        XCTAssertTrue(moved === restored && view.rect(of: moved).minY < frame.minY)
+    }
+
+    func testRowSignalsFamiliesExtrasLinksListBackdropAndGating() throws {
+        let settled = Value.record(LoomRecord(shape: LoomTableRow.revisionShape, values: [.double(44), .int(0), .int(3), .int(9), .null]))
+        let inserted = Value.record(LoomRecord(shape: LoomTableRow.revisionShape, values: [.double(44), .int(9), .int(3), .int(9), .null]))
+        let morphing = Value.record(LoomRecord(shape: LoomTableRow.revisionShape, values: [.double(44), .int(0), .int(3), .int(9), .bool(true)]))
+        XCTAssertTrue(LoomTableRow.height(settled) == 44)
+        XCTAssertTrue(LoomTableRow.identity(inserted)?.key == 3 && LoomTableRow.insertion(inserted) == 9 && !LoomTableRow.hasTransition(settled) && LoomTableRow.hasTransition(morphing))
+
+        let familyCases: [(String, ChatLoomBubbleFamilies)] = [
+            ("", []), ("all", .all), ("nope, status", .status), ("gradient,links", [.gradient, .links]), ("chrome", .chrome),
+            ("sending,authorStatus", [.sending, .authorStatus]), ("rich", .rich), ("markup,poll", [.markup, .poll]),
+            ("stickers,dice,bigEmoji", [.stickers, .dice, .bigEmoji]), ("files,music,voice,round", [.files, .music, .voice, .roundVideo]),
+            ("service", .service), ("richtext", .richText), ("webpage", .webpage), (ChatLoomBubbleFamilies.all.list, .all)
+        ]
+        for (list, expected) in familyCases { XCTAssertTrue(ChatLoomBubbleFamilies(list: list) == expected && ChatLoomBubbleFamilies.all.isSuperset(of: expected), list) }
+        XCTAssertTrue(ChatLoomHostTextFeatures(list: "spoilers, emoji") == [.spoilers, .emoji] && ChatLoomHostTextFeatures(list: ChatLoomHostTextFeatures.all.list) == .all && ChatLoomHostTextFeatures(list: "nope") == [])
+        XCTAssertTrue(ChatLoomDrawnAudio.Kind.allCases.allSatisfy { !$0.family.isEmpty })
+
+        let base: [NSAttributedString.Key: Any] = [.font: LoomFont.systemFont(ofSize: 13), .foregroundColor: PlatformColor.black.textValue]
+        let quote = TextViewBlockQuoteData(id: 1, colors: .init(main: .black, secondary: nil, tertiary: nil))
+        let attrCases: [([NSAttributedString.Key: Any], ChatLoomBubbleFamilies)] = [
+            ([:], []), ([.link: LinkValue()], .links), ([TextInputAttributes.bold: true as NSNumber], .entities),
+            ([.strikethroughStyle: true, TextInputAttributes.strikethrough: true as NSNumber], .entities), ([.link: LinkValue(), .underlineStyle: true], [.links, .entities]),
+            ([TextInputAttributes.spoiler: true as NSNumber], .richText), ([TextInputAttributes.quote: quote], .richText), ([NSAttributedString.Key("LoomTestUnknownAttribute"): 1], [])
+        ]
+        for (extra, expected) in attrCases {
+            let m = NSMutableAttributedString(string: "Family text", attributes: base); m.addAttributes(extra, range: NSRange(location: 0, length: 6))
+            XCTAssertEqual(ChatLoomTextBubble.textFamilies(TelegramTextLayout(m, width: 200)), expected)
+        }
+
+        let palette = LoomTheme.light.identity, scope = ChatLoomDrawnRows(textOffset: 0, options: .init(measures: true, families: .all))
+        let link = LinkValue(), mutable = NSMutableAttributedString(string: "Struck and underlined link", attributes: base)
+        mutable.addAttribute(.strikethroughStyle, value: true, range: NSRange(location: 0, length: 6))
+        mutable.addAttribute(.underlineStyle, value: true, range: NSRange(location: 11, length: 10))
+        mutable.addAttribute(.link, value: link, range: NSRange(location: 22, length: 4))
+        let mask = try image(), icon = try image(color: 0.6), name = text("Alice"), header = text("Reply")
+        var candidate = bubble(TelegramTextLayout(mutable, width: 300), mask: mask, edited: false)
+        candidate.fillMode = ChatLoomTextBubble.viewportFill(width: 600, height: 800)
+        candidate.extras.parts = [.init(suffix: "n", text: .init(name, drawingSize: name.layoutSize, origin: CGPoint(x: 28, y: 6))), .init(suffix: "rh", text: .init(header, drawingSize: header.layoutSize, origin: CGPoint(x: 36, y: 22)))]
+        candidate.extras.marks = [.init(image: icon, frame: CGRect(x: 90, y: 30, width: 12, height: 10))]
+        candidate.extras.boxes = [.init(frame: CGRect(x: 28, y: 20, width: 100, height: 38), color: PlatformColor(0x007aff).withAlphaComponent(0.1), radius: 5, bar: ChatLoomReplyBar(colors: PeerNameColors.Colors(main: PlatformColor(0x007aff), secondary: nil, tertiary: nil), frame: CGRect(x: 0, y: 0, width: 3, height: 38)))]
+        candidate.extras.shimmer = .init(image: icon, frame: CGRect(x: 20, y: 10, width: 80, height: 12))
+        candidate.families = [.links, .entities, .gradient, .groups, .headers]
+
+        let token = NSObject()
+        scope.begin(token, key: 4, revision: 1, palette: palette, candidate: .bubble(candidate))
+        let row = try XCTUnwrap(scope.registration(for: 4)), target = "\(row.registrations[0].id)#0"
+        XCTAssertTrue((scope.link(target)?.value as? LinkValue) === link && scope.link(target)?.range == NSRange(location: 22, length: 4))
+        let host = try XCTUnwrap(scope.registry.entry(row.registrations[0].id)?.layout)
+        XCTAssertTrue(host.links.map(\.target) == [target] && host.fills.count == 2 && host.fills[0].rect.minY < host.fills[1].rect.minY)
+        guard case let .record(record) = row.value, case let .record(shimmer) = record["shimmer"], let shimmerName = shimmer["n"]?.asString else { return XCTFail("Missing shimmer") }
+        XCTAssertTrue(record["fm"]?.asString == "viewport 0 -30.0 600.0 860.0" && scope.images.image(shimmerName) === icon && scope.images.isReferenced(shimmerName))
+        scope.end(token)
+        XCTAssertTrue(scope.link(target) == nil && !scope.images.isReferenced(shimmerName) && scope.registry.count == 0)
+
+        let listToken = NSObject(), backdrop = try XCTUnwrap(ChatLoomBubbleBackdrop.list(width: 300, height: 60))
+        let listScope = ChatLoomDrawnRows(textOffset: 0)
+        listScope.begin(listToken, key: 1, revision: 1, palette: palette, candidate: .bubble(ChatLoomTextBubble(backdrop: backdrop, body: .init(name, drawingSize: name.layoutSize, origin: .zero), time: nil, state: .init(image: icon, frame: CGRect(x: 210, y: 16, width: 16, height: 16)), read: nil, isList: true)))
+        guard case let .record(listRec) = listScope.registration(for: 1)?.value else { return XCTFail("Missing list row") }
+        XCTAssertTrue(listRec["list"] == .bool(true) && listRec["fill"] == nil && listScope.images.count == 1)
+        listScope.end(listToken)
+
+        let blue = PlatformColor(red: 0, green: 0.48, blue: 1, alpha: 1), red = PlatformColor(red: 1, green: 0.23, blue: 0.19, alpha: 1), barFrame = CGRect(x: 0, y: 2, width: 3, height: 38)
+        let dashed = try XCTUnwrap(ChatLoomReplyBar(colors: PeerNameColors.Colors(main: blue, secondary: red, tertiary: blue), frame: barFrame))
+        XCTAssertTrue(!dashed.monochrome && dashed.secondary == ChatLoomTextBubble.color(red))
+        XCTAssertTrue(try XCTUnwrap(ChatLoomReplyBar(colors: PeerNameColors.Colors(main: blue, secondary: blue.withAlphaComponent(0.2), tertiary: nil), frame: barFrame)).monochrome)
+        XCTAssertNil(ChatLoomReplyBar(colors: PeerNameColors.Colors(main: blue, secondary: nil, tertiary: nil), frame: .zero))
+
+        let gated = ChatLoomDrawnRows(textOffset: 0, options: .init(measures: true, families: [.links]))
+        var gradient = bubble(text("Night"), mask: mask); gradient.families = .gradient
+        let g1 = NSObject(), g2 = NSObject(), g3 = NSObject()
+        gated.begin(g1, key: 1, revision: 1, palette: palette, candidate: .bubble(gradient))
+        XCTAssertTrue(gated.registration(for: 1) == nil && gated.familyRejects == 1)
+        var reactions = bubble(text("Reactions"), mask: mask); reactions.families = .reactions
+        scope.begin(g2, key: 2, revision: 1, palette: palette, candidate: .bubble(reactions))
+        XCTAssertTrue(scope.registration(for: 2) == nil && !scope.accepts(reactions))
+        scope.rowItem = { _ in nil }
+        scope.begin(g3, key: 3, revision: 1, palette: palette, candidate: .bubble(reactions))
+        guard case let .record(rRec) = scope.registration(for: 3)?.value else { return XCTFail("Missing reactions row") }
+        XCTAssertTrue(rRec["media"]?.asList?.count == 0 && scope.mediaControl(source: "chatreactions:3", size: NSSize(width: 80, height: 24)) == nil)
+        withExtendedLifetime((g1, g2, g3)) {}
+    }
+}

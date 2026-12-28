@@ -1,0 +1,40 @@
+import Postbox
+import SwiftSignalKit
+import TelegramCore
+
+
+
+public struct PasscodeSettings: Codable, SettingsRecord, Equatable {
+    
+    public var timeout: Int32?
+    
+    public static var defaultValue: PasscodeSettings {
+        return PasscodeSettings(timeout: 60 * 5)
+    }
+}
+
+extension PasscodeSettings {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: StringCodingKey.self)
+        self.timeout = try container.decodeIfPresent(Int32.self, forKey: "t")
+    }
+    
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: StringCodingKey.self)
+
+        try container.encodeIfPresent(self.timeout, forKey: "t")
+    }
+}
+
+
+public func passcodeSettings(_ transaction: AccountManagerModifier<TelegramAccountManagerTypes>) -> PasscodeSettings {
+    return transaction.getSharedData(ApplicationSharedPreferencesKeys.passcodeSettings)?.get(PasscodeSettings.self) ?? PasscodeSettings.defaultValue
+}
+
+public func passcodeSettingsView(_ accountManager: AccountManager<TelegramAccountManagerTypes>) -> Signal<PasscodeSettings, NoError> {
+    return accountManager.observeSetting(ApplicationSharedPreferencesKeys.passcodeSettings, default: PasscodeSettings.defaultValue)
+}
+
+public func updatePasscodeSettings(_ accountManager: AccountManager<TelegramAccountManagerTypes>, _ f: @escaping(PasscodeSettings) -> PasscodeSettings) -> Signal<Never, NoError> {
+    return accountManager.updateSetting(ApplicationSharedPreferencesKeys.passcodeSettings, default: .defaultValue, f) |> ignoreValues
+}

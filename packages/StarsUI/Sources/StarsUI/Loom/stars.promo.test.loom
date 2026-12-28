@@ -1,0 +1,3 @@
+test "the mini app description shows its link as text without marks" {
+    expect(element("examples").text == "Buy additional content and services in Telegram mini apps. See Examples >")
+}

@@ -1,0 +1,382 @@
+import Foundation; import PlatformServices
+import Colors
+import SwiftSignalKit
+import Postbox
+import TelegramCore
+import ColorPalette
+import ChatCore
+import ChatInputPanel
+import ChatModeTypes
+import InputView
+import LottiePlayer
+import TelegramMediaResources
+import FoundationUtils
+import InAppSettings
+import InputTextView
+import TelegramContext
+import TelegramMediaImages
+import TelegramMedia
+
+import TelegramTheme
+import TelegramUtils
+import LoomCore
+import LoomUI
+
+extension PlatformColor {
+    var storyInputHex: String {
+        loomSRGBHex(uppercase: false)
+    }
+}
+
+final class StoryInputComposer {
+    unowned let bar: StoryInputBar
+    let isLive: Bool
+    let field = StoryInputField()
+    let contextContainer = LoomHostView()
+    let contextRelative = LoomHostView()
+    private(set) lazy var contextHolder = LoomHostedControl(contextContainer, motion: true)
+    private let richTextImportDisposable = ChatDocumentPasteCoordinator()
+    private let rtfAttachmentsDisposable = MetaDisposable()
+    private var effectView: LottiePlayerView?
+    private(set) var inputState: StoryInputState = .none {
+        didSet {
+            if oldValue != inputState {
+                inputStateDidUpdate?(inputState)
+            }
+        }
+    }
+    private var inputStateDidUpdate: ((StoryInputState) -> Void)?
+    private var sendAsModel: ChatInputSendAsModel?
+    private(set) var sendAsHolder: LoomHostedControl?
+
+    init(bar: StoryInputBar, isLive: Bool) {
+        self.bar = bar
+        self.isLive = isLive
+        field.textInteractions.processEnter = { [weak self] event in
+            return self?.enterPressed(event) ?? true
+        }
+        field.textInteractions.processPaste = { [weak self] pasteboard in
+            return self?.processPaste(pasteboard) ?? false
+        }
+        field.textInteractions.processAttriburedCopy = { attributedString in
+            return LinkHooks.executor?.copyAttributedString(attributedString) ?? false
+        }
+        field.textView.interactions.inputDidUpdate = { [weak self] state in
+            self?.inputDidUpdate(state)
+        }
+        field.textView.interactions.responderDidUpdate = { [weak self] in
+            self?.responderDidUpdate()
+        }
+        contextContainer.addSubview(contextRelative)
+        contextContainer.isEventLess = true
+    }
+
+    deinit {
+        richTextImportDisposable.dispose()
+        rtfAttachmentsDisposable.dispose()
+    }
+
+    private var arguments: StoryArguments? {
+        bar.arguments
+    }
+
+    private var story: StoryContentItem? {
+        bar.story
+    }
+
+    var isFirstResponder: Bool {
+        bar.window?.focusTarget === field.textView.responder
+    }
+
+    func install(_ f: ((StoryInputState) -> Void)?) {
+        inputStateDidUpdate = f
+    }
+
+    func resetInputView() {
+        bar.window?.makeFirstResponder(nil)
+    }
+
+    func clickedBackground() {
+        if isLive, field.textView.isEditable != true {
+            return
+        }
+        bar.window?.makeFirstResponder(field.textView.responder)
+    }
+
+    func updateInputText(_ state: ChatTextInputState, prevState: ChatTextInputState) {
+        field.textView.set(state)
+        if prevState.inputText.isEmpty {
+            field.textView.scrollToCursor()
+        }
+    }
+
+    func setArguments(_ arguments: StoryArguments?, groupId: PeerId?) {
+        bar.applyStoryInput(arguments, groupId: groupId, textView: field.textView)
+    }
+
+    func updateInputContext(_ helper: InputContextHelper, result: ChatPresentationInputQueryResult?, animated: Bool) {
+        guard !isLive else {
+            return
+        }
+        helper.context(with: result, for: contextContainer, relativeView: contextRelative, animated: animated)
+    }
+
+    private func enterPressed(_ event: PlatformInputEvent) -> Bool {
+        if FastSettings.checkSendingAbility(for: event) {
+            let text = field.textView.string().trimmed
+            if !text.isEmpty, let story, let peerId = story.peerId {
+                arguments?.actions?.sendMessage(peerId, story.storyItem.id)
+            }
+            return true
+        }
+        return false
+    }
+
+    private func processPaste(_ pasteboard: PlatformPasteboard) -> Bool {
+        guard let window = bar.window, let arguments else {
+            return false
+        }
+        let chatSession = arguments.chatSession
+        let result = InputPasteboardParser.proccess(pasteboard: pasteboard, chatInteraction: chatSession, window: window)
+        if result {
+            if let data = pasteboard.data(forType: PlatformPasteboardType("TelegramTextPboardType")) {
+                let decoder = AdaptedPostboxDecoder()
+                if let decoded = try? decoder.decode(ChatTextInputState.self, from: data) {
+                    let state = decoded.unique(isPremium: chatSession.context.isPremium)
+                    chatSession.appendText(state.textInputState())
+                    return true
+                }
+            }
+            if let imported = InputPasteboardParser.richText(pasteboard) {
+                let live = isLive
+                richTextImportDisposable.paste(imported, interaction: chatSession) { [weak self, weak chatSession] paste, insert in
+                    guard let self, let chatSession else { return }
+                    let attachments = paste.attachments
+                    if live {
+                        insert(paste.state)
+                        return
+                    }
+                    let attachmentAction = chatSession.captureDeferredSendAction()
+                    if !attachments.isEmpty {
+                        self.rtfAttachmentsDisposable.set((prepareTextAttachments(attachments.map { ($0.data, $0.filename) }) |> deliverOnMainQueue).start(next: { [weak chatSession] urls in
+                            if !urls.isEmpty, attachmentAction.takeIfCurrent() {
+                                chatSession?.showPreviewSender(urls, true, paste.state)
+                            }
+                        }))
+                    } else {
+                        insert(paste.state)
+                    }
+                }
+                return true
+            }
+        }
+        return !result
+    }
+
+    private func inputDidUpdate(_ state: Updated_ChatTextInputState) {
+        guard let arguments else {
+            return
+        }
+        if isLive {
+            guard bar.window != nil else { return }
+            let (limit, maxEmoji) = arguments.interaction.presentation.inputLimits
+            let emojies = state.string.emojis
+            if state.string.length <= limit && emojies.count <= maxEmoji {
+                arguments.chatSession.update { $0.withUpdatedEffectiveInputState(state.textInputState()) }
+            } else {
+                field.textView.set(arguments.interaction.presentation.input)
+                arguments.actions?.notice(emojies.count > maxEmoji ? "liveEmojiLimit" : "liveInputLimit")
+                field.textView.scrollView.shake(beep: true)
+            }
+        } else {
+            arguments.chatSession.update { $0.withUpdatedEffectiveInputState(state.textInputState()) }
+        }
+        updateInputState(animated: true)
+    }
+
+    private func responderDidUpdate() {
+        inputState = isFirstResponder ? .focus : .none
+        updateInputState(animated: true)
+        DispatchQueue.main.async { [weak self] in
+            self?.field.textView.setToEnd()
+        }
+    }
+
+    func updateInputState(animated: Bool) {
+        guard let arguments, let size = bar.window?.contentHost?.frame.size else { return }
+        let state = arguments.interaction.presentation
+        let messages = state.mediaCall?.messages
+        let sendAs = sendAsHolder?.view.frame.size
+        let storySize = StoryLayoutView.size
+        let stageX = Double(bar.stage.x), pageWidth = Double(bar.stage.width)
+        let price: Value = arguments.chatSession.presentation.sendPaidMessageStars.map { .int(Int($0.value)) } ?? .null
+        let starPrice: Value = state.messageStarPrice.map { .int(Int($0)) } ?? .null
+        let hasUnread = state.lastHideMessageId.map { last in messages?.messages.contains { $0.id.id > last } == true } ?? false
+        let sendAsSize: Value = sendAs.map { .record(["on": true, "w": .double($0.width), "h": .double($0.height)]) } ?? .null
+        let facts: Value = .record([
+            "animated": .bool(animated), "stageX": .double(stageX), "pageWidth": .double(pageWidth),
+            "live": .bool(isLive), "windowWidth": .double(size.width), "windowHeight": .double(size.height),
+            "storyWidth": .double(storySize.width), "storyHeight": .double(storySize.height),
+            "wide": .bool(state.wideInput), "recording": .bool(state.inputRecording != nil),
+            "transition": .bool(state.inTransition), "enabled": .bool(state.mediaCall?.inputEnabled == true),
+            "focused": .bool(isFirstResponder), "inputInFocus": .bool(state.inputInFocus),
+            "fieldEmpty": .bool(field.textView.string().isEmpty), "presentationEmpty": .bool(state.input.inputText.isEmpty),
+            "voice": .bool(state.recordType == .voice), "sharable": .bool(story?.sharable == true),
+            "forwardingDisabled": .bool(story?.storyItem.isForwardingDisabled == true), "canCopyLink": .bool(story?.canCopyLink == true),
+            "price": price, "starPrice": starPrice,
+            "pendingStars": .int(Int(messages?.pendingMyStars ?? 0)), "totalStars": .int(Int(messages?.totalStars ?? 0)),
+            "messagesEmpty": .bool(messages?.messages.isEmpty == true), "hidden": .bool(state.lastHideMessageId != nil),
+            "unread": .bool(hasUnread), "sendAs": sendAsSize,
+            "like": .record(["hasReaction": .bool(bar.hasReaction), "reaction": bar.reactionValue,
+                "reactionAnimated": .bool(bar.reactionAnimated), "wideInput": .bool(state.wideInput), "emojiState": .int(Int(state.emojiState.rawValue))]),
+            "background": .string(PlatformColor.blackTransparent.storyInputHex), "dot": .string(darkPalette.accent.storyInputHex),
+            "glass": .bool(System.liquidGlass), "ink": .record([
+                "idleBg": .string(darkAppearance.colors.grayBackground.withAlphaComponent(0.8).storyInputHex),
+                "paidBg": .string(theme.colors.accent.storyInputHex), "paidFg": .string(theme.colors.underSelectedColor.storyInputHex),
+                "tint": .string(darkAppearance.colors.accent.storyInputHex)])
+        ])
+        guard case let .record(plan)? = bar.composerPlan("prepareField", result: "composerField", [facts]),
+              let width = plan["fieldWidth"]?.asDouble else { return }
+        configure(wide: plan["wide"]?.isTruthy == true, editable: plan["editable"]?.isTruthy == true)
+        let measurement: [Value] = [facts, .double(field.measuredHeight(width: width)), .bool(field.isSingleLine),
+            .double(field.textView.min_height), .double(field.textView.max_height)]
+        guard case let .record(layout)? = bar.composerPlan("finishField", result: "composerLayout", measurement),
+              let host = StoryStagePlacement.rect(layout["host"]), let active = StoryStagePlacement.rect(layout["bar"]),
+              let height = layout["textHeight"]?.asDouble, let value = layout["value"] else { return }
+        bar.frame = host
+        bar.activeRect = active
+        if let relative = StoryStagePlacement.rect(layout["relative"]) { contextRelative.frame = relative }
+        bar.publish(value)
+        field.textHeight = height
+    }
+
+    private func configure(wide: Bool, editable: Bool) {
+        let editor = field.textView
+        (editor.layout.lineLimit, editor.layout.truncatesTail) = wide ? (0, false) : (1, true)
+        editor.isEditable = editable
+    }
+
+    func updateState(_ state: StoryInteraction.State, animated: Bool) {
+        guard let arguments else {
+            return
+        }
+        if !isLive, let story {
+            bar.updateReaction(story, state: state, animated: animated)
+        }
+        if isLive { updateSendAs(state, arguments: arguments, animated: animated) }
+        updateInputState(animated: animated)
+        bar.updateRecordingState(state, animated: animated)
+        updatePlaceholder()
+    }
+
+    func updateStory(animated: Bool) {
+        guard let arguments, let story else {
+            return
+        }
+        if !isLive {
+            bar.updateReaction(story, state: arguments.interaction.presentation, animated: animated)
+        }
+        updateInputState(animated: animated)
+    }
+
+    private func updateSendAs(_ state: StoryInteraction.State, arguments: StoryArguments, animated: Bool) {
+        if var sendAs = state.mediaCall?.state?.sendAs, !sendAs.isEmpty, let myPeer = arguments.context.myPeer {
+            sendAs.append(.init(peer: .init(myPeer), subscribers: nil, isPremiumRequired: false))
+            if sendAsModel == nil, let model = ChatInputSendAsModel(chatInteraction: arguments.chatSession, standaloneSize: CGSize(width: 40, height: 40)) {
+                model.setVisible(true, animated: false)
+                model.menuPresentation = darkAppearance
+                sendAsModel = model
+                sendAsHolder = LoomHostedControl(model.screen.view, motion: true)
+            }
+            let currentPeerId = state.mediaCall?.state?.defaultSendAs ?? arguments.context.peerId
+            sendAsModel?.update(sendAs, currentPeerId: currentPeerId, chatInteraction: arguments.chatSession, animated: animated, photoSize: 28)
+        } else if sendAsModel != nil {
+            sendAsModel = nil
+            sendAsHolder = nil
+        }
+    }
+
+    private func updatePlaceholder() {
+        guard let arguments else { return }
+        let state = arguments.interaction.presentation
+        let facts: Value = .record([
+            "live": .bool(isLive), "closed": .bool(state.closed), "enabled": .bool(state.mediaCall?.state?.messagesEnabled?.isEnabled == true),
+            "slow": state.slowMode?.timeout.map { .int(Int($0)) } ?? .null,
+            "until": state.stealthMode.activeUntilTimestamp.map { .int(Int($0)) } ?? .null, "now": .int(Int(arguments.context.timestamp)),
+            "channel": .bool(state.entryId?.namespace == Namespaces.Peer.CloudChannel)
+        ])
+        field.textView.placeholder = bar.composerPlan("refreshPlaceholder", result: "placeholder", [facts])?.asString ?? ""
+    }
+
+    func handle(_ name: String, _ values: [Value]) {
+        guard let arguments, let story else { return }
+        let anchor = values.first?.asString ?? (isLive ? "live.action" : "reply.action")
+        switch name {
+        case "refreshHint":
+            updatePlaceholder()
+        case "focus":
+            clickedBackground()
+        case "attach":
+            bar.show(name, anchor: "reply.attach")
+        case "attachMedia":
+            arguments.chatSession.attachFiles(.photosAndVideos)
+        case "attachFile":
+            arguments.chatSession.attachFiles(.files)
+        case "attachFolder":
+            arguments.chatSession.attachFiles(.folders)
+        case "copyLink":
+            arguments.actions?.copyLink(story)
+        case "resetPrice":
+            arguments.actions?.resetMessagePrice()
+        case "replyEmoji":
+            arguments.actions?.showEmojiPanel(bar.likeAnchor)
+        case "send":
+            if let peerId = story.peerId { arguments.actions?.sendMessage(peerId, story.storyItem.id) }
+        case "shareStory":
+            arguments.actions?.share(story)
+        case "reactStars":
+            let immediate = values.first?.isTruthy == true
+            arguments.actions?.reactStars(immediate)
+            if immediate { playEffect() }
+        case "setPrice":
+            arguments.actions?.setMessagePrice()
+        case "emoji":
+            arguments.actions?.showEmojiPanel(bar.controlAnchor(id: anchor))
+        case "starPriceMenu", "copyLinkMenu":
+            bar.show(name, anchor: anchor)
+        case "toggleRecordType":
+            arguments.actions?.toggleRecordType()
+        case "startRecording":
+            arguments.actions?.startRecording(false)
+        case "toggle":
+            arguments.actions?.toggleMessages(arguments.interaction.presentation.mediaCall?.messages?.messages.last?.id.id)
+        default:
+            break
+        }
+    }
+
+    private func playEffect() {
+        guard !isLite(.emoji_effects), let rect = bar.inputFrame(id: isLive ? "live.action" : "reply.action"),
+              let resource = storiesBundleStickerFile("premium_reaction_effect_5").resource as? LocalBundleResource, let path = resource.path,
+              let data = MediaResourceData(path: path, offset: 0, size: 0, complete: true).read() else { return }
+        let size = CGSize(width: rect.width + 10, height: rect.height + 10)
+        runEffect(LottieAnimation(compressed: data, key: .init(key: .bundle("_live_stream_effect"), size: size), cachePurpose: .none, playPolicy: .once), in: rect)
+    }
+
+    private func runEffect(_ animation: LottieAnimation, in rect: CGRect) {
+        let player = LottiePlayerView(frame: CGRect(origin: CGPoint(x: rect.midX - animation.size.width / 2, y: rect.midY - animation.size.height / 2), size: animation.size))
+        player.set(animation, reset: true)
+        effectView = player
+        player.isEventLess = true
+        player.userInteractionEnabled = false
+        bar.view.addSubview(player)
+        animation.triggerOn = (LottiePlayerTriggerFrame.last, { [weak self, weak player] in
+            if let player {
+                player.removeFromSuperview()
+                if self?.effectView == player {
+                    self?.effectView = nil
+                }
+            }
+        }, {})
+    }
+}

@@ -1,0 +1,71 @@
+{
+  "tokens": {
+    "modalCornerRadius": 22,
+    "bubbleRadius": 18,
+    "bubbleRadiusSmall": 7
+  },
+  "menu": {
+    "radius": 14,
+    "padding": 6,
+    "itemHeight": 30,
+    "day": {
+      "background": "#FBFBFF",
+      "separator": "#E6E7F2"
+    },
+    "night": {
+      "background": "#1A1D36",
+      "separator": "#2B2F52"
+    }
+  },
+  "scrollbar": {
+    "width": 4,
+    "hoverWidth": 7,
+    "inset": 3,
+    "day": "#3B3F6E4D",
+    "night": "#C5CBFF4D"
+  },
+  "accents": {
+    "day": [
+      "#5B5BF0",
+      "#1E8BFF",
+      "#0FA3C7",
+      "#12A37F",
+      "#E0559B",
+      "#F0642F",
+      "#D99A00",
+      "#5E6480"
+    ],
+    "night": [
+      "#7C83FF",
+      "#4DA3FF",
+      "#35C8E8",
+      "#38CFA5",
+      "#FF7DB8",
+      "#FF8A5C",
+      "#F2BC3D",
+      "#A3A9C7"
+    ]
+  },
+  "wallpaper": {
+    "day": {
+      "colors": [
+        "#DDE4FF",
+        "#CDEBFA",
+        "#E9DCFF",
+        "#D5DDFF"
+      ],
+      "pattern": true,
+      "intensity": 40
+    },
+    "night": {
+      "colors": [
+        "#12132B",
+        "#101E38",
+        "#1D1540",
+        "#0D1024"
+      ],
+      "pattern": true,
+      "intensity": 35
+    }
+  }
+}

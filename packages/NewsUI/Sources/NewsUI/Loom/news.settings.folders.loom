@@ -1,0 +1,35 @@
+title "News.Settings.Folders"
+
+import ui
+import "./news.settings.parts.loom"
+
+state folders = []
+state selected = []
+
+func allChannels() = count(selected) == 0
+
+func folderMatches(id) = filter(folders, f => "folder_\(f.id)" == id)
+
+on open(id) {
+    if id == "all" {
+        selected = []
+    } else if id == "done" {
+        ui.done(selected)
+    } else if count(folderMatches(id)) > 0 {
+        selected = newsSettingsToggle(selected, folderMatches(id)[0].id)
+    }
+}
+
+FormPage(sections: [
+    ["gap": sectionGap, "footer": l10n("News.Settings.AddedFooter"), "rows": [
+        ["kind": "check", "id": "all", "title": l10n("News.Settings.AllChannels"), "on": allChannels(), "multiple": true],
+        ["kind": "folders", "id": "folders", "hidden": count(folders) == 0]]],
+    ["rows": [["kind": "action", "id": "done", "title": l10n("News.Settings.Done")]]]
+]) {
+    slot row(r) {
+        for f, i in slice(folders, 0, 30) key f.id {
+            if i > 0 { RowSeparator() }
+            ChoiceRow(id: "folder_\(f.id)", title: f.title, on: contains(selected, f.id), multiple: true)
+        }
+    }
+}

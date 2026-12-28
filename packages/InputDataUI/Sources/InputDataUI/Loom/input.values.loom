@@ -1,0 +1,62 @@
+meta presentation = "modal"
+meta closeButton = true
+meta titleState = "promptTitle"
+meta width = 350
+meta height = 300
+meta returnKey = "primary"
+meta analytics = "app.value_picker"
+
+import ui
+import names from "telegram:names"
+
+state promptTitle = ""
+state values = []
+state query = ""
+state done = false
+
+func searchable() = count(values) > 10
+func found() {
+    let typed = names.typed(query)
+    return filter(map(values, (v, index) => ["index": index, "title": v.title]), v => names.fits(v.title, typed))
+}
+
+on search(id, text) { query = text }
+
+on pick(index) {
+    if !done {
+        done = true
+        ui.done(index)
+    }
+}
+
+on key(name) {
+    let value = name == "return" && trim(query) != "" ? found()[0] : nil
+    if value != nil { emit("pick", value.index) } else { ui.pass() }
+}
+
+on primary() {
+    if !done {
+        done = true
+        ui.done()
+    }
+}
+
+PageColumn(role: "card") {
+    let shown = found()
+    ScrollView {
+        VStack(spacing: 0) {
+            if searchable() {
+                SearchRow(text: $query, id: "search")
+                Separator()
+            }
+            for v in shown key v.index {
+                PressRow {
+                    ValuePickerRowFrame(title: v.title)
+                }.fillWidth().accessibility(v.title, role: "button").id("value-" + v.index)
+                    .onTap { emit("pick", v.index) }
+            }
+            if query != "" && count(shown) == 0 { SearchEmpty(query: query).id("empty") }
+            Spacer().frame(height: 20)
+        }.fillWidth()
+    }.grow()
+}.fillHeight()

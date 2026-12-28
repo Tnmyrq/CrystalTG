@@ -1,0 +1,29 @@
+meta presentation = "modal"
+meta width = 300
+meta height = 210
+meta size = "fixed"
+meta border = true
+meta background = "clear"
+meta single = true
+meta modalBackground = "card"
+meta analytics = "app.about"
+
+import app
+import ui
+
+state info = ["name": "", "version": "", "build": "", "channel": ""] from app.info()
+
+func versionText(info) {
+    return info.channel == "" ? "" : "\(info.version).\(info.build) \(info.channel)"
+}
+
+on copyVersion() { ui.copy(versionText(info), l10n("Share.Link.Copied")) }
+
+Surface(role: .card) {
+    VStack(spacing: 0, alignment: .center) {
+        AboutVersionInfo(name: info.name, version: versionText(info), description: l10n("About.Description")).id("description")
+        Spacer()
+        Label(text: "CNNB Corp · Unofficial app based on Telegram for macOS", role: .secondary).textAlign(.center).frame(maxWidth: 260).id("publisher")
+        Label(text: "Copyright © 2016 - \(dateParts(floor(app.now())).year) TELEGRAM MESSENGER", role: .secondary).textAlign(.center).frame(maxWidth: 260).id("copyright")
+    }.pixelCenter("round").padding(top: 20, bottom: 20).frame(width: 300, height: 210)
+}

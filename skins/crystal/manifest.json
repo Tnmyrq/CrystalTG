@@ -1,0 +1,12 @@
+{
+  "formatVersion": 2,
+  "id": "crystal",
+  "name": "Crystal",
+  "author": "CNNB Corp",
+  "platform": "macos",
+  "version": "1.0.0",
+  "minimumBuild": 0,
+  "maximumBuild": 99999999,
+  "minimumLoom": 9,
+  "maximumLoom": 10
+}

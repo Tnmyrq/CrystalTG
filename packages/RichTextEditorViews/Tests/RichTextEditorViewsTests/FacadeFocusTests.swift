@@ -1,0 +1,101 @@
+import Foundation
+import LoomNavigation
+import XCTest
+@testable import RichTextEditorViews
+import RichTextEditorCore
+
+@available(macOS 12, *)
+final class FacadeFocusTests: AppKitTestCase {
+    func test_focusingFacade_makesCanvasFirstResponder() {
+        let editor = RichTextEditorView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        editor.document = Document(blocks: [.paragraph(ParagraphBlock(id: BlockID.generate()))])
+        let win = hostInWindow(editor.view)
+        editor.makeEditorFirstResponder()
+        XCTAssertTrue(win.firstResponder === editor.canvas.view,
+                      "the canvas must be first responder so keyDown reaches the editor")
+    }
+
+    private func hostedEditor(_ text: String) -> (RichTextEditorView, TestWindow) {
+        let editor = RichTextEditorView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        editor.document = Document(blocks: [.paragraph(ParagraphBlock(id: BlockID.generate(), runs: [TextRun(text: text)]))])
+        let win = hostInWindow(editor.view)
+        editor.makeEditorFirstResponder()
+        editor.canvas.moveCaretToEnd()
+        return (editor, win)
+    }
+
+    func test_keyOutsideCompositionIsLeftToTheHost() {
+        let (editor, win) = hostedEditor("prefix")
+        defer { win.orderOut(nil) }
+        let escape = keyEvent("\u{1b}", code: 53, in: win)
+        XCTAssertFalse(editor.handleKeyDuringComposition(escape),
+                       "without marked text Escape belongs to the host, which closes the modal")
+        XCTAssertEqual(editor.canvas.text(inGlobalRange: 0, editor.canvas.documentSizeValue), "prefix")
+    }
+
+    func test_keyDuringCompositionReachesTheInputContext() {
+        let (editor, win) = hostedEditor("prefix")
+        defer { win.orderOut(nil) }
+        editor.canvas.view.setMarkedText("˜", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let delete = keyEvent("\u{7f}", code: 51, in: win)
+        XCTAssertTrue(editor.handleKeyDuringComposition(delete),
+                      "while composing, the key must be consumed by the editor instead of the host")
+        XCTAssertEqual(editor.canvas.text(inGlobalRange: 0, editor.canvas.documentSizeValue), "prefix")
+        XCTAssertFalse(editor.canvas.hasMarkedText())
+    }
+
+    func test_escapeLeftUnhandledByTheInputMethodCancelsTheComposition() {
+        let (editor, win) = hostedEditor("prefix")
+        defer { win.orderOut(nil) }
+        editor.canvas.view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let escape = keyEvent("\u{1b}", code: 53, in: win)
+        XCTAssertTrue(editor.handleKeyDuringComposition(escape),
+                      "while composing, Escape must be consumed by the editor instead of the host")
+        XCTAssertFalse(editor.canvas.hasMarkedText(),
+                       "an input method that leaves Escape to the client must not keep the composition open")
+        XCTAssertEqual(editor.canvas.view.markedRange().location, NSNotFound)
+        XCTAssertEqual(editor.canvas.text(inGlobalRange: 0, editor.canvas.documentSizeValue), "prefix")
+    }
+
+    func test_nonScrollingModeHostsCanvasDirectly() {
+        let editor = RichTextEditorView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+
+        editor.isScrollEnabled = false
+        editor.view.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(editor.canvas.view.superview === editor.view)
+        XCTAssertTrue(editor.inputResponder === editor.canvas.view,
+                      "hosts must receive the actual text-input responder rather than the façade")
+    }
+
+    func test_modalViewportKeepsFractionalGeometryAndRestoresClipping() {
+        let editor = RichTextEditorView(frame: CGRect(x: 0, y: 0, width: 381.5, height: 120))
+        editor.isScrollEnabled = false
+        editor.view.layer?.masksToBounds = false
+        editor.setHostedTopClip(21.25)
+        editor.view.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(editor.canvas.frame, CGRect(x: 0, y: -21.25, width: 381.5, height: 141.25))
+        XCTAssertTrue(editor.view.layer?.masksToBounds == true)
+
+        editor.setHostedTopClip(0)
+        editor.view.setFrameSize(CGSize(width: 247.25, height: 88))
+        editor.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.canvas.frame, CGRect(x: 0, y: 0, width: 247.25, height: 88))
+        XCTAssertTrue(editor.view.layer?.masksToBounds == false)
+    }
+
+    func test_reenablingScrollingReparentsTheExistingCanvas() {
+        let editor = RichTextEditorView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let canvas = editor.canvas
+        editor.isScrollEnabled = false
+
+        editor.isScrollEnabled = true
+        editor.view.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(editor.canvas === canvas)
+        XCTAssertTrue(editor.inputResponder === canvas.view)
+        XCTAssertNotNil(editor.view.element(withId: "editor-scroll"))
+        XCTAssertTrue(editor.canvas.view.isDescendant(of: editor.view), "re-enabling scrolling must keep the canvas in the scrolled document")
+    }
+}

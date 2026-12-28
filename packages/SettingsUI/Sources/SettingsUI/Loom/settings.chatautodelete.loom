@@ -1,0 +1,129 @@
+title "AutoremoveMessages.Title"
+meta presentation = "modal"
+meta button = "Modal.Done"
+meta buttonState = "button"
+meta closeButton = true
+meta width = 340
+meta height = 300
+meta returnKey = "primary"
+meta ready = "chat"
+meta analytics = "chat.auto_delete"
+
+import peers
+import chats
+import ui
+import timer from "telegram:timer"
+import people from "telegram:people"
+
+state peerId = nil
+state onlyDelete = false
+state peer = nil from peers.peer(peerId)
+state chat = nil from peers.chat(peerId)
+state pickedTimeout = nil
+state pendingTimeout = nil
+state clearing = false
+state button = ["loading": false]
+
+func ready() = chat != nil && peer != nil
+func currentTimeout() = chat?.autoremoveTimeout ?? 0
+func selectedTimeout() = pickedTimeout ?? currentTimeout()
+func canSetTimer() = ready() && chat.canSetAutoremove && !peer.isSelf
+func canClearForEveryone() = chat?.canClearForEveryone == true
+func isUser() = peer?.kind == "user" || peer?.kind == "bot"
+
+func userTitle(peer) = people.readyTitle(peer)
+
+func chatTitle() = isUser() ? userTitle(peer) : peer.title
+func durations() = timer.offered(timer.autoDeleteChoices(), currentTimeout())
+func timeoutTitle(seconds) = seconds == 0 ? l10n("AutoremoveMessages.Never") : timer.periodTitle(seconds)
+
+func confirmText() = peer.isSelf ? l10n("peerInfo.Confirm.ClearHistory.SavedMesssages") :
+    canClearForEveryone() || peer.kind == "secret" ? l10n("peerInfo.Confirm.ClearHistory.UserBothSides") :
+    isUser() ? l10n("peerInfo.Confirm.ClearHistory.User") : l10n("peerInfo.Confirm.ClearHistory.Group")
+
+on key(name, modifiers) {
+    if count(modifiers ?? []) == 0 && (name == "left" || name == "right") {
+        if canSetTimer() {
+            let values = durations()
+            let selected = findIndex(values, value => value == selectedTimeout())
+            emit("select", "timeout", clamp(selected + (name == "right" ? 1 : -1), 0, count(values) - 1))
+        }
+    } else { ui.pass() }
+}
+
+on select(id, index) {
+    let value = durations()[index]
+    if id == "timeout" && canSetTimer() && pendingTimeout == nil && value != nil {
+        pickedTimeout = value == currentTimeout() ? nil : value
+    }
+}
+
+on primary() {
+    if ready() && pendingTimeout == nil && !clearing {
+        if !canSetTimer() || selectedTimeout() == currentTimeout() {
+            ui.done()
+        } else {
+            pendingTimeout = selectedTimeout()
+            button = ["loading": true]
+            try {
+                await chats.setAutoremove(peerId, pendingTimeout)
+                ui.done()
+            } catch err {
+                if err != "cancelled" {
+                    pendingTimeout = nil
+                    button = ["loading": false]
+                    ui.info(l10n("UnknownError"))
+                }
+            }
+        }
+    }
+}
+
+on confirmed(forEveryone) {
+    if canClear() && pendingTimeout == nil && !clearing {
+        clearing = true
+        try {
+            await chats.clearHistory(peerId, forEveryone ?? false)
+            ui.done()
+        } catch err {
+            clearing = false
+            if err != "cancelled" && err != "denied" { ui.info(l10n("UnknownError")) }
+        }
+    }
+}
+
+func canClear() = ready() && chat.canClearHistory && !onlyDelete
+
+SettingsPage(ready: ready(), sections: [
+    ["id": "clear", "gap": 0, "hidden": !canClear(), "rows": [["kind": "clear", "id": "clear"]]],
+    ["id": "sticker", "gap": 0, "hidden": canClear()],
+    ["id": "timer", "hidden": !canSetTimer(), "header": l10n("AutoremoveMessages.Header")]
+]) {
+    slot row(r) {
+        Row(id: "clear") {
+            RowIcon(name: "icon.clearChatHistory")
+            RowTitle(text: l10n("Chat.Context.ClearHistory"), color: "red")
+            Spacer()
+        }.onTap {
+            if pendingTimeout == nil && !clearing {
+                let option = canClearForEveryone() ? l10n("Chat.Message.DeleteForMeAndPerson", chatTitle()) : nil
+                let answer = await ui.ask(["title": l10n("Chat.Context.ClearHistory"), "text": confirmText(),
+                    "ok": l10n("PeerInfo.Confirm.Clear"), "option": option, "destructive": true])
+                if answer.ok { emit("confirmed", answer.checked) }
+            }
+        }
+    }
+    slot section(s) {
+        if s.id == "sticker" {
+            StickerHeaderContent(source: "lottie:destructor", bottom: 20) {}
+        } else {
+            let values = durations()
+            let selected = selectedTimeout()
+            Card(trailing: 0) {
+                StepSliderRow(value: findIndex(values, value => value == selected), steps: map(values, value => timeoutTitle(value)), id: "timeout")
+                    .id("timeout").accessibility(l10n("AutoremoveMessages.Header"))
+            }
+            Header(text: l10n("AutoremoveMessages.Desc"))
+        }
+    }
+}

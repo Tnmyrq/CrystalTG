@@ -1,0 +1,61 @@
+import PlatformServices
+import XCTest
+import AppAnalytics
+import Postbox
+import SwiftSignalKit
+import TelegramContext
+import TelegramCore
+@testable import WebAppUI
+import InputDataUI
+
+#if canImport(LoomAppKit)
+import Cocoa
+import LoomAppKit
+
+final class BrowserPageSignalTests: XCTestCase {
+    private enum Phase { case waiting, finished }
+
+    func testFinishingARequestDisposesItsSignalBeforeDismissingThePrompt() {
+        _ = NSApplication.shared
+        let window = Window(contentRect: NSRect(x: 0, y: 0, width: 160, height: 120), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var events: [String] = []
+        let request = BrowserPageRequest<Phase>(window: window, canPresent: { true }, phase: .waiting, terminalPhase: .finished)
+        request.startStep(.waiting, signal: {
+            Signal<Int, NoError> { _ in ActionDisposable { events.append("dispose") } }
+        })
+        request.dismissPrompt = { events.append("dismiss") }
+        request.finish { presenter in
+            XCTAssertTrue(presenter === window)
+            events.append("respond")
+        }
+        XCTAssertEqual(events, ["dispose", "dismiss", "respond"])
+    }
+}
+#endif
+
+final class BrowserAppActionsTests: XCTestCase {
+    override func tearDown() {
+        AppActions.unregister(.browserClassifyLink)
+        AppActions.unregister(.browserOpenLink)
+        AppActions.unregister(.browserOpenInvoice)
+        AppActions.unregister(.browserUploadStory)
+        super.tearDown()
+    }
+
+    func testBrowserAppActionsRegisterByTypedKey() {
+        XCTAssertEqual(AppAction<String, BrowserLinkKind>.browserClassifyLink.name, "browser.classifyLink")
+        XCTAssertEqual(AppAction<(String, PlatformWindow?, Bool, () -> Void), Void>.browserOpenLink.name, "browser.openLink")
+        XCTAssertEqual(AppAction<(TelegramMediaInvoice, String, PlatformWindow, AnalyticsContext, (String) -> Void), Void>.browserOpenInvoice.name, "browser.openInvoice")
+        XCTAssertEqual(AppAction<(String, Peer, String?, PlatformWindow), Void>.browserUploadStory.name, "browser.uploadStory")
+        AppActions.register(.browserClassifyLink) { _, _ in .other }
+        AppActions.register(.browserOpenLink) { _, _ in }
+        AppActions.register(.browserOpenInvoice) { _, _ in }
+        AppActions.register(.browserUploadStory) { _, _ in }
+        XCTAssertTrue(AppActions.isRegistered(.browserClassifyLink))
+        XCTAssertTrue(AppActions.isRegistered(.browserOpenLink))
+        XCTAssertTrue(AppActions.isRegistered(.browserOpenInvoice))
+        XCTAssertTrue(AppActions.isRegistered(.browserUploadStory))
+    }
+}

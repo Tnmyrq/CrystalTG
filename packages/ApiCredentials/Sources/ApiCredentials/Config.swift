@@ -1,0 +1,120 @@
+import Foundation
+
+public final class ApiEnvironment {
+    public static var apiId:Int32 {
+        return Int32(value("TelegramAPIID", environment: "TELEGRAM_API_ID") ?? "") ?? 0
+    }
+    public static var apiHash:String {
+        return value("TelegramAPIHash", environment: "TELEGRAM_API_HASH") ?? ""
+    }
+    public static var hasOwnCredentials: Bool { apiId > 0 && !apiHash.isEmpty }
+
+    private static func value(_ key: String, environment: String) -> String? {
+        ProcessInfo.processInfo.environment[environment] ?? Bundle.main.object(forInfoDictionaryKey: key) as? String
+    }
+    
+    public static var bundleId: String { return "CrystalTG" }
+    public static var teamId: String { return "CNNB" }
+    
+    private static let groupContainerLock = NSLock()
+    private static var resolvedGroupContainer: URL?
+    public static var ownFolder: URL?
+
+    public static var containerURL: URL? {
+        guard let containerUrl = legacyContainerURL?.appendingPathComponent(prefix) else { return nil }
+        try? FileManager.default.createDirectory(at: containerUrl, withIntermediateDirectories: true, attributes: nil)
+        return containerUrl
+    }
+    public static var logsURL: URL? { (ownFolder ?? legacyContainerURL?.appendingPathComponent(prefix)).map { Self.logsURL(in: $0) } }
+    public static func logsURL(in folder: URL) -> URL { folder.appendingPathComponent("logs") }
+    
+    public static func migrate() {
+        if isolatedTestProfile != nil {
+            return
+        }
+        if let containerURL = containerURL, let legacy = legacyContainerURL, let sequence = FileManager.default.enumerator(atPath: legacy.path) {
+            let contents = try? FileManager.default.contentsOfDirectory(at: containerURL, includingPropertiesForKeys: nil, options: [])
+            if let contents = contents, !contents.isEmpty {
+                return
+            }
+            for value in sequence {
+                if let value = value as? String {
+                    if !prefixList.contains(value) && !value.hasPrefix("debug-") {
+                        try? FileManager.default.moveItem(at: legacy.appendingPathComponent(value), to: containerURL.appendingPathComponent(value))
+                    }
+                }
+            }
+        }
+    }
+    
+    public static var legacyContainerURL: URL? {
+        if let ownFolder { return ownFolder }
+        groupContainerLock.lock()
+        defer { groupContainerLock.unlock() }
+        if resolvedGroupContainer == nil {
+            #if canImport(Darwin)
+            resolvedGroupContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+            #else
+            resolvedGroupContainer = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent(group, isDirectory: true)
+            #endif
+        }
+        return resolvedGroupContainer
+    }
+    
+    public static var group: String {
+        return teamId + "." + bundleId
+    }
+    
+    public static func appData(certificateDigest: String?) -> Data {
+        let dict:[String: String] = ["bundleId": bundleId, "data": certificateDigest ?? ""]
+        return try! JSONSerialization.data(withJSONObject: dict, options: [])
+    }
+    public static var language: String {
+        return "macos"
+    }
+    
+    public static var isolatedTestProfile: String? {
+        guard Configuration.value(for: .source) == "DEBUG", let value = ProcessInfo.processInfo.environment["TG_ISOLATED_PROFILE"], !value.isEmpty, value.count <= 32 else {
+            return nil
+        }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+        guard value.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+            return nil
+        }
+        return value
+    }
+
+    public static func removeFreshLoginFolders() {
+        guard isolatedTestProfile == nil, let legacy = legacyContainerURL else {
+            return
+        }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: legacy.path)) ?? []
+        for name in names where name.hasPrefix("debug-fresh") {
+            try? FileManager.default.removeItem(at: legacy.appendingPathComponent(name))
+        }
+    }
+
+    public static var keychainScope: String? {
+        let prefix = ApiEnvironment.prefix
+        return prefix == "debug" || prefix.hasPrefix("debug-") ? prefix : nil
+    }
+
+    public static var prefixList:[String] {
+        return ["debug", "stable", "appstore", "beta"]
+    }
+    
+    public static var prefix: String {
+        switch Configuration.value(for: .source) {
+        case "DEBUG": return isolatedTestProfile.map { "debug-" + $0 } ?? "debug"
+        case "STABLE": return "stable"
+        case "APP_STORE": return "appstore"
+        default: return "beta"
+        }
+    }
+    
+    public static var version: String {
+        let suffix = Configuration.value(for: .source) ?? "DEBUG"
+        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? ""
+        return "\(shortVersion) \(suffix)"
+    }
+}

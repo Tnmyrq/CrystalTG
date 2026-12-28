@@ -1,0 +1,136 @@
+title "ExportData.Title"
+meta presentation = "modal"
+meta button = "ChatExport.Export"
+meta buttonState = "button"
+meta closeButton = true
+meta returnKey = "primary"
+meta analytics = "export.account"
+requires account
+
+import ui
+import "./export.settings.format.loom"
+
+state folder = nil
+state defaultSections = 1 + 2 + 8 + 32 + 512
+state sections = nil
+state chatsExpanded = false
+state mediaExpanded = false
+state excluded = []
+state size = 100
+state sizes = [10, 50, 100, 500, 1024, 2048, -1]
+state format = 0
+state encrypted = true
+state submitting = false
+state button = ["enabled": true]
+
+func accountSections() = [
+    ["id": "personal", "title": "ExportData.PersonalInfo", "mask": 1],
+    ["id": "contacts", "title": "ExportData.Contacts", "mask": 2],
+    ["id": "stories", "title": "ExportData.Stories", "mask": 512]
+]
+func chatSections() = [
+    ["id": "personal_chats", "title": "ExportData.PersonalChats", "mask": 8],
+    ["id": "bot_chats", "title": "ExportData.BotChats", "mask": 16],
+    ["id": "private_groups", "title": "ExportData.PrivateGroups", "mask": 32],
+    ["id": "private_channels", "title": "ExportData.PrivateChannels", "mask": 64],
+    ["id": "public_groups", "title": "ExportData.PublicGroups", "mask": 128],
+    ["id": "public_channels", "title": "ExportData.PublicChannels", "mask": 256]
+]
+func otherSections() = [
+    ["id": "sessions", "title": "ExportData.Sessions", "mask": 4],
+    ["id": "other", "title": "ExportData.Other", "mask": 1024]
+]
+func formats() = ["ExportData.FormatHtml", "ExportData.FormatJson", "ExportData.FormatBoth"]
+func selectedSections() = sections ?? map(
+    filter(accountSections() + chatSections() + otherSections(), item => floor(defaultSections / item.mask) % 2 == 1),
+    "id"
+)
+func chatsOn() {
+    let selected = selectedSections()
+    return filter(chatSections(), item => contains(selected, item.id))
+}
+
+on select(id) {
+    if id == "size" {
+        ui.menu("sizePicked", exportSizeMenu(sizes, size))
+    } else if id == "format" {
+        ui.menu("formatPicked", map(range(3), i => ["id": i, "title": l10n(formats()[i]), "checked": i == format]))
+    }
+}
+
+on menu(id) { emit("select", id) }
+on pickFolder() { ui.pickFolder("folderPicked") }
+on sizePicked(mb) { size = mb }
+on formatPicked(i) { format = i }
+on folderPicked(value) { folder = value }
+func setSections(ids) {
+    sections = ids
+    button = ["enabled": count(ids) > 0]
+}
+on toggleSection(id) { setSections(exportToggleId(selectedSections(), id)) }
+on toggleMedia(id) { excluded = exportToggleId(excluded, id) }
+
+on primary() {
+    if !submitting && count(selectedSections()) > 0 {
+        if folder == nil || folder.path == "" {
+            ui.shake("folder")
+        } else {
+            submitting = true
+            ui.done(["sections": selectedSections(), "media": map(exportSelectedMedia(excluded), "id"), "size": size, "path": folder.path, "format": format, "encrypted": encrypted])
+        }
+    }
+}
+
+component SectionSwitch(item, selected) {
+    SwitchRow(title: l10n(item.title), on: contains(selected, item.id), id: item.id).onTap { emit("toggleSection", item.id) }
+}
+
+on toggle(id) { emit("toggleSection", id) }
+
+on toggleExpanded(id) {
+    if id == "chats" { chatsExpanded = !chatsExpanded } else { mediaExpanded = !mediaExpanded }
+}
+
+on toggleAll(id) {
+    if id == "chats" {
+        let ids = map(chatSections(), "id")
+        let selected = selectedSections()
+        setSections(count(chatsOn()) == 0 ? selected + ids : filter(selected, s => !contains(ids, s)))
+    } else {
+        excluded = count(exportSelectedMedia(excluded)) == 0 ? [] : map(exportMediaItems(), "id")
+    }
+}
+
+FormPage(sections: [
+    ["gap": sectionGap, "header": l10n("ExportData.AccountHeader"), "rows": [
+        ["kind": "switch", "id": "personal", "title": l10n("ExportData.PersonalInfo"), "on": contains(selectedSections(), "personal")],
+        ["kind": "switch", "id": "contacts", "title": l10n("ExportData.Contacts"), "on": contains(selectedSections(), "contacts")],
+        ["kind": "switch", "id": "stories", "title": l10n("ExportData.Stories"), "on": contains(selectedSections(), "stories")]]],
+    ["id": "content"],
+    ["header": l10n("ChatExport.SizeLimitHeader"), "footer": exportSizeText(size).caption, "rows": [
+        ["kind": "selector", "id": "size", "title": l10n("ChatExport.SizeLimit"), "value": exportSizeText(size).title]]],
+    ["header": l10n("ExportData.OtherHeader"), "rows": [
+        ["kind": "switch", "id": "sessions", "title": l10n("ExportData.Sessions"), "on": contains(selectedSections(), "sessions")],
+        ["kind": "switch", "id": "other", "title": l10n("ExportData.Other"), "on": contains(selectedSections(), "other")]]],
+    ["header": l10n("ExportData.FormatHeader"), "footer": folderDisplayPath(folder.path), "plain": true, "rows": [
+        ["kind": "selector", "id": "format", "title": l10n("ExportData.Format"), "value": l10n(formats()[format])],
+        ["kind": "folder", "id": "folder"]]],
+    ["footer": l10n(encrypted ? "EncryptedExport.EncryptedDescription" : "EncryptedExport.RegularDescription"), "rows": [
+        ["kind": "switch", "id": "encrypted", "title": l10n("EncryptedExport.EncryptExport"), "value": $encrypted]]]
+]) {
+    slot row(r) { ExportFolderRow(id: r.id, path: folder.path) }
+    slot section(s) {
+        let selected = selectedSections()
+        Card {
+            ExportCollapsibleRow(id: "chats", title: l10n("ExportData.ChatsSection"), on: count(chatsOn()), total: count(chatSections()), expanded: chatsExpanded)
+            if chatsExpanded {
+                for item in chatSections() key item.id {
+                    RowSeparator()
+                    SectionSwitch(item: item, selected: selected)
+                }
+            }
+            RowSeparator()
+            ExportMediaGroup(excluded: excluded, expanded: mediaExpanded)
+        }
+    }
+}

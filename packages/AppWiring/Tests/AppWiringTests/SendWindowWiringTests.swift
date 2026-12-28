@@ -1,0 +1,100 @@
+import AppWiring
+import ChatCore
+import ChatHistoryModel
+import FeatureNavigation
+import Foundation
+import ImageCanvasUI
+import InputDataUI
+import LoomUI
+import Postbox
+import PreviewSenderUI
+import TelegramContext
+import TelegramCore
+import TelegramTheme
+import XCTest
+
+final class SendWindowWiringTests: WiringTestCase {
+    private func start() throws -> WiredAccount {
+        AppHooks.install { nil }
+        installEntertainment()
+        return try account()
+    }
+
+    func testTheSendWindowOpensForAChatAndHasItsEmoji() throws {
+        let context = try start(), chat = ChatInteraction(chatLocation: .peer(context.peerId), context: context)
+        XCTAssertNotNil(LoomScreens.modal("media.preview_sender", context: context, native: ["interaction": chat]))
+        XCTAssertNotNil(AppActions.perform(.previewSenderMakeEmojies, context, theme) ?? nil)
+    }
+
+    func testTheEffectHintFitsWithoutRecentEffects() throws {
+        let context = try start()
+        func size(_ title: String) throws -> CGSize {
+            try XCTUnwrap(PreviewSenderChatHooks.shared.makeMessageEffectsPanel(context, context.peerId, [], nil, theme, title, {}, { _, _ in })).frame.size
+        }
+        let short = try size("Add"), full = try size("Add an animation effect")
+        XCTAssertGreaterThan(full.width, short.width)
+        XCTAssertEqual(full.height, short.height)
+    }
+
+    func testTheSendWindowTakesTheTextOfTheChatAndGivesItBack() throws {
+        let context = try start(), chat = ChatInteraction(chatLocation: .peer(context.peerId), context: context)
+        _ = chat.appendText("caption")
+        let composer = try XCTUnwrap(AttachmentComposer(LoomScreenArguments(account: context, native: ["interaction": chat])))
+        XCTAssertEqual(chat.presentation.effectiveInput.inputText, "")
+        composer.close()
+        XCTAssertEqual(chat.presentation.effectiveInput.inputText, "caption")
+    }
+
+    func testAGifFromThePanelKeepsItsBytesBesideAnotherFile() throws {
+        let context = try start(), box = context.account.postbox.mediaBox, film = Data((0 ..< 5_000).map { UInt8(truncatingIfNeeded: $0) })
+        let note = try folder().appendingPathComponent("note.txt"), files = FileManager.default
+        try Data([1]).write(to: note)
+        box.encryptionKeyProvider = { MediaBoxEncryptionKey(id: 7, key: Data(repeating: 5, count: 32)) }
+        AppData.install(libraries, backend: AppData.backend { nil })
+        for isProtected in [true, false] {
+            box.encryptWrites = isProtected
+            let id = Int64.random(in: 1 ... .max), resource = LocalFileMediaResource(fileId: id)
+            box.storeResourceData(resource.id, data: film, synchronous: true)
+            XCTAssertEqual(MediaBoxContent.isProtected(path: try XCTUnwrap(box.completedResourcePath(resource))), isProtected)
+            let gif = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: id), partialReference: nil, resource: resource, previewRepresentations: [],
+                                        videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 5_000, attributes: [.Animated], alternativeRepresentations: [])
+            let chat = ChatInteraction(chatLocation: .peer(context.peerId), context: context)
+            let modal = try XCTUnwrap(LoomScreens.modal("media.preview_sender", context: context, native: ["interaction": chat, "appFile": gif]))
+            modal.screen.libraries = modal.screen.libraries.map(libraries.merged)
+            modal.screen.loadViewIfNeeded(CGRect(x: 0, y: 0, width: 400, height: 500))
+            let view = try XCTUnwrap(modal.screen.loomView)
+            waitUntil("the window takes more files") { view.handle("dropEntered", [.int(1)]) && view.runtime.value(of: "dropCount") == .int(1) }
+            view.handle("dropped", [.list([.string(note.path)])])
+            let copies = { try files.contentsOfDirectory(atPath: NSTemporaryDirectory()).filter { $0.hasPrefix("tg_preview_\(id)_") } }
+            waitUntil("the GIF is copied") { (try? copies().count) == 1 }
+            XCTAssertEqual(try copies().map { files.contents(atPath: NSTemporaryDirectory() + $0) }, [film])
+            (modal.screen.host() as AttachmentComposer?)?.close()
+            XCTAssertEqual(try copies(), [])
+        }
+    }
+
+    func testTheSendWindowKeepsTheFilesTheChatNoLongerTakes() throws {
+        let context = try start(), note = try folder().appendingPathComponent("note.txt"), id = PeerId(namespace: Namespaces.Peer.CloudGroup, id: ._internalFromInt64Value(5))
+        let chat = ChatInteraction(chatLocation: .peer(id), context: context)
+        var sent = 0
+        chat.sendMedias = { media, _, _, _, _, _, _, _, _ in sent += media.count }
+        try Data([1]).write(to: note)
+        LoomInterfaceActions.install(libraries, host: LoomInterfaceHost(window: { [window] _ in window }, account: { _ in nil }, menu: { [environment] _ in (environment.context, nil) }))
+        AppData.install(libraries, backend: AppData.backend { nil })
+        let modal = try XCTUnwrap(LoomScreens.modal("media.preview_sender", context: context, state: ["asMedia": false], native: ["interaction": chat, "urls": [note]]))
+        modal.screen.libraries = modal.screen.libraries.map(libraries.merged)
+        LoomScreens.present(modal, for: window)
+        waitUntil("the window has its file") { if case let .record(session) = modal.screen.loomView?.runtime.value(of: "session") { session["mediaCount"] == .int(1) } else { false } }
+        for (membership, answers) in [(TelegramGroupMembership.Removed, [0, 1]), (.Member, [1, 1])] {
+            chat.update { $0.updatingHeader { $0.peer = TelegramGroup(id: id, title: "Group", photo: [], participantCount: 3, role: .member, membership: membership, flags: [], defaultBannedRights: nil, migrationReference: nil, creationDate: 0, version: 0) } }
+            modal.screen.loomView?.handle("send", [false, "", .null, "enter"])
+            waitUntil("the window answers a \(membership)") { [sent, self.toasts.count] == answers }
+        }
+    }
+
+    func testThePhotoEditorIsConnectedAndHasItsStickers() throws {
+        let context = try start(), photo = URL(fileURLWithPath: "/photo.jpg"), edited = OpaqueEditedImageData(EditedImageData(originalUrl: photo))
+        XCTAssertEqual(PreviewSenderImageEditorHooks.shared.originalUrl(edited), photo)
+        XCTAssertNotNil(AppActions.perform(.imageCanvasMakeStickerPicker, context, false) ?? nil)
+    }
+}

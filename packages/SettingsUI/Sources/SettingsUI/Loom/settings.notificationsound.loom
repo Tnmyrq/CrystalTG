@@ -1,0 +1,72 @@
+title "NotificationSound.Title"
+meta analytics = "settings.notifications.sound"
+meta ready = "sounds"
+meta backKeyPassThrough = true
+meta swipeBackUsesDistanceThreshold = true
+meta priority = "medium"
+
+import tones from "./notification.tones.loom"
+import notifications
+import ui
+
+state target = ["kind": "app"]
+state sounds = ["ready": false, "tone": "default", "maxSavedCount": 0, "cloud": nil] from notifications.sounds(target)
+state pendingUpload = ""
+state busy = ""
+state categoryTone = false
+
+func selectedTone() = categoryTone && sounds.defaultCloud != nil && sounds.tone == sounds.defaultCloud ? "default" : tones.selectedId(sounds.tone, sounds.toneLegacy)
+func missingTone(id) = tones.missingCloud(id, sounds.cloud, id == pendingUpload)
+
+on open(id) {
+    if id == "upload" {
+        if busy == "" {
+            busy = "upload"
+            try {
+                let tone = await notifications.uploadTone()
+                if tone != "" {
+                    pendingUpload = any(sounds.cloud, c => c.id == tone) ? "" : tone
+                    notifications.setTone(target, tone)
+                }
+            } catch err {
+                if err != "cancelled" { ui.info(l10n("UnknownError")) }
+            }
+            busy = ""
+        }
+    } else if busy != "upload" && busy != id {
+        pendingUpload = ""
+        notifications.setTone(target, id)
+    }
+}
+on change(name) {
+    if name == "sounds" && pendingUpload != "" && any(sounds.cloud, c => c.id == pendingUpload) {
+        pendingUpload = ""
+    }
+}
+on menu(id) { if busy == "" && any(sounds.cloud, c => c.id == id) { ui.menu("remove", tones.removeMenu(id)) } }
+on remove(id) {
+    if busy == "" {
+        busy = id
+        try {
+            await notifications.removeTone(id)
+        } catch err {
+            if err != "cancelled" { ui.info(l10n("UnknownError")) }
+        }
+        busy = ""
+    }
+}
+
+SettingsPage(ready: sounds.ready, sections: [
+    ["id": "cloud", "header": upper(l10n("NotificationSound.Tones.Title")), "footer": l10n("NotificationSound.Tones.Info")],
+    ["id": "bundled"]
+]) {
+    slot section(s) {
+        let selected = selectedTone()
+        if s.id == "cloud" {
+            let cloud = tones.cloudRows(sounds.cloud)
+            tones.ToneCard(rows: cloud, selected: selected, busy: busy, showUpload: sounds.cloud == nil || count(cloud) < sounds.maxSavedCount)
+        } else {
+            tones.ToneCard(rows: tones.builtinRows(tones.alertTones + tones.classicTones, l10n("PeerInfo.NotificationsDefault")), selected: missingTone(selected) ? "default" : selected)
+        }
+    }
+}

@@ -1,0 +1,890 @@
+import Foundation; import PlatformServices
+import GalleryRecognition
+import InputDataUI
+import LoomCore
+import LoomUI
+import TelegramTheme; import LoomSignalBridge
+import SwiftSignalKit
+import Postbox
+import TelegramContext
+import TelegramUtils
+import FoundationUtils
+
+final class GMagnifyView: HostedPage {
+    var pageHost: LoomHost { view }
+    let view: LoomMagnifyView
+    private let interactionPolicy = GalleryInteractionPolicy()
+    private let magnifyUpdater = Promise<CGFloat>(1)
+    var magnifyUpdaterValue: Signal<CGFloat, NoError> { magnifyUpdater.get() |> distinctUntilChanged }
+    var magnify: CGFloat { view.magnify }
+    var contentView: PlatformHost { view.contentView }
+    var mouseInContent: Bool { view.mouseInContent }
+
+    static func makeMagnifyView(_ contentView: LoomHost, contentSize: CGSize) -> LoomMagnifyView {
+        let view = LoomMagnifyView(contentView as? LoomPlatformView ?? LoomHostView(frame: .zero), contentSize: contentSize)
+        view.autoresizesSubviews = false
+        return view
+    }
+
+    var wasDragged = false
+    private var progressOverlay: LoomEmbeddedScreen?
+    private var finishedProgress: [LoomEmbeddedScreen] = []
+    private weak var progressContext: LoomUIContextProviding?
+    var recognition: GalleryRecognition? {
+        didSet {
+            oldValue?.view.removeFromSuperview()
+            if let recognition { view.addSubview(recognition.view) }
+        }
+    }
+
+    private func viewDidLayout() {
+        recognition?.view.frame = contentView.frame
+        guard progressOverlay != nil || !finishedProgress.isEmpty,
+              case let .record(layout) = interactionPolicy.decide("pagerProgress", .double(view.frame.width), .double(view.frame.height)) else { return }
+        let frame = layout.frame("progress")
+        progressOverlay?.view.frame = frame
+        finishedProgress.forEach { $0.view.frame = frame }
+    }
+
+    fileprivate let statusDisposable = MetaDisposable()
+
+    func updateStatus(_ status: Signal<MediaResourceStatus, NoError>) {
+        statusDisposable.set((status |> deliverOnMainQueue).start(next: { [weak self] in self?.updateProgress($0) }))
+    }
+
+    private func updateProgress(_ status: MediaResourceStatus) {
+        let progress: Float?
+        switch status {
+        case let .Fetching(_, value), let .Paused(value): progress = value
+        case .Remote: progress = nil
+        case .Local:
+            guard let screen = progressOverlay else { return }
+            progressOverlay = nil
+            finishedProgress.append(screen)
+            screen.onEvent = { [weak self, weak screen] name, _ in
+                guard name == "finished", let self, let screen else { return }
+                screen.view.removeFromSuperview()
+                self.finishedProgress.removeAll { $0 === screen }
+            }
+            screen.handle("finish", [])
+            return
+        }
+        let existed = progressOverlay != nil
+        if !existed {
+            guard let context = progressContext,
+                  let screen = LoomEmbeddedScreen(.bundled(id: "gallery.image.progress", bundle: .module), environment: context.loomUI, account: nil,
+                                                  frame: .zero, prefetchImages: false, rendersInitially: false) else { return }
+            progressOverlay = screen
+            view.addSubview(screen.view)
+            viewDidLayout()
+        }
+        showProgress(progress, animated: existed)
+    }
+
+    func hitsProgress(at windowPoint: CGPoint) -> Bool {
+        let point = view.convert(windowPoint, from: nil)
+        return (finishedProgress + [progressOverlay].compactMap { $0 }).contains { $0.view.frame.contains(point) }
+    }
+
+    func opensMenu(at point: CGPoint) -> Bool {
+        guard let hit = view.hostWindow?.host(at: point), (contentView as? SVideoView)?.containsControls(at: point) != true else { return false }
+        return hit.isWithin(contentView) || hit === recognition?.view && recognition?.hitsControl(at: point) != true
+    }
+
+    private func showProgress(_ progress: Float?, animated: Bool) {
+        progressOverlay?.handle("update", [progress.map { .double(Double($0)) } ?? .null,
+                                                  progress.map { .double(Double($0 * 100)) } ?? .null, .bool(animated)])
+    }
+
+    deinit { statusDisposable.dispose() }
+
+    private let fillFrame: (GMagnifyView) -> CGRect
+    fileprivate weak var pager: GalleryPageController?
+    private let navigation: GalleryNavigationArrows?
+
+    init(_ contentView: LoomHost, contentSize: CGSize, progressContext: LoomUIContextProviding?, navigation: GalleryNavigationArrows?, fillFrame: @escaping (GMagnifyView) -> CGRect) {
+        self.view = GMagnifyView.makeMagnifyView(contentView, contentSize: contentSize)
+        self.progressContext = progressContext
+        self.fillFrame = fillFrame
+        self.navigation = navigation
+        view.onLayout = { [weak self] in self?.viewDidLayout() }
+        view.onRelease = { [weak self] in $0.platformEvent.map { self?.mouseUp(with: $0) } }
+        view.onMagnify = { [weak self] value in
+            self?.magnifyUpdater.set(.single(value))
+            if value != 1 {
+                self?.recognition?.cancelSelection()
+            }
+        }
+        navigation?.reset()
+    }
+
+    var contentSize: CGSize {
+        get { view.contentSize }
+        set {
+            view.contentSize = newValue
+            if view.frame.origin != .zero { view.frame = fillFrame(self) }
+        }
+    }
+
+    func mouseUp(with theEvent: PlatformInputEvent) {
+        guard !wasDragged else { return }
+        let point = view.convert(theEvent.locationInWindow, from: nil)
+        let action = interactionPolicy.decide("pagerContentClick", .double(Double(point.x)), .double(Double(view.frame.width)),
+                                              .bool(pager?.hasPrev == true), .bool(pager?.hasNext == true), .bool(recognition?.hasSelectedText == true))
+        switch action.asString {
+        case "next": pager?.next()
+        case "prev": pager?.prev()
+        case "dismiss": if let event = Platform.current.input.currentEvent { _ = pager?.interactions.dismiss(event) }
+        default: break
+        }
+    }
+
+    func hideOrShowControls(hasPrev: Bool, hasNext: Bool, animated: Bool) {
+        guard let window = view.hostWindow, let navigation else { return }
+        let point = view.convert(window.pointerLocation, from: nil)
+        navigation.update(pointerX: point.x, width: view.frame.width, hasPrev: hasPrev, hasNext: hasNext, animated: animated)
+    }
+
+}
+
+enum GalleryControlsOverlayLayout {
+    static func place(badge: PlatformHost?, caption: PlatformHost?, in pager: LoomLayerSlot, above controls: PlatformHost?,
+                      isPhotoCaption: Bool = true, sponsored: GallerySponsoredButton? = nil, policy: GalleryInteractionPolicy = GalleryInteractionPolicy()) {
+        let host = pager.view
+        let controlsBottom = controls.map { Value.double(host.measuredFromBottom($0.rect($0.bounds, toHost: host)).maxY) } ?? .null
+        let size = GalleryInteractionPolicy.sizeValue
+        guard case let .record(plan) = policy.decide("pagerOverlays", .double(host.frame.width), controlsBottom,
+            badge.map { size($0.frame.size) } ?? .null, caption.map { size($0.frame.size) } ?? .null, .bool(isPhotoCaption),
+            sponsored.map { size($0.view.frame.size) } ?? .null) else { return }
+        badge?.frame.origin = host.measuredFromBottom(plan.frame("badge")).origin
+        caption?.frame.origin = host.measuredFromBottom(plan.frame("caption")).origin
+        sponsored?.view.setFrameOrigin(host.measuredFromBottom(plan.frame("sponsored")).origin)
+    }
+}
+
+public final class GalleryPageController: PageStripSource {
+    private let controller = Hosts.current.pageStrip()
+    private let interactionPolicy = GalleryInteractionPolicy()
+    private let ioDisposabe = MetaDisposable()
+    private var identifiers: [String: MGalleryItem] = [:]
+    private var queuedTransitions: [EntryChanges<MGalleryItem>] = []
+    public let contentInset: PlatformEdgeInsets
+    var afterOpening: (() -> Void)?
+    public private(set) var lockedTransition = false {
+        didSet {
+            guard !lockedTransition else { return }
+            isOpening = false
+            _ = enqueueTransitions()
+            if !isClosing, let start = afterOpening {
+                afterOpening = nil
+                start()
+            }
+        }
+    }
+    private var startItem: MGalleryItem?
+    static func makePager() -> LoomLayerSlot { LoomLayerSlot(flipped: false, interactive: true) }
+    private let pager = GalleryPageController.makePager()
+    public private(set) lazy var view = pager.view
+    private(set) var captionPanel: GalleryCaptionPanel?
+    private var publicPhotoBadge: GalleryPublicPhotoBadge?
+    private var adButton: GallerySponsoredButton?
+    private var livePhotoButton: GalleryLivePhotoBadge?
+    private let livePhotoButtonDisposable = MetaDisposable()
+    private var livePhotoHoldTimer: SwiftSignalKit.Timer?
+    private var livePhotoHoldLocation: CGPoint?
+    private weak var livePhotoHoldItem: MGalleryPhotoItem?
+    private let window: HandlerWindow
+    private let magnifyDisposable = MetaDisposable()
+    public let selectedIndex = ValuePromise<Int>(ignoreRepeated: false)
+    let thumbsControl = GalleryThumbnails()
+    weak var controlsView: PlatformHost?
+    weak var controlsDocument: LoomView?
+    private let indexDisposable = MetaDisposable()
+    fileprivate let reversed: Bool
+    private let navigationFrame: CGRect
+    private(set) var navigation: GalleryNavigationArrows?
+    private var navigationInstalled = false
+    private var hasInited = false
+    fileprivate let interactions: GalleryInteractions
+    private var isClosing = false
+    private var afterTransaction: (() -> Void)? = nil
+    private var currentPage: GMagnifyView?
+    private var morph: LoomEmbeddedScreen?
+    private(set) var isOpening = false
+    private var turnBack: ((@escaping () -> Void) -> Void)?
+
+    var selectedMagnifyView: GMagnifyView? { controller.selectedPage as? GMagnifyView }
+
+    public init(frame: CGRect, contentInset: PlatformEdgeInsets, interactions: GalleryInteractions, window: HandlerWindow, reversed: Bool) {
+        self.contentInset = contentInset
+        self.window = window
+        self.reversed = reversed
+        self.interactions = interactions
+        self.navigationFrame = CGRect(origin: .zero, size: frame.size)
+
+        indexDisposable.set(selectedIndex.get().start(next: { [weak self] index in
+            guard let self else { return }
+            self.thumbsControl.layoutItems(with: self.items, selectedIndex: index, animated: true)
+            for (itemIndex, item) in self.items.enumerated() where abs(itemIndex - index) > 1 { item.releaseResources() }
+        }))
+
+        var dragged: CGPoint?
+        window.set(.mouseUp, with: self, priority: .low) { [weak self] event in
+            guard let self, !self.isFullScreen, !LoomModals.has(in: self.window) else { return .rejected }
+            if self.awaitingPress { return .invoked }
+            if self.finishLivePhotoHold() { dragged = nil; return .invoked }
+            guard let view = self.selectedMagnifyView else { return .rejected }
+            if let videoView = view.contentView as? SVideoView, videoView.containsControls(at: event.locationInWindow) {
+                dragged = nil
+                return .invokeNext
+            }
+            if let origin = dragged {
+                dragged = nil
+                let drag = self.interactionPolicy.decide("pagerDragRelease",
+                    .double(Double(origin.x - event.locationInWindow.x)), .double(Double(origin.y - event.locationInWindow.y)),
+                    .bool(view.recognition?.hasRecognition == true))
+                view.wasDragged = drag.asString == "forward"
+                if view.wasDragged { return .invokeNext }
+                if drag.asString == "consume" { return .invoked }
+            }
+
+            let point = self.view.convert(event.locationInWindow, from: nil)
+            let hitTestView = self.window.host(at: event.locationInWindow)
+            if let hitTestView, [self.controlsView, self.navigation?.view].contains(where: { $0.map { hitTestView === $0 || hitTestView.isWithin($0) } == true }) {
+                return .invokeNext
+            }
+            if let panel = self.captionPanel, panel.containsContent(at: event.locationInWindow) {
+                panel.view.deliver(event)
+                return .invoked
+            }
+            let isOnButton = self.publicPhotoBadge?.view.frame.contains(point) == true || self.adButton?.view.frame.contains(point) == true
+            if isOnButton || self.livePhotoButton.map({ !$0.view.isHidden && $0.view.frame.contains(point) }) == true { return .invokeNext }
+            if view.recognition?.hitsControl(at: event.locationInWindow) == true {
+                return .rejected
+            }
+            if let window = view.view.hostWindow, self.view._mouseInside() {
+                let control = hitTestView is LoomAttributedText || view.hitsProgress(at: event.locationInWindow)
+                let action = self.interactionPolicy.decide("pagerClick", .double(Double(event.locationInWindow.x)), .double(Double(window.frame.width)),
+                    .bool(view.recognition?.hasSelectedText == true), .bool(control),
+                    .bool(hitTestView === view.recognition?.view), .bool(hasPictureInPicture))
+                switch action.asString {
+                case "edge":
+                    view.mouseUp(with: event)
+                case "clearSelection":
+                    view.recognition?.cancelSelection()
+                case "dismiss":
+                    _ = interactions.dismiss(event)
+                default:
+                    return .rejected
+                }
+                return .invoked
+            }
+            return .invokeNext
+        }
+
+        window.set(.mouseDown, with: self, priority: .low) { [weak self] event in
+            dragged = nil
+            self?.selectedMagnifyView?.wasDragged = false
+            self?.awaitingPress = false
+            self?.startLivePhotoHold(event)
+            return .rejected
+        }
+
+        window.set(.mouseDragged, with: self, priority: .low) { [weak self] event in
+            self?.cancelPendingLivePhotoHold(event)
+            dragged = dragged ?? event.locationInWindow
+            return .rejected
+        }
+
+        window.set(responder: { [weak self] in self?.selectedMagnifyView?.view }, with: self, priority: .high, ignoreKeys: [])
+
+        window.set(.scroll, with: self, priority: .low) { [weak self] _ in
+            guard let self else { return .invoked }
+            return self.lockedTransition ? .invoked : .invokeNext
+        }
+
+        window.set(.mouseMoved, with: self, priority: .low) { [weak self] event in
+            guard let self else { return .rejected }
+            if let document = self.controlsDocument {
+                let point = document.convert(event.locationInWindow, from: nil)
+                _ = document.handle("pointerMoved", [.bool(document.bounds.contains(point))])
+            }
+            if let view = self.selectedMagnifyView, let captionView = self.captionPanel?.view {
+                let point = view.view.convert(event.locationInWindow, from: nil)
+                let frame = captionView.frame
+                let opacity = self.interactionPolicy.decide("pagerCaptionHover", .double(Double(point.x)), .double(Double(point.y)),
+                    .double(Double(frame.minX)), .double(Double(frame.minY)), .double(Double(frame.width)), .double(Double(frame.height)),
+                    .bool(self.lockedTransition))
+                if opacity != .null { _ = captionView.handle("hover", [opacity]) }
+            }
+            self.configureTextAutohide()
+            self.selectedMagnifyView?.hideOrShowControls(hasPrev: self.hasPrev, hasNext: self.hasNext, animated: true)
+            return .rejected
+        }
+
+        window.set(.rightMouseDown, with: self, priority: .low) { [weak self] event in
+            guard let self, !self.isFullScreen, let page = self.selectedMagnifyView, page.opensMenu(at: event.locationInWindow) else { return .invokeNext }
+            interactions.showContextMenu(event, page.view)
+            return .invoked
+        }
+
+        view.frame = frame
+        controller.install(in: pager.view, source: self, cacheLimit: 10)
+    }
+
+    private func ensureNavigation(context: (any AccountContextProtocol)?) -> GalleryNavigationArrows? {
+        if let navigation { return navigation }
+        guard let context, let navigation = GalleryNavigationArrows(context: context, frame: navigationFrame) else { return nil }
+        navigation.onEvent = { [weak self] in $0 == "close" ? self?.interactions.close() : $0 == "prev" ? self?.prev() : self?.next() }
+        navigation.updateAvailability(hasPrev: hasPrev, hasNext: hasNext)
+        self.navigation = navigation
+        if navigationInstalled, let content = window.contentHost, navigation.view.superview == nil {
+            content.attachSlot(navigation.view, below: nil)
+        }
+        return navigation
+    }
+
+    private func ensureCaptionPanel(context: any AccountContextProtocol) -> GalleryCaptionPanel? {
+        if let captionPanel { return captionPanel }
+        guard let panel = GalleryCaptionPanel(context: context) else { return nil }
+        panel.revealBlockAtIndex = { [weak self] in self?.toggleQuoteBlock($0) }
+        captionPanel = panel
+        return panel
+    }
+
+    private func configureTextAutohide() {
+        let caption = captionPanel.flatMap { $0.hasContent && $0.view.superview != self.view ? $0.view : nil }
+        for overlay in [caption, publicPhotoBadge?.view, adButton?.view, livePhotoButton?.view].compactMap({ $0 }) where overlay === caption || overlay.superview != nil {
+            overlay.removeFromSuperview()
+            self.view.addSubview(overlay)
+        }
+        _ = captionPanel?.view.handle("waitForIdle", [.bool(selectedMagnifyView?.mouseInContent == true)])
+    }
+
+    private var awaitingPress = false
+    public func prepareForShow(direct: Bool = false) { isClosing = false; awaitingPress = direct }
+    public func prepareForClose() { isClosing = true }
+    private func appearSelectedItem(for view: PlatformHost?) { if !isClosing { selectedItem?.appear(for: view) } }
+    public var items: [MGalleryItem] { controller.arrangedObjects.map { $0 as! MGalleryItem } }
+
+    public func merge(with transition: EntryChanges<MGalleryItem>, afterTransaction: (() -> Void)? = nil) -> Bool {
+        queuedTransitions.append(transition)
+        self.afterTransaction = afterTransaction
+        return enqueueTransitions()
+    }
+
+    public var isFullScreen: Bool {
+        (selectedItem as? MGalleryVideoItem)?.isFullscreen == true
+    }
+
+    public func toggleFullScreen() { selectedItem?.toggleFullScreen() }
+
+    public func enqueueTransitions() -> Bool {
+        guard !lockedTransition else { return false }
+        let wasInited = !controller.arrangedObjects.isEmpty
+        let currentItem = selectedItem
+        var items = controller.arrangedObjects as! [MGalleryItem]
+        if reversed { items.reverse() }
+        while !queuedTransitions.isEmpty {
+            let transition = queuedTransitions.removeFirst()
+            var removedItems: [MGalleryItem] = []
+            for rdx in transition.deleted.reversed() where items.count > rdx {
+                let item = items.remove(at: rdx)
+                identifiers.removeValue(forKey: item.identifier)
+                controller.invalidatePage(item.identifier)
+                removedItems.append(item)
+            }
+            if transition.inserted.count > 1 && transition.inserted.count >= items.count {
+                identifiers.reserveCapacity(identifiers.count + transition.inserted.count)
+                GalleryPages.insertItems(transition.inserted, into: &items, removed: removedItems, id: \.stableId) { identifiers[$0.identifier] = $0 }
+            } else {
+                for (index, candidate) in transition.inserted {
+                    let id = candidate.stableId
+                    let item = items.first(where: { $0.stableId == id }) ?? removedItems.first(where: { $0.stableId == id }) ?? candidate
+                    identifiers[item.identifier] = item
+                    items.insert(item, at: min(index, items.count))
+                }
+            }
+            for (idx, candidate) in transition.updated {
+                let item = items.first(where: { $0.stableId == candidate.stableId }) ?? candidate
+                identifiers[item.identifier] = item
+                controller.invalidatePage(item.identifier)
+                if idx < items.count { items[idx] = item }
+            }
+        }
+        if reversed { items.reverse() }
+        if !items.isEmpty, !self.items.elementsEqual(items, by: ===) {
+            controller.arrangedObjects = items
+            controller.completeTransition()
+            if let currentItem, let index = items.firstIndex(where: { $0.identifier == currentItem.identifier }), controller.selectedIndex != index {
+                controller.selectedIndex = index
+            }
+            if wasInited {
+                items[controller.selectedIndex].request(immediately: false)
+                if currentItem !== selectedItem {
+                    appearSelectedItem(for: selectedMagnifyView?.view)
+                }
+            }
+        }
+        if let item = selectedItem { selectedMagnifyView?.updateStatus(item.status) }
+        navigation?.updateAvailability(hasPrev: hasPrev, hasNext: hasNext)
+        afterTransaction?()
+        return items.isEmpty
+    }
+
+    public var hasNext: Bool { controller.selectedIndex < controller.arrangedObjects.count - 1 }
+    public var hasPrev: Bool { controller.selectedIndex > 0 }
+    public var boundaryReached: ((Bool) -> Void)?
+    public func next() { movePage(backward: false) }
+    public func prev() { movePage(backward: true) }
+
+    private func movePage(backward: Bool) {
+        guard !lockedTransition, !controller.arrangedObjects.isEmpty,
+              (selectedItem as? MGalleryVideoItem)?.isFullscreen != true else { return }
+        if backward ? controller.selectedIndex <= 0 : controller.selectedIndex >= controller.arrangedObjects.count - 1 {
+            boundaryReached?(backward)
+        }
+        let target = backward ? max(controller.selectedIndex - 1, 0) : min(controller.selectedIndex + 1, controller.arrangedObjects.count - 1)
+        item(at: target).request()
+        set(index: target, animated: false)
+    }
+
+    public var currentIndex: Int { controller.selectedIndex }
+    public func zoomIn() { selectedMagnifyView?.view.zoomIn() }
+    public func zoomOut() { selectedMagnifyView?.view.zoomOut() }
+
+    private func gotoLastItem() {
+        guard !lockedTransition, (selectedItem as? MGalleryVideoItem)?.isFullscreen != true else { return }
+        item(at: controller.arrangedObjects.count - 1).request()
+        set(index: controller.arrangedObjects.count - 1, animated: true)
+    }
+
+    public func decreaseSpeed() {}
+    public func increaseSpeed() {}
+
+    public func rotateLeft() {
+        guard let item = selectedItem else { return }
+        item.disableAnimations = true
+        _ = (item.rotate.get() |> take(1)).start(next: { [weak item] orientation in
+            switch orientation {
+            case nil: item?.rotate.set(.right)
+            case .right?: item?.rotate.set(.down)
+            case .down?: item?.rotate.set(.left)
+            default: item?.rotate.set(nil)
+            }
+        })
+    }
+
+    public func set(index: Int, animated: Bool) {
+        _ = enqueueTransitions()
+        guard queuedTransitions.isEmpty, !controller.arrangedObjects.isEmpty else { return }
+        let index = min(max(0, index), controller.arrangedObjects.count - 1)
+        if animated {
+            controller.animateSelection(to: index)
+        } else {
+            if controller.selectedIndex != index {
+                controller.selectedIndex = index
+                finishTransition(force: true)
+            } else if currentPage == nil {
+                selectedIndex.set(index)
+                finishTransition(force: false)
+            }
+            currentPage = selectedMagnifyView
+        }
+        if hasInited {
+            GalleryPages.requestNeighbors(in: controller.arrangedObjects, selectedIndex: controller.selectedIndex, including: index) {
+                self.item(for: $0).request()
+            }
+        }
+    }
+
+    public func prepare(_ page: HostedPage, for object: Any) {
+        guard let view = page as? GMagnifyView else { return }
+        let item = item(for: object)
+        view.contentSize = item.sizeValue
+        view.view.minMagnify = item.minMagnify
+        view.view.maxMagnify = item.maxMagnify
+        item.size.set(.single(item.sizeValue))
+        item.magnifyPage = view
+        item.view.set(.single(view.view.contentView))
+    }
+
+    public func pageTransitionBegan() {
+        lockedTransition = true
+        _ = captionPanel?.view.handle("show", [0])
+        startItem = selectedItem
+        GalleryPages.requestNeighbors(in: controller.arrangedObjects, selectedIndex: controller.selectedIndex) {
+            self.item(for: $0).request()
+        }
+    }
+
+    func layoutSelectedPage() {
+        guard currentPage != nil else { return }
+        selectedMagnifyView?.view.frame = pagerLayout().presentation
+        finishTransition(force: false)
+    }
+
+    private func finishTransition(force: Bool) {
+        let previousView = currentPage
+        let item = item(at: controller.selectedIndex)
+        let nextHasCaption = item.caption != nil || item.photoCaption != nil
+
+        _ = captionPanel?.view.handle("settle", [.bool(!nextHasCaption)])
+
+        if startItem !== selectedItem || force {
+            startItem?.disappear(for: previousView?.contentView)
+            startItem = selectedItem
+            controller.completeTransition()
+            if let controllerView = selectedMagnifyView, previousView !== controllerView || force {
+                controllerView.hideOrShowControls(hasPrev: hasPrev, hasNext: hasNext, animated: !force)
+                if hasInited { appearSelectedItem(for: controllerView.contentView) }
+                controllerView.view.frame = pagerLayout().presentation
+                magnifyDisposable.set(controllerView.magnifyUpdaterValue.start(next: { [weak self] value in
+                    self?.captionPanel?.view.isHidden = value > 1.0
+                    self?.livePhotoButton?.view.isHidden = value > 1.0
+                    (self?.selectedMagnifyView?.contentView as? SVideoView)?.refreshCaptions()
+                }))
+            }
+        }
+
+        let panel = nextHasCaption ? ensureCaptionPanel(context: item.context) : captionPanel
+        if let panel, nextHasCaption {
+            if let text = item.caption {
+                text.measure(width: captionWidth(item))
+                panel.show(message: text, animated: false)
+            } else if let caption = item.photoCaption {
+                caption.measure(width: captionWidth(item))
+                panel.show(photo: caption)
+            }
+            view.addSubview(panel.view)
+            _ = panel.view.handle("controlsChanged", [controlsDocument?.runtime.value(of: "captionBar") ?? .null])
+            if case let .record(inset)? = panel.view.runtime.value(of: "inset") {
+                panel.inset = CGSize(width: inset.dimension("x"), height: inset.dimension("y"))
+            }
+            panel.view.setFrameSize(GalleryCaptionScroll.panelSize(content: panel.contentSize, inset: panel.inset))
+        } else if let panel {
+            panel.view.removeFromSuperview()
+            panel.clear()
+        }
+
+        if let photo = item.publicPhoto {
+            if publicPhotoBadge == nil, let badge = GalleryPublicPhotoBadge(context: item.context) {
+                publicPhotoBadge = badge
+                view.addSubview(badge.view)
+                badge.onActivate = { [weak self] in self?.gotoLastItem() }
+            }
+            publicPhotoBadge?.update(image: photo.image, peer: photo.peer)
+        } else if let badge = publicPhotoBadge {
+            badge.leave()
+            publicPhotoBadge = nil
+        }
+
+        if let message = item.entry.message, let adAttribute = message.adAttribute {
+            if adButton == nil, !adAttribute.buttonText.isEmpty, let button = GallerySponsoredButton(context: item.context) {
+                adButton = button
+                view.addSubview(button.view)
+            }
+            if let button = adButton {
+                button.onActivate = { [weak self] in self?.interactions.invokeAd(message.id.peerId, adAttribute) }
+                button.update(title: adAttribute.buttonText)
+            }
+        } else {
+            adButton?.leave()
+            adButton = nil
+        }
+        GalleryControlsOverlayLayout.place(badge: publicPhotoBadge?.view, caption: nextHasCaption ? panel?.view : nil,
+                                           in: pager, above: controlsView, isPhotoCaption: item.photoCaption != nil, sponsored: adButton, policy: interactionPolicy)
+        if let video = item as? MGalleryVideoItem, let player = video.singleView() as? SVideoView {
+            player.messageCaption = nextHasCaption ? panel : nil
+        }
+
+        if let item = item as? MGalleryPhotoItem, item.isLivePhoto {
+            if livePhotoButton == nil, let badge = GalleryLivePhotoBadge(context: item.context) {
+                livePhotoButton = badge
+                view.addSubview(badge.view)
+            }
+            if let badge = livePhotoButton {
+                badge.onActivate = { [weak item] in item?.toggleLivePlayback() }
+                badge.update(isPlaying: item.isLivePlaying)
+                livePhotoButtonDisposable.set(item.livePlayingValue.start(next: { [weak badge] in badge?.update(isPlaying: $0) }))
+                let rect = pagerLayout(for: item.sizeValue).presentation
+                badge.view.setFrameOrigin(interactionPolicy.liveBadgeOrigin(frame: rect, size: badge.view.frame.size, in: view))
+            }
+        } else {
+            livePhotoButtonDisposable.set(nil)
+            livePhotoButton?.leave()
+            livePhotoButton = nil
+        }
+        configureTextAutohide()
+    }
+
+    private func startLivePhotoHold(_ event: PlatformInputEvent) {
+        _ = finishLivePhotoHold()
+        guard let item = selectedItem as? MGalleryPhotoItem, item.isLivePhoto, !item.isLivePlaybackActive, !LoomModals.has(in: window),
+              let magnify = selectedMagnifyView, magnify.magnify == 1.0, magnify.recognition?.hasRecognition != true,
+              event.locationInWindow.x > 80 && event.locationInWindow.x < window.frame.width - 80,
+              magnify.mouseInContent else { return }
+        let hitTestView = window.host(at: event.locationInWindow)
+        if hitTestView is LoomAttributedText || magnify.hitsProgress(at: event.locationInWindow) { return }
+        if let hitTestView {
+            let overlays: [PlatformHost?] = [controlsView, captionPanel?.view, adButton?.view, livePhotoButton?.view, publicPhotoBadge?.view]
+            for case let overlay? in overlays where hitTestView === overlay || hitTestView.isWithin(overlay) { return }
+        }
+        livePhotoHoldLocation = event.locationInWindow
+        livePhotoHoldTimer = SwiftSignalKit.Timer(timeout: 0.3, repeat: false, completion: { [weak self, weak item] in
+            guard let self, let item else { return }
+            self.livePhotoHoldTimer = nil
+            self.livePhotoHoldItem = item
+            item.setLivePlayback(true)
+        }, queue: .mainQueue())
+        livePhotoHoldTimer?.start()
+    }
+
+    private func cancelPendingLivePhotoHold(_ event: PlatformInputEvent) {
+        guard livePhotoHoldTimer != nil, let location = livePhotoHoldLocation,
+              abs(location.x - event.locationInWindow.x) >= 10 || abs(location.y - event.locationInWindow.y) >= 10 else { return }
+        _ = finishLivePhotoHold()
+    }
+
+    private func finishLivePhotoHold() -> Bool {
+        livePhotoHoldTimer?.invalidate()
+        livePhotoHoldTimer = nil
+        livePhotoHoldLocation = nil
+        guard let item = livePhotoHoldItem else { return false }
+        livePhotoHoldItem = nil
+        item.setLivePlayback(false)
+        return true
+    }
+
+    private func captionWidth(_ item: MGalleryItem) -> CGFloat {
+        CGFloat(interactionPolicy.decide("pagerCaptionWidth", .double(item.sizeValue.width), .double(item.pagerSize.width)).asDouble ?? 0)
+    }
+
+    private func toggleQuoteBlock(_ index: Int) {
+        guard let panel = captionPanel, let caption = selectedItem?.caption else { return }
+        let prevSize = panel.contentSize
+        caption.toggle(index)
+        let target = GalleryCaptionFold.target(base: view.measuredFromBottom(panel.layoutFrame), delta: caption.size.height - prevSize.height)
+        panel.fold(to: view.measuredFromBottom(target))
+    }
+
+    public func pageTransitionEnded() {
+        finishTransition(force: false)
+        currentPage = selectedMagnifyView
+        lockedTransition = false
+    }
+
+    public func pageSelectionChanged(to index: Int) { selectedIndex.set(index) }
+    public func pageIdentifier(for object: Any) -> String { item(for: object).identifier }
+
+    private func pagerLayout(for itemSize: CGSize? = nil) -> (available: CGRect, presentation: CGRect, media: CGSize) {
+        interactionPolicy.pagerLayout(frame: frame, in: view, insets: contentInset, item: itemSize)
+    }
+
+    public var contentFrame: CGRect { pagerLayout().available }
+
+    public func pageFrame(for object: Any) -> CGRect {
+        pagerLayout(for: item(for: object).sizeValue).presentation
+    }
+
+    public func makePage(for identifier: String) -> HostedPage {
+        let item = identifiers[identifier]!
+        let magnify = GMagnifyView(item.singleView(), contentSize: item.sizeValue, progressContext: item.context as? LoomUIContextProviding, navigation: ensureNavigation(context: item.context), fillFrame: { [weak self] _ in
+            self?.pagerLayout().presentation ?? .zero
+        })
+        magnify.pager = self
+        magnify.view.setAccessibilityElement(Platform.accessibilityTreeEnabled)
+        magnify.view.setAccessibilityLabel(item.accessibilityText)
+        magnify.view.setAccessibilityRole(item.accessibilityIsVideo ? .group : .image)
+        magnify.recognition = GalleryRecognition(item, isProtected: item.entry.isProtected(cachedData: interactions.cachedPeerData()))
+        magnify.recognition?.openLink = { [weak self] in self?.interactions.openLink($0) }
+        item.magnify.set(magnify.magnifyUpdaterValue |> deliverOnPrepareQueue)
+        if hasInited { item.request() }
+        magnify.updateStatus(item.status)
+        return magnify
+    }
+
+    public var frame: CGRect { view.frame }
+    public func item(for object: Any) -> MGalleryItem { object as! MGalleryItem }
+
+    public func select(by item: MGalleryItem) {
+        if let index = index(for: item), !lockedTransition { set(index: index, animated: false) }
+    }
+
+    public func index(for item: MGalleryItem) -> Int? {
+        controller.arrangedObjects.firstIndex { ($0 as? MGalleryItem)?.stableId == item.stableId }
+    }
+
+    public func item(at index: Int) -> MGalleryItem { controller.arrangedObjects[index] as! MGalleryItem }
+
+    public var selectedItem: MGalleryItem? {
+        controller.arrangedObjects.isEmpty ? nil : controller.arrangedObjects[controller.selectedIndex] as? MGalleryItem
+    }
+
+    public func copySelectedText() -> Bool { recognition?.copySelectedText() ?? false }
+    public var selectedText: String? { recognition?.selectedText }
+    public var recognition: GalleryRecognition? { selectedMagnifyView?.recognition }
+
+    private func revealPage(_ selectedView: GMagnifyView?) {
+        selectedView?.view.isHidden = false
+        hasInited = true
+        appearSelectedItem(for: selectedView?.contentView)
+    }
+
+    var canPresent: Bool { selectedItem != nil && selectedMagnifyView?.view.window === window && !view.bounds.isEmpty }
+
+    func animateIn(direct: Bool = false, from: (AnyHashable) -> InteractionContentAnchor?) {
+        navigationInstalled = true
+        if let navigation = ensureNavigation(context: selectedItem?.context), navigation.view.superview == nil { window.contentHost?.attachSlot(navigation.view, below: nil) }
+        guard let selectedView = selectedMagnifyView, let item = selectedItem else { return }
+        item.request()
+        lockedTransition = true
+        if !direct, let anchor = from(item.stableId), anchor.isAttached {
+            selectedView.view.isHidden = true
+            isOpening = true
+            ioDisposabe.set(Self.cover(anchor, in: view, until: item.image.get()) { [weak self, weak selectedView] value, copyView in
+                guard let self else { return }
+                let layout = self.pagerLayout(for: item.sizeValue)
+                selectedView?.contentSize = layout.media
+                if let copyView, !layout.presentation.isEmpty {
+                    self.animate(oldRect: copyView.frame, newRect: layout.presentation, opening: true, context: item.context, contents: value, copy: copyView, completion: { [weak self, weak selectedView] in
+                        self?.revealPage(selectedView)
+                    })
+                } else {
+                    copyView?.removeFromSuperview()
+                    self.revealPage(selectedView)
+                    self.lockedTransition = false
+                }
+            })
+        } else {
+            selectedView.view.swapView(selectedView.view.contentView)
+            revealPage(selectedView)
+            lockedTransition = false
+            window.refocus()
+        }
+    }
+
+    private static func copy(of anchor: InteractionContentAnchor, in host: LoomPlatformView) -> LoomPlatformView? {
+        guard let source = anchor.resolve(), let frame = source.frame(in: host), let copy = source.snapshotView() else { return nil }
+        copy.frame = frame
+        host.addSubview(copy)
+        return copy
+    }
+
+    static func cover(_ anchor: InteractionContentAnchor, in host: LoomPlatformView, until picture: Signal<GPreviewValue, NoError>, then: @escaping (GPreviewValue, LoomPlatformView?) -> Void) -> Disposable {
+        let copy = copy(of: anchor, in: host)
+        return (picture |> take(1) |> timeout(0.7, queue: .mainQueue(), alternate: .single(.image(nil, nil)))).start(next: { value in
+            if !value.hasValue { copy?.removeFromSuperview() }
+            then(value, value.hasValue ? copy : nil)
+        })
+    }
+
+    private func morphScreen(context: any AccountContextProtocol) -> LoomEmbeddedScreen? {
+        if let morph { return morph }
+        guard let environment = (context as? LoomUIContextProviding)?.loomUI,
+              let screen = LoomEmbeddedScreen(.bundled(id: "gallery.morph", bundle: .module), environment: environment, account: nil,
+                                              frame: CGRect(x: 0, y: 0, width: 1, height: 1), automaticallyUpdatesAppearance: false,
+                                              prefetchImages: false, rendersInitially: false) else { return nil }
+        morph = screen
+        return screen
+    }
+
+    private static func morphRect(_ rect: CGRect) -> Value {
+        .record(["x": .double(Double(rect.minX)), "y": .double(Double(rect.minY)), "w": .double(Double(rect.width)), "h": .double(Double(rect.height))])
+    }
+
+    static func flight(in host: LoomPlatformView, from oldRect: CGRect, to newRect: CGRect, opening: Bool) -> (run: [Value], copy: CGRect) {
+        let source = host.measuredFromBottom(oldRect), target = host.measuredFromBottom(newRect)
+        return ([morphRect(source), morphRect(target), .bool(opening)], host.measuredFromBottom(CGRect(origin: source.origin, size: opening ? source.size : target.size)))
+    }
+
+    private func animate(oldRect: CGRect, newRect: CGRect, opening: Bool, context: any AccountContextProtocol, contents: GPreviewValue, copy copyView: LoomPlatformView, completion: @escaping () -> Void) {
+        lockedTransition = true
+        let newView = LoomLayerSlot(flipped: false).view
+        newView.frame = newRect
+        newView.wantsLayer = true
+        newView.layer?.contents = contents.image?.cgImage
+
+        let flight = Self.flight(in: view, from: oldRect, to: newRect, opening: opening)
+        copyView.frame = flight.copy
+        copyView.wantsLayer = true
+        view.addSubview(newView)
+        view.addSubview(copyView)
+
+        var leg = 0
+        let fly: (String, [Value], @escaping () -> Void) -> Void = { [weak self] event, arguments, landed in
+            leg += 1
+            let current = leg
+            let finish: () -> Void = {
+                guard leg == current else { return }
+                leg += 1
+                self?.turnBack = nil
+                landed()
+                self?.lockedTransition = false
+                newView.removeFromSuperview()
+                copyView.removeFromSuperview()
+            }
+            guard let morph = self?.morphScreen(context: context), morph.handle(event, arguments) else { return finish() }
+            morph.view.mirrorKeyframes(of: "galleryMorphPage", onto: newView, holdsLastFrame: true)
+            if !morph.view.mirrorKeyframes(of: "galleryMorphCopy", onto: copyView, holdsLastFrame: true, completesWhenCut: true, completion: finish) { finish() }
+            morph.view.forgetKeyframeMirrors()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: finish)
+        }
+        let started = ProcessInfo.processInfo.systemUptime
+        if opening { turnBack = { fly("turnBack", [.double(ProcessInfo.processInfo.systemUptime - started)], $0) } }
+        fly("run", flight.run) { [weak self] in
+            if !opening || self?.isClosing == false { completion() }
+        }
+    }
+
+    public func animateOut(to: @escaping (AnyHashable) -> InteractionContentAnchor?, completion: (((Bool, AnyHashable?)) -> Void)? = nil) {
+        lockedTransition = true
+        _ = captionPanel?.view.handle("show", [0])
+        _ = finishLivePhotoHold()
+        livePhotoButtonDisposable.set(nil)
+        publicPhotoBadge?.leave()
+        adButton?.leave()
+        livePhotoButton?.leave()
+        (publicPhotoBadge, adButton, livePhotoButton) = (nil, nil, nil)
+
+        let fade: (AnyHashable?) -> Void = { [view] id in
+            LoomHostMotion.host.play("fade", [1, 0, 0.2], [.hold("fade", on: view.layer)]) { completion?((false, id)) }
+        }
+        guard let selectedView = selectedMagnifyView, let item = selectedItem else { return fade(nil) }
+        if isOpening {
+            isOpening = false
+            ioDisposabe.set(nil)
+            _ = to(item.stableId)
+            guard let turnBack else { return fade(item.stableId) }
+            return turnBack { completion?((true, item.stableId)) }
+        }
+        item.disappear(for: selectedView.contentView)
+        guard let anchor = to(item.stableId), anchor.isAttached else { return fade(item.stableId) }
+        ioDisposabe.set((item.image.get() |> take(1) |> timeout(0.1, queue: Queue.mainQueue(), alternate: .single(.image(nil, nil)))).start(next: { [weak self, weak selectedView, weak item] value in
+            guard let self, let item else { return }
+            let oldRect = self.pagerLayout(for: item.sizeValue).presentation
+            guard value.hasValue, !oldRect.isEmpty, let copyView = Self.copy(of: anchor, in: self.view) else { return fade(item.stableId) }
+            selectedView?.view.isHidden = true
+            self.animate(oldRect: oldRect, newRect: copyView.frame, opening: false, context: item.context, contents: value, copy: copyView, completion: { [weak item] in
+                if let item { completion?((true, item.stableId)) }
+            })
+        }))
+    }
+
+    deinit {
+        window.removeAllHandlers(for: self)
+        [ioDisposabe, magnifyDisposable, indexDisposable, livePhotoButtonDisposable].forEach { $0.dispose() }
+        livePhotoHoldTimer?.invalidate()
+    }
+}
+
+extension MGalleryItem {
+    func applyMediaRotation(_ orientation: GalleryTurn?, to host: LoomHost, setRotation: (GalleryTurn?) -> Void) {
+        let container = host as? LoomPlatformView
+        if orientation != nil { container?.layer?.contents = nil }
+        setRotation(orientation)
+        if let magnify = magnifyPage, container?.superview === magnify.view {
+            magnify.contentSize = rotatedContentSize(for: orientation)
+        }
+    }
+}

@@ -1,0 +1,92 @@
+title "ChatExport.Title"
+meta presentation = "modal"
+meta host = "ChatExportUI.ChatExportScreen"
+meta button = "ChatExport.Export"
+meta closeButton = true
+meta returnKey = "primary"
+meta analytics = "export.chat"
+requires account
+
+import app
+import ui
+import "./export.settings.format.loom"
+
+state appLocale = nil from app.locale()
+state folder = nil
+state expanded = false
+state excluded = []
+state size = 100
+state sizes = [10, 50, 100, 500, 1024, 2048, -1]
+state from = nil
+state until = nil
+state encrypted = true
+state submitting = false
+
+func rangeDateTitle(seconds) = formatDate(seconds, "medium", appLocale.language)
+func dateMenu(label, day) = [
+    ["title": l10n(label), "id": "clear", "checked": day == nil],
+    ["title": l10n("ChatExport.Controller.ChooseDate"), "id": "choose"]
+]
+
+on select(id) {
+    if id == "size" {
+        ui.menu("sizePicked", exportSizeMenu(sizes, size))
+    } else if id == "from" {
+        ui.menu("fromMenu", dateMenu("ChatExport.Controller.RangeOldest", from))
+    } else if id == "until" {
+        ui.menu("untilMenu", dateMenu("ChatExport.Controller.RangePresent", until))
+    }
+}
+
+on menu(id) { emit("select", id) }
+on pickFolder() { ui.pickFolder("folderPicked") }
+on sizePicked(mb) { size = mb }
+on folderPicked(value) { folder = value }
+on toggleExpanded(id) { expanded = !expanded }
+on toggleAll(id) { excluded = count(exportSelectedMedia(excluded)) == 0 ? [] : map(exportMediaItems(), "id") }
+on toggleMedia(id) { excluded = exportToggleId(excluded, id) }
+
+on fromMenu(choice) {
+    if choice == "clear" { from = nil }
+    else { ui.pickCalendarDay("fromPicked", "from", from.start) }
+}
+on untilMenu(choice) {
+    if choice == "clear" { until = nil }
+    else { ui.pickCalendarDay("untilPicked", "until", until.start) }
+}
+on fromPicked(day) {
+    from = day
+    if until != nil && until.start < day.start { until = day }
+}
+on untilPicked(day) {
+    until = day
+    if from != nil && from.start > day.start { from = day }
+}
+
+on primary() {
+    if !submitting {
+        if folder == nil || folder.path == "" {
+            ui.shake("folder")
+        } else {
+            submitting = true
+            ui.done(["media": map(exportSelectedMedia(excluded), "id"), "size": size, "path": folder.path, "from": from.start, "until": until.next, "encrypted": encrypted])
+        }
+    }
+}
+
+FormPage(sections: [
+    ["id": "media"],
+    ["header": l10n("ChatExport.SizeLimitHeader"), "footer": exportSizeText(size).caption, "rows": [
+        ["kind": "selector", "id": "size", "title": l10n("ChatExport.SizeLimit"), "value": exportSizeText(size).title]]],
+    ["header": l10n("ChatExport.Controller.DateRange"), "rows": [
+        ["kind": "selector", "id": "from", "title": l10n("ChatExport.Controller.RangeFrom"), "value": rangeDateTitle(from.start) ?? l10n("ChatExport.Controller.RangeOldest")],
+        ["kind": "selector", "id": "until", "title": l10n("ChatExport.Controller.RangeTo"), "value": rangeDateTitle(until.start) ?? l10n("ChatExport.Controller.RangePresent")]]],
+    ["header": l10n("ChatExport.PathHeader"), "footer": folderDisplayPath(folder.path), "plain": true, "rows": [["kind": "folder", "id": "folder"]]],
+    ["footer": l10n(encrypted ? "EncryptedExport.EncryptedDescription" : "EncryptedExport.RegularDescription"), "rows": [
+        ["kind": "switch", "id": "encrypted", "title": l10n("EncryptedExport.EncryptExport"), "value": $encrypted]]]
+]) {
+    slot row(r) { ExportFolderRow(id: r.id, path: folder.path) }
+    slot section(s) {
+        Card { ExportMediaGroup(excluded: excluded, expanded: expanded, allId: "allMedia") }
+    }
+}

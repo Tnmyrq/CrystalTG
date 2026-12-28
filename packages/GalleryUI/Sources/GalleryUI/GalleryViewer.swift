@@ -1,0 +1,1132 @@
+import CaptureExclusion
+import PlatformServices
+import Foundation
+import LockdownDialogs
+import SwiftSignalKit
+import Colors
+import TelegramCore
+import TelegramMediaResources
+import TelegramMedia
+import InAppSettings
+import InstantPageRendering
+import Postbox
+import OnDeviceSpeech
+import TelegramTheme
+import TelegramContext
+import TelegramUtils
+import ChatModeTypes
+import ChatPermissions
+import ChatHistoryModel
+import LocalAnimations
+import TelegramMediaImages
+import InputDataUI; import LoomUI; import LoomGeometry
+
+import FoundationUtils
+import FeatureNavigation
+import HiddenChats
+import AppAnalytics
+import Strings
+import LoomTelegram
+import LoomCore
+
+public final class GalleryInteractions {
+    public var dismiss: (PlatformInputEvent) -> KeyHandlerResult = { _ in .rejected }
+    public var close: () -> Void = {}
+    public var showContextMenu: (PlatformInputEvent, PlatformHost) -> Void = { _, _ in }
+    var cachedPeerData: () -> CachedPeerData? = { nil }
+    public var invokeAd: (PeerId, AdMessageAttribute) -> Void = { _, _ in }
+    public var openLink: (String) -> Void = { _ in }
+}
+public private(set) var viewer: GalleryViewer?
+
+private extension TelegramMediaFile {
+    var galleryFacts: GalleryFileFacts {
+        GalleryFileFacts(isVideo: isVideo, isAnimated: isAnimated, isGraphicFile: isGraphicFile, isVideoFile: isVideoFile)
+    }
+}
+
+private func tagsForMessage(_ message: Message) -> MessageTags? {
+    for media in message.media {
+        switch media {
+        case _ as TelegramMediaImage:
+            return .photoOrVideo
+        case let file as TelegramMediaFile:
+            if (file.isVideo && file.isAnimated) || file.isStaticSticker { return nil }
+            if file.isVideo { return .photoOrVideo }
+            return file.isVoice ? .voiceOrInstantVideo : .file
+        default:
+            break
+        }
+    }
+    return nil
+}
+
+private func gallerySource(_ media: Media) -> GallerySource<Media> {
+    switch media {
+    case let invoice as TelegramMediaInvoice:
+        guard let extended = invoice.extendedMedia else { return .other }
+        if case let .full(media) = extended { return .paid(media) }
+        return .paid(nil)
+    case let action as TelegramMediaAction:
+        switch action.action {
+        case let .suggestedProfilePhoto(image), let .photoUpdated(image): return .service(photo: image)
+        default: return .service(photo: nil)
+        }
+    case is TelegramMediaImage:
+        return .photo(media)
+    case let file as TelegramMediaFile:
+        return .file(file, file.galleryFacts, isAllowed: lockdownFileRule(file, scope: .extended) == .allow)
+    case let webpage as TelegramMediaWebpage:
+        guard case let .Loaded(content) = webpage.content else { return .other }
+        return .webpage(isPlayable: ExternalVideo.isPlayable(content), file: content.file,
+                        isFileAllowed: content.file.map { lockdownFileRule($0, scope: .extended) == .allow } ?? true, image: content.image)
+    default:
+        return .other
+    }
+}
+
+private func mediaForMessage(message: Message, postbox: Postbox) -> Media? {
+    galleryMedia(in: message.effectiveMedia, source: gallerySource) { media in
+        guard let file = media as? TelegramMediaFile else { return false }
+        return FileManager.default.fileExists(atPath: postbox.mediaBox.resourceStoragePath(file.resource))
+    }
+}
+
+private func galleryAcceptsMessage(_ message: Message, postbox: Postbox) -> Bool {
+    message.id.peerId.namespace == Namespaces.Peer.SecretChat
+        || (!message.containsSecretMedia && mediaForMessage(message: message, postbox: postbox) != nil)
+}
+
+private func galleryMessageEntries(_ messages: [Message], context: any AccountContextProtocol) -> [ChatHistoryEntry] {
+    let history = messages.map {
+        MessageHistoryEntry(message: $0, isRead: true, location: nil, monthLocation: nil, attributes: MutableMessageHistoryEntryAttributes(authorIsContact: false))
+    }
+    return messageEntries(history, contentConfig: context.contentConfig).filter { entry in
+        guard case let .MessageEntry(message, _, _, _, _, _, _) = entry else { return true }
+        return galleryAcceptsMessage(message, postbox: context.account.postbox)
+    }
+}
+
+private func gallerySingleEntry(_ message: Message) -> ChatHistoryEntry {
+    .MessageEntry(message, MessageIndex(message), false, .list, .Full(rank: nil, rankType: .none, header: .normal), nil, ChatHistoryEntryData(nil, MessageEntryAdditionalData(), AutoplayMediaPreferences.defaultSettings))
+}
+
+private func galleryMediaIsEligible(_ media: Media) -> Bool {
+    if media is TelegramMediaImage { return true }
+    return (media as? TelegramMediaFile)?.galleryFacts.isEligible == true
+}
+
+private func expandRichMediaEntries(_ entries: [ChatHistoryEntry]) -> [ChatHistoryEntry] {
+    var result: [ChatHistoryEntry] = []
+    for entry in entries {
+        if case let .MessageEntry(message, _, read, renderType, itemType, fwd, data) = entry, message.media.isEmpty, message.richText != nil {
+            let expanded = expandSharedMediaMessages([message], where: galleryMediaIsEligible)
+            if expanded.count > 1 {
+                result.append(contentsOf: expanded.map { .MessageEntry($0, MessageIndex($0), read, renderType, itemType, fwd, data) })
+                continue
+            }
+        }
+        result.append(entry)
+    }
+    return result
+}
+
+private enum GalleryMediaRoute {
+    case message, playableWebpage, attachment, instantPage, instantPageContinuation
+
+    func item(for media: Media, entry: GalleryEntry, context: any AccountContextProtocol, size: NSSize, cachedData: CachedPeerData? = nil) -> MGalleryItem? {
+        let item = makeItem(for: media, entry: entry, context: context, size: size, cachedData: cachedData)
+        item?.cachedPeerData = cachedData
+        return item
+    }
+
+    private func makeItem(for media: Media, entry: GalleryEntry, context: any AccountContextProtocol, size: NSSize, cachedData: CachedPeerData?) -> MGalleryItem? {
+        if media is TelegramMediaImage { return MGalleryPhotoItem(context, entry, size) }
+        if let file = media as? TelegramMediaFile {
+            if self == .message, file.isVideo, !file.isAnimated { return MGalleryVideoItem(context, entry, size, cachedData: cachedData) }
+            if (self == .message || self == .playableWebpage), file.mimeType.hasPrefix("image/") { return MGalleryPhotoItem(context, entry, size) }
+            if file.isVideo, file.isAnimated { return MGalleryGIFItem(context, entry, size) }
+            let displaysVideo: Bool
+            switch self {
+            case .message, .playableWebpage: displaysVideo = file.isVideoFile
+            case .attachment, .instantPageContinuation: displaysVideo = file.isVideo || file.isVideoFile
+            case .instantPage: displaysVideo = file.isVideo
+            }
+            if displaysVideo { return MGalleryVideoItem(context, entry, size, cachedData: cachedData) }
+            if self == .attachment, file.isGraphicFile { return MGalleryPhotoItem(context, entry, size) }
+        }
+        return nil
+    }
+}
+
+private func itemFor(entry: ChatHistoryEntry, context: any AccountContextProtocol, pagerSize: NSSize, cachedData: CachedPeerData? = nil) -> MGalleryItem {
+    let galleryEntry = GalleryEntry.message(entry)
+    if case let .MessageEntry(message, _, _, _, _, _, _) = entry {
+        if let media = mediaForMessage(message: message, postbox: context.account.postbox),
+           let item = GalleryMediaRoute.message.item(for: media, entry: galleryEntry, context: context, size: pagerSize, cachedData: cachedData) {
+            return item
+        }
+        if let webpage = message.media.first as? TelegramMediaWebpage,
+           case let .Loaded(content) = webpage.content, let file = content.file,
+           let item = GalleryMediaRoute.playableWebpage.item(for: file, entry: galleryEntry, context: context, size: pagerSize, cachedData: cachedData) {
+            return item
+        }
+    }
+    return MGalleryItem(context, galleryEntry, pagerSize)
+}
+
+func galleryStickerPacks(_ references: [StickerPackReference]) -> [StickerPackPreviewSource]? {
+    references.isEmpty ? nil : references.map(StickerPackPreviewSource.stickers)
+}
+
+func galleryQualityDownloads(_ reference: FileMediaReference, available: [Int]) -> [(quality: Int, file: TelegramMediaFile)] {
+    let files = HLSQualitySet(baseFile: reference)?.qualityFiles ?? [:]
+    return available.compactMap { quality in files[quality].map { (quality, $0.media) } }
+}
+
+fileprivate struct GalleryHistoryUpdate {
+    var entries: [ChatHistoryEntry]
+    var bounds: (earlierId: MessageIndex?, laterId: MessageIndex?)? = nil
+    var anchor: MessageIndex? = nil
+    var window: (lower: MessageIndex, upper: MessageIndex)? = nil
+    var pages: [AnyHashable]? = nil
+    var transition: ([ChatHistoryEntry]) -> EntryChanges<MGalleryItem>
+}
+
+private final class GalleryHistoryState {
+    let history = Atomic(value: GalleryHistory<ChatHistoryEntry, MessageIndex>(
+        index: { $0.index }, isContinuation: { $0.message.map { isExpandedSharedMediaMessageId($0.id) } ?? false }))
+    let current = Atomic<[ChatHistoryEntry]>(value: [])
+    let singlePages = Atomic<[AnyHashable]>(value: [])
+    let currentIndex = Atomic<Int?>(value: nil)
+    let selectedMessageIndex = Atomic<MessageIndex?>(value: nil)
+    let selectedStableId = Atomic<UInt32?>(value: nil)
+    let restoringSelection = Atomic<Bool>(value: false)
+    let pendingLoad = Atomic<(anchor: MessageIndex, older: Bool)?>(value: nil)
+}
+
+fileprivate func galleryTransition(to: [ChatHistoryEntry], context: any AccountContextProtocol, pagerSize: NSSize, cachedData: CachedPeerData? = nil) -> ([ChatHistoryEntry]) -> EntryChanges<MGalleryItem> {
+    return { from in
+        entryChanges(from, right: to, id: \.stableId) {
+            itemFor(entry: $0, context: context, pagerSize: pagerSize, cachedData: cachedData)
+        }
+    }
+}
+
+public class GalleryViewer {
+    public let window: StageWindow
+    private var controls: GalleryControls!
+    private var controlsController: LoomScreenHost?
+    public let pager: GalleryPageController
+    private let chrome: GalleryChrome
+    private var direct: Bool { chrome.fields["direct"]?.isTruthy == true }
+    private let ready = Promise<Bool>()
+    private var presentationGeneration = 0
+    fileprivate var feedViewingSession: (index: Int, started: TimeInterval, onEnd: (Int32) -> Void)?
+    private let disposable = MetaDisposable()
+    private let readyDispose = MetaDisposable()
+    let isReached = ValuePromise(true)
+    private var stickerRequest: (item: MGalleryItem, task: MetaDisposable)?
+    private let operationDisposable = MetaDisposable()
+    private let saveDisposable = MetaDisposable()
+    public private(set) weak var delegate: InteractionContentViewProtocol?
+    private let context: any AccountContextProtocol
+    private let analyticsOrigin: GalleryAnalyticsContext
+    public var accountId: AccountRecordId { context.account.id }
+    private let indexDisposable = MetaDisposable()
+    public let interactions = GalleryInteractions()
+    public let contentInteractions: (any GalleryContentInteractions)?
+    public var cachedPeerData: CachedPeerData?
+    private var captureToken: CaptureExclusionManager.Token?
+    fileprivate var firstStableId: AnyHashable? = nil
+    public let type: GalleryAppearType
+    public let chatMode: ChatMode?
+    public let chatLocation: ChatLocation?
+    private var liveTranslate: ChatLiveTranslateContext?
+    private init(context: any AccountContextProtocol, _ delegate: InteractionContentViewProtocol? = nil, _ contentInteractions: (any GalleryContentInteractions)? = nil, type: GalleryAppearType, reversed: Bool = false, chatMode: ChatMode?, chatLocation: ChatLocation?, cachedPeerData: CachedPeerData? = nil, analyticsContext: AnalyticsContext? = nil, analyticsMessages: [Message] = []) {
+        let analyticsOrigin = GalleryAnalyticsContext(accountContext: context, inherited: analyticsContext, peerId: chatLocation?.peerId)
+        analyticsOrigin.restrict(messages: analyticsMessages)
+        switch type {
+        case let .profile(peerId): analyticsOrigin.restrict(peerId: peerId)
+        case let .messages(messages): analyticsOrigin.restrict(messages: messages)
+        case .secret: analyticsOrigin.exclude()
+        default: break
+        }
+        self.analyticsOrigin = analyticsOrigin
+        let analyticsPresentation = analyticsOrigin.context.beginPresentation()
+        defer { analyticsPresentation.end() }
+
+        self.context = context
+        self.delegate = delegate
+        if case .directory = type { self.type = .history } else { self.type = type }
+        self.chatMode = chatMode
+        self.chatLocation = chatLocation
+        self.cachedPeerData = cachedPeerData
+        self.contentInteractions = contentInteractions
+        let screen = Platform.current.screens.main
+        let bounds = NSRect(origin: .zero, size: screen?.frame.size ?? context.hostWindow.contentHost?.bounds.size ?? .zero)
+        self.window = Hosts.current.galleryWindow(bounds, title: L.voiceOver.galleryTitle, on: screen)
+        chrome = GalleryChrome(size: bounds.size, scale: screen?.backingScaleFactor ?? 1)
+        var topInset: CGFloat = 0
+        if #available(macOS 12.0, *) { topInset = screen?.safeAreaInsets.top ?? 0 }
+        self.pager = GalleryPageController(frame: bounds, contentInset: PlatformEdgeInsets(top: topInset, left: 0, bottom: chrome.bottom, right: 0), interactions: interactions, window: window, reversed: reversed)
+
+        interactions.close = { [weak self] in
+            guard let pager = self?.pager else { return }
+            if pager.isFullScreen { pager.toggleFullScreen(); return }
+            self?.close(true)
+        }
+        interactions.dismiss = { [weak self] _ in self?.interactions.close(); return .invoked }
+        interactions.showContextMenu = { [weak self] event, view in self?.showContextMenu(event: event, for: view) }
+        interactions.cachedPeerData = { [weak self] in self?.cachedPeerData }
+        interactions.invokeAd = { [weak self] _, adAttribute in
+            guard let self else { return }
+            self.close()
+            LoomModals.closeAll(in: self.window)
+            context.openLink(adAttribute.url) { [weak self] in self?.openInfo($0, $1, $2, $3) }
+            context.engine.messages.markAdAction(opaqueId: adAttribute.opaqueId, media: true, fullscreen: true)
+        }
+        interactions.openLink = { [weak self] url in
+            guard let self else { return }
+            context.openLink(url, from: self.window, confirm: true, completed: { [weak self] in if $0 { self?.close() } }) { self.openInfo($0, $1, $2, $3) }
+        }
+        window.setGalleryKeyHandler({ [weak self] event in
+            guard let self else { return .rejected }
+            if self.pager.selectedItem is MGalleryVideoItem {
+                self.pager.selectedItem?.togglePlayerOrPause()
+                return .invoked
+            }
+            return self.interactions.dismiss(event)
+        }, with: self, for: .Space)
+        window.setGalleryKeyHandler(interactions.dismiss, with: self, for: .Escape)
+        window.closeInterceptor = { [weak self] in
+            self?.interactions.close()
+            return true
+        }
+        let pagerKeys: [(KeyboardKey, PlatformModifierFlags?, (GalleryPageController) -> () -> Void)] = [
+            (.RightArrow, nil, GalleryPageController.next),
+            (.LeftArrow, nil, GalleryPageController.prev),
+            (.F, nil, GalleryPageController.toggleFullScreen),
+            (.Minus, nil, GalleryPageController.zoomOut),
+            (.Equal, nil, GalleryPageController.zoomIn),
+            (.Minus, [.command, .option], GalleryPageController.decreaseSpeed),
+            (.Equal, [.command, .option], GalleryPageController.increaseSpeed),
+            (.R, .command, GalleryPageController.rotateLeft),
+        ]
+        for (key, modifiers, action) in pagerKeys {
+            window.setGalleryKeyHandler({ [weak self] _ in
+                if let self { action(self.pager)() }
+                return .invoked
+            }, with: self, for: key, modifierFlags: modifiers)
+        }
+        window.setGalleryKeyHandler({ [weak self] _ in
+            self?.saveAs()
+            return .invoked
+        }, with: self, for: .S, priority: .high, modifierFlags: [.command])
+        window.copyhandler = { [weak self] in self?.copy(nil) }
+
+        self.controls = GalleryControls(viewer: self, context: context, chrome: chrome)
+        let controller = (context as? LoomUIContextProviding).flatMap {
+            LoomScreens.make(.bundled(id: "gallery.controls", bundle: .module), environment: $0.loomUI, account: context, images: controls.avatars) as? LoomScreenController
+        }
+        self.controlsController = controller
+        controller?.onEvent = { [weak pager] name, args in
+            if name == "captionBar" { [pager?.captionPanel?.view, pager?.navigation?.view].forEach { _ = $0?.handle("controlsChanged", args) } }
+        }
+        controller?.loadViewIfNeeded(NSMakeRect(0, 0, window.frame.width, chrome.height))
+        if let controller { controls.attach(controller) }
+        pager.controlsDocument = controller?.loomView
+
+        chrome.install(in: pager.view)
+        self.window.contentHost?.attachSlot(self.pager.view, below: nil)
+        pager.controlsView = controlsController?.view
+        pager.controlsView.map { window.contentHost?.attachSlot($0, below: nil) }
+        layoutForWindow()
+    }
+
+    func layoutForWindow() {
+        guard let content = window.contentHost else { return }
+        pager.view.frame = content.bounds
+        pager.navigation?.view.frame = content.bounds
+        pager.controlsView?.frame = content.measuredFromBottom(CGRect(x: 0, y: 0, width: content.bounds.width, height: chrome.height))
+        pager.layoutSelectedPage()
+    }
+
+    private var keyObservers: [NSObjectProtocol] = []
+
+    public func windowDidResignKey() {
+        if Platform.current.application.isActive, Self.keyOwner(for: window) === window { window.makeKeyAndOrderFront(self) }
+    }
+
+    func observeKeyWindow() {
+        keyObservers = [
+            NotificationCenter.default.addObserver(forName: Platform.current.application.notification(.windowDidResize), object: window, queue: nil) { [weak self] _ in self?.layoutForWindow() },
+            NotificationCenter.default.addObserver(forName: Platform.current.application.notification(.windowDidResignKey), object: window, queue: nil) { [weak self] _ in self?.windowDidResignKey() },
+            NotificationCenter.default.addObserver(forName: Platform.current.application.notification(.didBecomeActive), object: nil, queue: nil) { [weak self] _ in
+                if let self { Self.keyOwner(for: self.window).makeKeyAndOrderFront(self) }
+            }]
+    }
+
+    static func keyOwner(for window: LoomHostWindow) -> LoomHostWindow {
+        Platform.current.application.competingWindow(excluding: window) as? LoomHostWindow ?? window
+    }
+
+    fileprivate convenience init(context: any AccountContextProtocol, peerId: PeerId, firstStableId: AnyHashable, _ delegate: InteractionContentViewProtocol? = nil, _ contentInteractions: (any GalleryContentInteractions)? = nil) {
+        self.init(context: context, delegate, contentInteractions, type: .profile(peerId), chatMode: nil, chatLocation: nil)
+        let pagerSize = pager.contentFrame.size
+        let previous = Atomic<[GalleryEntry]>(value: [])
+        let transaction: Signal<(EntryChanges<MGalleryItem>, Int), NoError> = peerPhotosGalleryEntries(context: context, peerId: peerId, firstStableId: firstStableId) |> map { entries, selected, _ in
+            let changes = entryChanges(previous.swap(entries), right: entries, id: \.stableId) { entry -> MGalleryItem in
+                guard case let .photo(_, _, photo, _, _, _, _, _, _) = entry else { preconditionFailure() }
+                return photo.videoRepresentations.isEmpty ? MGalleryPeerPhotoItem(context, entry, pagerSize) : MGalleryGIFItem(context, entry, pagerSize)
+            }
+            return (changes, selected)
+        } |> deliverOnMainQueue
+        disposable.set(transaction.start(next: { [weak self] transaction, selected in
+            _ = self?.pager.merge(with: transaction) { self?.controls.update(self?.pager.selectedItem) }
+            self?.pager.selectedIndex.set(selected)
+            self?.pager.set(index: selected, animated: false)
+            self?.ready.set(.single(true))
+        }))
+        observeMediaSelection()
+    }
+
+    fileprivate convenience init(context: any AccountContextProtocol, instantMedias: [GalleryInstantMedia], firstIndex: Int, firstStableId: AnyHashable? = nil, parent: Message? = nil, cachedPeerData: CachedPeerData?, _ delegate: InteractionContentViewProtocol? = nil, _ contentInteractions: (any GalleryContentInteractions)? = nil) {
+        self.init(context: context, delegate, contentInteractions, type: .history, chatMode: nil, chatLocation: nil, cachedPeerData: cachedPeerData)
+        self.firstStableId = firstStableId
+        let size = pager.contentFrame.size
+        loadInitialMedia(at: firstIndex, of: instantMedias) { media in
+            GalleryMediaRoute.instantPage.item(for: media.media, entry: .instantMedia(media, parent), context: context, size: size, cachedData: cachedPeerData)
+        }
+        observeMediaSelection()
+    }
+
+    convenience init(context: any AccountContextProtocol, media: [Media], firstIndex: Int, parent: Message, cachedPeerData: CachedPeerData?, _ delegate: InteractionContentViewProtocol? = nil, _ contentInteractions: (any GalleryContentInteractions)? = nil) {
+        self.init(context: context, delegate, contentInteractions, type: .history, chatMode: nil, chatLocation: nil, cachedPeerData: cachedPeerData)
+        let size = pager.contentFrame.size
+        loadInitialMedia(at: firstIndex, of: Array(media.enumerated())) { index, media in
+            GalleryMediaRoute.attachment.item(for: media, entry: .media(media, index, parent), context: context, size: size, cachedData: cachedPeerData)
+        }
+        observeMediaSelection(finishesFeedSession: true)
+    }
+
+    private func loadInitialMedia<Source>(at index: Int, of sources: [Source], item: @escaping (Source) -> MGalleryItem?) {
+        ready.set(.single(true) |> map { [weak self] _ in
+            guard let self else { return false }
+            let opening = galleryOpening(at: index, of: sources, page: item)
+            _ = self.pager.merge(with: (deleted: [], inserted: opening.pages, updated: []))
+            self.pager.set(index: opening.selected, animated: false)
+            self.controls.update(self.pager.selectedItem)
+            return true
+        })
+    }
+
+    private func observeMediaSelection(finishesFeedSession: Bool = false) {
+        indexDisposable.set((pager.selectedIndex.get() |> deliverOnMainQueue).start(next: { [weak self] index in
+            guard let self else { return }
+            if finishesFeedSession, let session = self.feedViewingSession, index != session.index {
+                self.finishFeedViewingSession()
+            }
+            self.controls.update(self.pager.selectedItem)
+            self.updateCaptureExclusion()
+        }))
+    }
+
+    fileprivate convenience init(context: any AccountContextProtocol, message: Message, _ delegate: InteractionContentViewProtocol? = nil, _ contentInteractions: (any GalleryContentInteractions)? = nil, type: GalleryAppearType = .history, reversed: Bool = false, chatMode: ChatMode?, chatLocation: ChatLocation?, contextHolder: Atomic<ChatLocationContextHolder?> = Atomic(value: nil), cachedPeerData: CachedPeerData? = nil, analyticsContext: AnalyticsContext? = nil) {
+        self.init(context: context, delegate, contentInteractions, type: type, reversed: reversed, chatMode: chatMode, chatLocation: chatLocation, cachedPeerData: cachedPeerData, analyticsContext: analyticsContext, analyticsMessages: [message])
+
+        let chatMode = self.chatMode
+        let chatLocation = self.chatLocation
+        let state = GalleryHistoryState()
+        let request = Promise<MessageIndex>()
+        let pagerSize = pager.contentFrame.size
+        let opensWithoutHistory = HiddenChatsContext.context(for: context.account).current.opensWithoutHistory(message.id.peerId)
+        self.liveTranslate = .init(peerId: message.id.peerId, context: context, visibleHistory: opensWithoutHistory ? .single([]) : nil)
+
+        let translate: Signal<ChatLiveTranslateContext.State?, NoError> = liveTranslate.map { $0.state |> map(Optional.init) } ?? .single(nil)
+        let loadMore: (Bool) -> Void = { atStart in
+            guard let edge = state.history.with({ $0.edge(atStart: atStart, reversed: reversed) }) else { return }
+            _ = state.pendingLoad.swap((edge, atStart != reversed))
+            request.set(.single(edge))
+        }
+
+        let updatesSignal = combineLatest(request.get() |> distinctUntilChanged, translate |> distinctUntilChanged) |> mapToSignal { index, translate in
+            Self.historyUpdateSignal(context: context, message: message, type: type, chatMode: chatMode, chatLocation: chatLocation, contextHolder: contextHolder, pagerSize: pagerSize, index: index, translate: translate, singlePages: state.singlePages, cachedPeerData: cachedPeerData)
+        } |> deliverOnMainQueue
+        self.disposable.set((updatesSignal |> map { [weak self] update in
+            self?.applyHistoryUpdate(update, message: message, context: context, pagerSize: pagerSize, reversed: reversed, state: state, loadMore: loadMore)
+        }).start())
+
+        self.pager.boundaryReached = loadMore
+        self.indexDisposable.set(pager.selectedIndex.get().start(next: { [weak self] selectedIndex in
+            let entries = state.current.with { $0 }
+            guard let self, !entries.isEmpty else { return }
+            let selectedIndex = min(entries.count - 1, selectedIndex)
+            let entry = entries[selectedIndex]
+            self.analyticsOrigin.restrict(messages: entry.message.map { [$0] } ?? [])
+            let isRestoring = state.restoringSelection.with { $0 }
+            if !isRestoring {
+                _ = state.selectedMessageIndex.swap(entry.message.flatMap { MessageIndex($0) })
+                _ = state.selectedStableId.swap(entry.message?.stableId)
+            }
+            self.updateCaptureExclusion()
+            self.controls.update(self.pager.selectedItem)
+            if let message = entry.message, message.containsSecretMedia {
+                _ = (context.engine.messages.markMessageContentAsConsumedInteractively(messageId: message.id) |> delay(0.5, queue: Queue.concurrentDefaultQueue())).start()
+            }
+            if !isRestoring, let pagerIndex = state.currentIndex.with({ $0 }) {
+                if let atStart = galleryLoadsAtStart(from: pagerIndex, to: selectedIndex, count: entries.count) { loadMore(atStart) }
+            }
+            _ = state.currentIndex.swap(selectedIndex)
+        }))
+        let start = { request.set(.single(MessageIndex(message))) }
+        if case .directory = type, message.peers[message.id.peerId] is TelegramUser, galleryAcceptsMessage(message, postbox: context.account.postbox) {
+            let entries = galleryMessageEntries([message], context: context)
+            let seed = GalleryHistoryUpdate(entries: entries, transition: galleryTransition(to: entries, context: context, pagerSize: pagerSize, cachedData: cachedPeerData))
+            applyHistoryUpdate(seed, message: message, context: context, pagerSize: pagerSize, reversed: reversed, state: state, loadMore: loadMore)
+            pager.afterOpening = start
+        } else {
+            start()
+        }
+    }
+
+    private static func historyUpdateSignal(
+        context: any AccountContextProtocol, message: Message, type: GalleryAppearType,
+        chatMode: ChatMode?, chatLocation: ChatLocation?,
+        contextHolder: Atomic<ChatLocationContextHolder?>, pagerSize: NSSize,
+        index: MessageIndex, translate: ChatLiveTranslateContext.State?, singlePages: Atomic<[AnyHashable]>,
+        cachedPeerData: CachedPeerData?
+    ) -> Signal<GalleryHistoryUpdate, NoError> {
+        let tags: HistoryViewInputTag?
+        if case let .directory(filter) = type { tags = .tag(filter) } else { tags = tagsForMessage(message).map(HistoryViewInputTag.tag) }
+        let resolvedType: GalleryAppearType = tags == nil ? .alone : type
+        let mode = chatMode ?? .history
+        let resolvedLocation = chatLocation ?? .peer(message.id.peerId)
+        let peerLocation = ChatLocationInput.peer(peerId: message.id.peerId, threadId: nil)
+        func locationWithinPeer() -> ChatLocationInput {
+            guard resolvedLocation.threadId != nil, resolvedLocation.peerId == message.id.peerId else { return peerLocation }
+            return context.chatLocationInput(for: resolvedLocation, contextHolder: contextHolder)
+        }
+        func history(at location: ChatLocationInput, tag: HistoryViewInputTag?) -> Signal<(MessageHistoryView, ViewUpdateType, InitialMessageHistoryData?), NoError> {
+            context.account.viewTracker.aroundIdMessageHistoryViewForLocation(location, count: 50, ignoreRelatedChats: false, messageId: index.id, tag: tag, orderStatistics: [.combinedLocation], additionalData: [])
+        }
+        let historyViewSignal: Signal<(MessageHistoryView, ViewUpdateType, InitialMessageHistoryData?), NoError>
+        switch mode {
+        case .history, .preview:
+            historyViewSignal = history(at: locationWithinPeer(), tag: tags)
+        case .thread:
+            let location: ChatLocationInput
+            if case let .thread(data) = resolvedLocation, data.effectiveTopId != message.id {
+                location = context.chatLocationInput(for: resolvedLocation, contextHolder: contextHolder)
+            } else {
+                location = peerLocation
+            }
+            historyViewSignal = history(at: location, tag: tags)
+        case .pinned:
+            historyViewSignal = history(at: locationWithinPeer(), tag: .tag(.pinned))
+        case .scheduled:
+            historyViewSignal = context.account.viewTracker.scheduledMessagesViewForLocation(locationWithinPeer())
+        case let .customChatContents(contents):
+            historyViewSignal = contents.historyView |> map {
+                (MessageHistoryView(tag: nil, namespaces: .all, entries: $0.0.entries, holeEarlier: false, holeLater: false, isLoading: false), .Generic, nil)
+            }
+        case .customLink:
+            historyViewSignal = .complete()
+        }
+        switch resolvedType {
+        case .alone:
+            let messageSignal: Signal<Message?, NoError> = (mode.customChatContents?.kind.isAIAssistant == true || message.adAttribute != nil)
+                ? .single(message)
+                : context.engine.data.subscribe(TelegramEngine.EngineData.Item.Messages.Message(id: message.id)) |> map { $0?._asMessage() }
+            return messageSignal |> map { message -> GalleryHistoryUpdate in
+                let entries = message.map { expandRichMediaEntries([gallerySingleEntry($0)]) } ?? []
+                var pages = entries.map { itemFor(entry: $0, context: context, pagerSize: pagerSize, cachedData: cachedPeerData) }
+                if entries.count == 1, let message, let webpage = message.anyMedia as? TelegramMediaWebpage {
+                    let medias = instantPageMedias(for: webpage).dropFirst().map { GalleryInstantMedia(index: $0.index, media: $0.media, webpage: $0.webpage) }
+                    pages += zip(medias, galleryPictureIDs(medias.map(\.media.id))).compactMap { media, id in
+                        var media = media
+                        media.pageId = id
+                        return GalleryMediaRoute.instantPageContinuation.item(for: media.media, entry: .instantMedia(media, message), context: context, size: pagerSize, cachedData: cachedPeerData)
+                    }
+                }
+                let ids = pages.map(\.stableId)
+                return GalleryHistoryUpdate(entries: entries, pages: entries.count == 1 ? ids : nil, transition: { _ in
+                    let changes = galleryPageChanges(from: singlePages.swap(ids), to: pages, id: \.stableId)
+                    return (changes.deleted, changes.inserted, [])
+                })
+            } |> deliverOnMainQueue
+        case .history, .directory:
+            return historyViewSignal |> mapToSignal { view, _, _ in
+                let filtered = messageEntries(view.entries, translate: translate, contentConfig: context.contentConfig).filter { entry in
+                    guard case let .MessageEntry(message, _, _, _, _, _, _) = entry else { return true }
+                    guard galleryAcceptsMessage(message, postbox: context.account.postbox) else { return false }
+                    let peer = message.peers[message.id.peerId]
+                    if let group = peer as? TelegramGroup, group.membership == .Removed, case .member = group.role { return false }
+                    if let channel = peer as? TelegramChannel {
+                        switch channel.participationStatus {
+                        case .member, .left: return true
+                        default: return channel.isAdmin
+                        }
+                    }
+                    return true
+                }
+                let entries = expandRichMediaEntries(filtered)
+                let window: (lower: MessageIndex, upper: MessageIndex)? = view.entries.first.flatMap { first in
+                    view.entries.last.map { last in
+                        (view.earlierId == nil ? MessageIndex.absoluteLowerBound() : first.index, view.laterId == nil ? MessageIndex.absoluteUpperBound() : last.index)
+                    }
+                }
+                return .single(GalleryHistoryUpdate(entries: entries, bounds: (view.earlierId, view.laterId), anchor: index, window: window, transition: galleryTransition(to: entries, context: context, pagerSize: pagerSize, cachedData: cachedPeerData)))
+            }
+        case .recentDownloaded:
+            return context.engine.downloadedGalleryMessages() |> map { messages in
+                let entries = galleryMessageEntries(messages, context: context)
+                return GalleryHistoryUpdate(entries: entries, transition: galleryTransition(to: entries, context: context, pagerSize: pagerSize))
+            }
+        case .secret:
+            return context.account.postbox.messageView(index.id) |> mapToSignal { view in
+                let entries = view.message.flatMap { !($0.anyMedia is TelegramMediaExpiredContent) ? [gallerySingleEntry($0)] : nil } ?? []
+                return .single(GalleryHistoryUpdate(entries: entries, transition: galleryTransition(to: entries, context: context, pagerSize: pagerSize, cachedData: cachedPeerData)))
+            }
+        case .profile:
+            return .complete()
+        case let .messages(messages):
+            let entries = expandRichMediaEntries(galleryMessageEntries(messages, context: context))
+            return .single(GalleryHistoryUpdate(entries: entries, transition: galleryTransition(to: entries, context: context, pagerSize: pagerSize, cachedData: cachedPeerData)))
+        }
+    }
+    private func applyHistoryUpdate(
+        _ update: GalleryHistoryUpdate, message: Message, context: any AccountContextProtocol,
+        pagerSize: NSSize, reversed: Bool, state: GalleryHistoryState, loadMore: @escaping (Bool) -> Void
+    ) {
+        let previous = state.history.with(\.entries)
+        let entries = state.history.modify { history in
+            var history = history
+            if let bounds = update.bounds {
+                history.merge(update.entries, edges: (bounds.earlierId, bounds.laterId), window: update.window)
+            } else {
+                history.replace(with: update.entries)
+            }
+            return history
+        }.entries
+        let transition = update.bounds == nil ? update.transition(previous) : galleryTransition(to: entries, context: context, pagerSize: pagerSize, cachedData: cachedPeerData)(previous)
+        let new = reversed ? entries.reversed() : entries
+        _ = state.current.swap(new)
+        let selectedMessage = state.selectedMessageIndex.with { $0 }
+        if let pending = state.pendingLoad.with({ $0 }), let anchor = update.anchor, pending.anchor == anchor {
+            _ = state.pendingLoad.swap(nil)
+            if transition.inserted.isEmpty {
+                DispatchQueue.main.async { loadMore(pending.older != reversed) }
+            }
+        }
+        let selectedStable = state.selectedStableId.with { $0 }
+        let (nextIndex, keep) = gallerySelection(
+            in: new, shown: (selectedStable ?? message.stableId, selectedMessage ?? MessageIndex(message)), wasSelected: selectedStable != nil,
+            current: state.currentIndex.with { $0 }, reversed: reversed, id: { $0.message?.stableId }, index: { $0.index }
+        )
+        if keep, let resolvedIndex = nextIndex, resolvedIndex < new.count {
+            _ = state.selectedMessageIndex.swap(new[resolvedIndex].message.flatMap { MessageIndex($0) })
+            _ = state.selectedStableId.swap(new[resolvedIndex].message?.stableId)
+        }
+        let shown = pager.selectedItem.map { (id: $0.stableId, index: pager.currentIndex) }
+        _ = state.restoringSelection.swap(true)
+        let isEmpty = pager.merge(with: transition)
+        _ = state.restoringSelection.swap(false)
+        if isEmpty {
+            close()
+        } else if let newIndex = update.pages.flatMap({ galleryPageIndex(showing: shown, in: reversed ? $0.reversed() : $0) }) ?? nextIndex {
+            _ = state.restoringSelection.swap(true)
+            pager.selectedIndex.set(newIndex)
+            pager.set(index: newIndex, animated: false)
+            _ = state.restoringSelection.swap(false)
+        }
+        ready.set(.single(true))
+    }
+    private func attachedStickersAction(_ item: MGalleryItem?) -> (() -> Void)? {
+        guard let item, item.entry.message?.adAttribute == nil else { return nil }
+        let reference: AnyMediaReference
+        if let image = (item as? MGalleryPhotoItem)?.media ?? item.entry.photo, image.flags.contains(.hasStickers) {
+            reference = item.entry.reference(for: image).abstract
+        } else if let file = item.entry.file, file.hasLinkedStickers {
+            reference = item.entry.reference(for: file).abstract
+        } else {
+            return nil
+        }
+        return { [weak self, weak item] in
+            guard let self, let item, self.pager.selectedItem === item, self.stickerRequest?.item !== item else { return }
+            self.stickerRequest?.task.dispose()
+            let request = MetaDisposable()
+            self.stickerRequest = (item, request)
+            let packs = self.context.engine.stickers.stickerPacksAttachedToMedia(media: reference)
+            request.set((packs |> deliverOnMainQueue).start(next: { [weak self, weak request] references in
+                guard let self, let request, self.stickerRequest?.task === request else { return }
+                self.stickerRequest = nil
+                guard self.pager.selectedItem === item, let sources = galleryStickerPacks(references) else { return }
+                self.context.showStickerPacks(sources, in: self.window)
+            }))
+        }
+    }
+
+    private func showControlsPopoverReady(_ control: LoomPresentationHost, event: PlatformInputEvent, savedGifs: [RecentMediaItem]) {
+        let context = self.context
+        let selected = pager.selectedItem
+        let message = selected?.entry.message
+        let isProtected = selected.map(isItemProtected) == true
+        var facts: [String: Value] = ["protected": .bool(isProtected)]
+        var actions: [String: () -> Void] = [
+            "save": { [weak self] in self?.saveAs() },
+            "copy": { [weak self] in self?.copy(nil) },
+            "message": { [weak self] in self?.showMessage() },
+            "gallery": { [weak self] in self?.showSharedMedia() },
+            "mainPhoto": { [weak self] in self?.updateMainPhoto() },
+            "deleteProfile": { [weak self] in self?.deletePhoto() },
+        ]
+
+        actions["attachedStickers"] = attachedStickersAction(selected)
+        facts["attachedStickers"] = .bool(actions["attachedStickers"] != nil)
+
+        if !isProtected, let video = selected as? MGalleryVideoItem, let message, let quality = video.videoQualityState() {
+            var downloads: [Value] = []
+            func addDownload(_ file: TelegramMediaFile, height: Int?) {
+                guard let size = file.size else { return }
+                let id = "download:\(downloads.count)"
+                downloads.append(.record(["id": .string(id), "height": height.map(Value.int) ?? .null, "size": .string(String.prettySized(with: size))]))
+                actions[id] = { [weak self] in self?.downloadVideo(file, message: message) }
+            }
+            if context.isPremium { addDownload(video.media, height: nil) }
+            for (value, file) in galleryQualityDownloads(video.entry.reference(for: video.media), available: quality.available) {
+                addDownload(file, height: roundToStandardQuality(size: value))
+            }
+            facts["downloads"] = .list(downloads)
+        }
+
+        let mode = message?.isScheduledMessage == true ? ChatMode.scheduled : (chatMode ?? .history)
+        let location = chatLocation ?? .peer(message?.id.peerId ?? context.peerId)
+        if let item = selected as? MGalleryGIFItem, mode == .history, item.media.isAnimated, item.media.isVideo {
+            let file = item.media
+            let reference = item.entry.reference(for: file)
+            let saved = savedGifs.contains { $0.media.fileId == file.fileId }
+            facts["savedGif"] = .bool(saved)
+            actions["changeGif"] = { [weak self, weak control] in
+                if saved {
+                    _ = removeSavedGif(postbox: context.account.postbox, mediaId: file.fileId).start()
+                    if control?.hostWindow != nil {
+                        self?.controls.notice("gifRemoved")
+                    }
+                    return
+                }
+                guard let window = control?.hostWindow else { return }
+                let limits = context.premiumLimits
+                if limits.saveGif(reference, postbox: context.account.postbox, count: savedGifs.count, isPremium: context.isPremium) {
+                    LoomAppUI.toast(L.chat.contextFavoriteGifsLimitInfo("\(limits.value(.savedGifs, premium: true))"), title: L.chat.contextFavoriteGifsLimitTitle, for: window, callback: { _ in
+                        AppActions.perform(.featureShowPremiumLimit, context, (.savedGifs, nil))
+                        self?.close()
+                    })
+                } else {
+                    self?.controls.notice("gifAdded")
+                }
+            }
+        }
+
+        if contentInteractions != nil, mode.customChatContents == nil, let message, let selected {
+            facts["showMessage"] = .bool(type == .history)
+            if type == .history, mode == .history, message.id.peerId != repliesPeerId {
+                facts["showGallery"] = .bool(location.threadId == nil)
+                if message.anyMedia is TelegramMediaImage && message.peers[message.id.peerId]?.canSendMessage(media: message.media.first) == true && context.openPage((any ChatPane).self) != nil {
+                    facts["sendHere"] = .bool(true)
+                    actions["sendHere"] = { [weak self] in
+                        self?.close(false)
+                        let copy = selected.path.get() |> take(1) |> deliverOn(resourcesQueue) |> map { path in
+                            MediaBoxContent.temporaryCopy(path: path, fileName: (path as NSString).lastPathComponent)
+                        }
+                        _ = (copy |> deliverOnMainQueue).start(next: { file in
+                            guard let file, let chat = context.openPage((any ChatPane).self)?.openChat else { return }
+                            LoomScreens.present("media.preview_sender", context: context, state: ["openEditor": true], native: ["urls": [URL(fileURLWithPath: file)], "interaction": chat])
+                        })
+                    }
+                }
+            }
+            if canDeleteMessage(message, account: context.account, chatLocation: location, mode: mode),
+               !selected.entry.paidMedia, !isRichSharedMediaItem(message) {
+                let messages = pager.thumbsControl.items.compactMap { $0.entry.message }
+                let allPhotos = messages.allSatisfy { $0.anyMedia is TelegramMediaImage }
+                facts["delete"] = .record([
+                    "count": .int(messages.count), "thisIsPhoto": .bool(message.anyMedia is TelegramMediaImage),
+                    "allPhotos": .bool(allPhotos), "allFiles": .bool(!allPhotos && messages.allSatisfy { $0.anyMedia is TelegramMediaFile })
+                ])
+                actions["deleteMessage"] = { [weak self] in self?.deleteMessages([message]) }
+                actions["deleteAlbum"] = { [weak self] in self?.deleteMessages(messages) }
+            }
+        }
+
+        if case let .profile(peerId) = type, peerId == context.peerId {
+            facts["ownProfile"] = .bool(true)
+            facts["setMain"] = .bool(pager.currentIndex != 0)
+        }
+        controls.showMenu("prepareMoreMenu", facts: .record(facts), actions: actions, options: .init(event: event, anchor: control, betterInside: true))
+    }
+
+    func downloadVideo(_ file: TelegramMediaFile, message: Message) {
+        downloadToShow(file, from: message, context: context, in: { [weak self] in self?.window }) { [weak self] window, isLocal, show in
+            LoomAppUI.toast(isLocal ? L.gallery.contextAlertDownloaded : L.gallery.contextAlertDownloading, for: window, callback: { _ in
+                self?.close()
+                show()
+            })
+        }
+    }
+
+    public func showControlsPopover(_ control: LoomPresentationHost) {
+        guard let window = control.hostWindow else { return }
+        let point = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil)
+        guard let event = Platform.current.input.pointerEvent(.mouseUp, at: point, in: window) else { return }
+        let _savedGifsCount: Signal<[RecentMediaItem], NoError> = context.account.postbox.itemCollectionsView(orderedItemListCollectionIds: [Namespaces.OrderedItemList.CloudRecentGifs], namespaces: [Namespaces.ItemCollection.CloudStickerPacks], aroundIndex: nil, count: 100) |> take(1) |> map {
+            $0.orderedItemListsViews[0].items.compactMap {
+                $0.contents.get(RecentMediaItem.self)
+            }
+        } |> deliverOnMainQueue
+
+        _ = _savedGifsCount.start(next: { [weak control, weak self] savedGifs in
+            if let self, let control, control.window === self.window, self.window.isVisible {
+                self.showControlsPopoverReady(control, event: event, savedGifs: savedGifs)
+            }
+        })
+        
+    }
+    
+    private func deleteMessages(_ messages: [Message]) {
+        guard let first = messages.first, let peer = coreMessageMainPeer(first) else { return }
+        let context = self.context, mode = chatMode ?? .history, location = chatLocation ?? .peer(context.peerId)
+        guard messages.allSatisfy({ canDeleteMessage($0, account: context.account, chatLocation: location, mode: mode) && !isRichSharedMediaItem($0) }) else { return }
+        let deletion = MessageDeletion(messages, context: context)
+        confirmMessageDeletion(deletion.question(count: messages.count, in: peer), scope: .extended, for: window, type: deletion.type) { [weak self] type in
+            _ = self?.context.engine.messages.deleteMessagesInteractively(messageIds: messages.map(\.id), type: type).start()
+        }
+    }
+
+    private func updateMainPhoto() {
+        guard let item = pager.selectedItem, let index = pager.index(for: item),
+              case let .photo(_, _, _, reference?, _, _, _, _, _) = item.entry else { return }
+        _ = context.engine.accountData.updatePeerPhotoExisting(reference: reference).start()
+        _ = pager.merge(with: (deleted: [index], inserted: [(0, item)], updated: []))
+        pager.selectedIndex.set(0)
+    }
+
+    private func deletePhoto() {
+        guard let item = pager.selectedItem, let index = pager.index(for: item) else { return }
+        if pager.merge(with: (deleted: [index], inserted: [], updated: [])) { close() }
+        pager.selectedIndex.set(index)
+        if case let .photo(_, _, _, reference, _, _, _, _, _) = item.entry {
+            _ = context.engine.accountData.removeAccountPhoto(reference: index == 0 ? nil : reference).start()
+        }
+    }
+
+    public func showContextMenu(event: PlatformInputEvent, for view: PlatformHost) {
+        var actions: [String: () -> Void] = [:]
+        if let item = pager.selectedItem, item.entry.message?.adAttribute == nil {
+            let context = self.context
+            let window = self.window
+            let protected = isItemProtected(item)
+            actions["attachedStickers"] = attachedStickersAction(item)
+            let selectedText = pager.selectedText
+            if !protected {
+                actions["save"] = { [weak self] in self?.saveAs() }
+            }
+            if let text = selectedText, !protected {
+                actions["copyText"] = { Platform.current.pasteboard.copy(text) }
+                let translation = galleryTranslationAvailability(for: text, context: context)
+                if translation.isAllowed {
+                    actions["translateText"] = {
+                        LoomScreens.present("translate.modal", context: context, state: ["from": .string(translation.language ?? ""), "toLang": .string(appAppearance.languageCode), "text": .string(text), "standalone": true], window: window)
+                    }
+                }
+            }
+            if contentInteractions != nil { actions["message"] = { [weak self] in self?.showMessage() } }
+            if !protected { actions["copy"] = { [weak self] in self?.copy(nil) } }
+            if let recognition = pager.recognition, selectedText == nil {
+                if #available(macOS 10.15, *), recognition.canTranslate() {
+                    actions[recognition.hasTranslation() ? "hideTranslation" : "showTranslation"] = { [weak recognition] in recognition?.toggleTranslate() }
+                }
+                if recognition.canLiftSubject, !protected {
+                    let point = Platform.current.input.currentEvent?.locationInWindow
+                    recognition.prewarmSubjectLifting()
+                    actions["copySubject"] = { [weak recognition] in recognition?.copySubject(at: point) }
+                    if let message = item.entry.message, let chat = context.openPage((any ChatPane).self)?.openChat, chat.peerId == message.id.peerId, let send = chat.photoStickerSender {
+                        actions["sendSticker"] = { [weak self, weak recognition] in
+                            recognition?.sendSubjectAsSticker(at: point) { path in
+                                self?.close()
+                                send(path)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        controls.showMenu("prepareContextMenu", facts: .list(actions.keys.map { .string($0) }), actions: actions, options: .init(event: event, anchor: view, betterInside: true))
+    }
+
+    private func isItemProtected(_ item: MGalleryItem) -> Bool {
+        item.entry.isProtected(cachedData: cachedPeerData)
+    }
+
+    public func saveAs(_ fast: Bool = false) {
+        guard let item = pager.selectedItem, !isItemProtected(item), item.entry.message?.adAttribute == nil else { return }
+        guard fast else {
+            return saveDisposable.set(item.export(for: window)?.save())
+        }
+        guard let file = item.entry.file else { return saveToDownloads(item) }
+        confirmLockdownFileExport(file, for: window) { [weak self] confirmed in
+            if confirmed, self?.pager.selectedItem?.stableId == item.stableId { self?.saveToDownloads(item) }
+        }
+    }
+
+    private func saveToDownloads(_ item: MGalleryItem) {
+        if let file = item.entry.file, lockdownFileRule(file, scope: .extended) == .never { return }
+        guard !isItemProtected(item) else { return }
+        let isPhoto = item is MGalleryPhotoItem || item is MGalleryPeerPhotoItem
+        let isReady = item.realStatus |> take(1) |> deliverOnMainQueue |> mapToSignal { [weak self] status -> Signal<Void, NoError> in
+            guard let self else { return .complete() }
+            if case .Local = status { return item.path.get() |> take(1) |> map { _ in } }
+            self.controls.notice(isPhoto ? "waitDownloadPhoto" : "waitDownloadVideo")
+            return .complete()
+        }
+        operationDisposable.set((isReady |> deliverOnMainQueue).start(next: { [weak self] in
+            guard let self else { return }
+            if let file = item.entry.file, lockdownFileRule(file, scope: .extended) == .never { return }
+            let kind = item is MGalleryVideoItem ? "video" : (item is MGalleryGIFItem ? "gif" : "image")
+            let photo = (item as? MGalleryPhotoItem)?.media ?? (item as? MGalleryPeerPhotoItem)?.media
+            let file = item.entry.file ?? (item as? MGalleryGIFItem)?.media ?? photo.map {
+                TelegramMediaFile(fileId: MediaId(namespace: 0, id: arc4random64()), partialReference: nil, resource: $0.representations.last!.resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "image/jpeg", size: nil, attributes: [.FileName(fileName: "photo_\(savedFileDate()).jpeg")], alternativeRepresentations: [])
+            }
+            guard let file else { return }
+            let context = self.context
+            let reveal: () -> Void = { [weak self] in
+                showInFinder(file, account: context.account)
+                self?.close(false)
+            }
+            let window = self.window
+            _ = saveNotice(after: copyToDownloads(file, postbox: context.account.postbox, saveAnyway: true), success: showSaveModal(for: window, context: context, animation: LocalAnimatedSticker.success_saved, kind: kind, onReveal: reveal, delay: 3.0), failure: {
+                LoomAppUI.toast(L.unscoped.unknownError, for: window)
+            }).start()
+        }))
+    }
+
+    public func showMessage() {
+        let message = pager.selectedItem?.entry.message
+        close()
+        if let message { contentInteractions?.showMessage(message) }
+    }
+
+    public func showSharedMedia() {
+        close()
+        if let message = pager.selectedItem?.entry.message {
+            LoomScreens.open("peerinfo.media", context: context, state: ["peerId": .int(Int(message.id.peerId.toInt64()))], presentation: .push)
+        }
+    }
+
+    public func openInfo(_ peerId: PeerId, _ toChat: Bool = false, _ messageId: MessageId? = nil, _ initialAction: ChatInitialAction? = nil) {
+        close()
+        LoomModals.closeAll()
+        toChat ? context.pushChat(peerId, focus: .init(messageId: messageId), action: initialAction, additional: true, reuse: .focus(.CenterEmpty)) : context.openProfile(peerId)
+    }
+
+    public func share(_ control: LoomPresentationHost) {
+        guard viewer === self, let message = pager.selectedItem?.entry.message else { return }
+        let generation = presentationGeneration
+        let messages = pager.thumbsControl.items.compactMap { $0.entry.message }
+        analyticsOrigin.restrict(messages: [message])
+        let origin = analyticsOrigin.context
+        if message.groupInfo != nil, !messages.isEmpty {
+            func mediaFacts(_ message: Message) -> Value {
+                let media = message.anyMedia ?? message.effectiveMedia.first
+                return .record(["photo": .bool(media is TelegramMediaImage), "video": .bool(media?.isVideoFile == true),
+                                "graphic": .bool(media?.isGraphicFile == true)])
+            }
+            let share: ([Message]?) -> () -> Void = { [weak self] album in {
+                guard let self, viewer === self, self.presentationGeneration == generation else { return }
+                if let album { self.analyticsOrigin.restrict(messages: album) }
+                GalleryAppActions.showShareObserved(self.context, message, album, self.window, analyticsContext: origin)
+            } }
+            let actions = ["shareItem": share(nil), "shareAlbum": share(messages)]
+            let facts = Value.record(["current": mediaFacts(message), "members": .list(messages.map(mediaFacts))])
+            if let event = Platform.current.input.currentEvent {
+                controls.showMenu("prepareShareMenu", facts: facts, actions: actions, options: .init(event: event, anchor: control, betterInside: true))
+            }
+        } else {
+            GalleryAppActions.showShareObserved(context, message, nil, window, analyticsContext: origin)
+        }
+    }
+
+    public func copy(_: Any? = nil) {
+        guard let item = pager.selectedItem else { return }
+        let isProtected = isItemProtected(item)
+        if !isProtected, pager.copySelectedText() { return }
+        if let message = item.entry.message, isProtected {
+            showProtectedCopyAlert(message, for: window)
+        } else if item.entry.message?.containsSecretMedia != true {
+            operationDisposable.set(item.export(for: window)?.copy())
+        }
+    }
+
+    private func interactionSourceAnchor(for stableId: AnyHashable, ignore ignoreStableId: AnyHashable? = nil, animateIn: Bool) -> InteractionContentAnchor? {
+        if let firstStableId, let innerIndex = stableId.base as? Int {
+            if let ignore = ignoreStableId?.base as? Int, ignore == innerIndex { return nil }
+            return delegate?.contentInteractionAnchor(for: firstStableId, animateIn: false)?.child(innerIndex)
+        }
+        return ignoreStableId != stableId ? delegate?.contentInteractionAnchor(for: stableId, animateIn: animateIn) : nil
+    }
+
+    func show(ignoreStableId: AnyHashable? = nil) {
+        pager.prepareForShow(direct: direct)
+        presentationGeneration += 1
+        viewer = self
+        analyticsOrigin.restrict(messages: pager.selectedItem?.entry.message.map { [$0] } ?? [])
+        analyticsOrigin.begin()
+        let loaded = ready.get() |> take(1) |> timeout(5, queue: .mainQueue(), alternate: .single(false)) |> deliverOnMainQueue
+        readyDispose.set(loaded.start(next: { [weak self] ready in
+            guard let self, viewer === self else { return }
+            guard ready, self.pager.canPresent, self.controlsController?.view.window === self.window,
+                  self.chrome.height > 0, self.chrome.alpha > 0, self.chrome.backdrop?.layer.superlayer != nil else { return self.close() }
+            if let startTime = self.contentInteractions?.timeCodeInitializer { (self.pager.selectedItem as? MGalleryVideoItem)?.startTime = startTime }
+            self.updateCaptureExclusion()
+            self.controls.animateIn()
+            self.chrome.backdrop?.handle("show", [.bool(true)])
+            self.window.ignoresMouseEvents = false
+            _ = (self.isReached.get() |> filter { $0 } |> take(1)).startStandalone(next: { [weak self] _ in
+                guard let self, viewer === self else { return }
+                self.observeKeyWindow()
+                self.window.makeKeyAndOrderFront(nil)
+            })
+            self.pager.animateIn(direct: self.direct) { [weak self] in self?.interactionSourceAnchor(for: $0, ignore: ignoreStableId, animateIn: false) }
+        }))
+    }
+
+    private func finishFeedViewingSession() {
+        guard let session = feedViewingSession else { return }
+        feedViewingSession = nil
+        let elapsedMs = (ProcessInfo.processInfo.systemUptime - session.started) * 1000
+        session.onEnd(Int32(clamping: Int64(elapsedMs)))
+    }
+
+    public func close(_ animated: Bool = false) {
+        finishFeedViewingSession()
+        Analytics.shared.screens.hideStandalone(owner: self)
+        stickerRequest?.task.dispose()
+        stickerRequest = nil
+        disposable.dispose()
+        readyDispose.set(nil)
+        keyObservers.forEach(NotificationCenter.default.removeObserver)
+        window.ignoresMouseEvents = true
+        pager.prepareForClose()
+        if let item = pager.selectedItem as? MGalleryVideoItem {
+            endFullScreenPlayback(isFullscreen: item.isFullscreen, exit: item.toggleFullScreen, pause: item.pause)
+            item.deactivateMediaControls()
+        }
+        if animated && !direct && window.isVisible && (pager.isOpening || !pager.lockedTransition) {
+            let presentationGeneration = self.presentationGeneration
+            chrome.backdrop?.handle("show", [.bool(false)])
+            controls.animateOut()
+            pager.animateOut(to: { [weak self] stableId in
+                self?.interactionSourceAnchor(for: stableId, animateIn: true)
+            }, completion: { [weak self] interactive, stableId in
+                guard let self, self.presentationGeneration == presentationGeneration, viewer === self else { return }
+                if let stableId { self.delegate?.interactionControllerDidFinishAnimation(interactive: interactive, for: stableId) }
+                self.leave()
+            })
+        } else {
+            leave()
+            chrome.backdrop?.handle("reset")
+            chrome.backdrop?.updateNow()
+        }
+    }
+
+    private func leave() {
+        removeCaptureExclusion()
+        window.orderOut(nil)
+        analyticsOrigin.end()
+        guard viewer === self else { return }
+        viewer = nil
+        playPipIfNeeded()
+    }
+
+    deinit {
+        Analytics.shared.screens.hideStandalone(owner: self)
+        analyticsOrigin.end()
+        removeCaptureExclusion()
+        stickerRequest?.task.dispose()
+        [indexDisposable, disposable, operationDisposable, saveDisposable, readyDispose].forEach { $0.dispose() }
+        window.removeAllHandlers(for: self)
+        contentInteractions?.remove_timeCodeInitializer()
+    }
+
+    private func updateCaptureExclusion() {
+        analyticsOrigin.restrict(messages: pager.selectedItem?.entry.message.map { [$0] } ?? [])
+        if viewer === self {
+            Analytics.shared.screens.showStandalone(.mediaViewer, owner: self, context: analyticsOrigin.context)
+        }
+        if pager.selectedItem.map(isItemProtected) == true {
+            let manager = accountCaptureExclusionManager(for: context)
+            if captureToken == nil { captureToken = manager?.addExclusion(for: window, view: pager.view) } else { manager?.forceReapply(for: window) }
+        } else {
+            removeCaptureExclusion()
+        }
+    }
+
+    private func removeCaptureExclusion() {
+        if let captureToken { accountCaptureExclusionManager(for: context)?.removeExclusion(captureToken, for: window) }
+        captureToken = nil
+    }
+}
+
+public func closeGalleryViewer(_ animated: Bool) {
+    viewer?.close(animated)
+}
+
+func openGallery(context: any AccountContextProtocol, _ opening: GalleryOpening, from source: InteractionContentViewProtocol?, _ interactions: (any GalleryContentInteractions)?) {
+    let media: Media?, parent: Message?
+    switch opening {
+    case let .message(message, _, _, _, _, _, _, _): (media, parent) = (message.anyMedia ?? message.effectiveMedia.first, message)
+    case let .media(items, index, message, _): (media, parent) = (items.indices.contains(index) ? items[index] : nil, message)
+    case let .instant(items, index, _, message): (media, parent) = (items.indices.contains(index) ? items[index].media : nil, message)
+    case .photos: (media, parent) = (nil, nil)
+    case let .file(file, message):
+        if !GalleryHooks.previewLoomFile(context, file) { QuickLookPreview.current.show(context: context, with: file, of: message, source) }
+        return
+    }
+    if let file = media as? TelegramMediaFile, lockdownFileRule(file, scope: .extended) != .allow {
+        return QuickLookPreview.current.show(context: context, with: file, of: parent, source)
+    }
+    guard viewer == nil else { return }
+    _ = (galleryCachedData(for: opening, of: parent?.id.peerId, postbox: context.account.postbox) |> deliverOnMainQueue).start(next: {
+        if viewer == nil { showGallery(context: context, opening, cachedData: $0, from: source, interactions) }
+    })
+}
+
+func galleryCachedData(for opening: GalleryOpening, of chat: PeerId?, postbox: Postbox) -> Signal<CachedPeerData?, NoError> {
+    if case let .message(_, type, _, _, _, _, cachedData, _) = opening, cachedData != nil || type == .recentDownloaded { return .single(cachedData) }
+    guard let chat, chat.namespace == Namespaces.Peer.CloudUser else { return .single(nil) }
+    return getCachedDataView(peerId: chat, postbox: postbox) |> take(1)
+}
+
+extension TelegramEngine {
+    func downloadedGalleryMessages() -> Signal<[Message], NoError> {
+        recentDownloadItems(postbox: account.postbox) |> mapToSignal { self.markingCopyProtected($0.map(\.message)) }
+    }
+}
+
+private func showGallery(context: any AccountContextProtocol, _ opening: GalleryOpening, cachedData: CachedPeerData?, from source: InteractionContentViewProtocol?, _ interactions: (any GalleryContentInteractions)?) {
+    let gallery: GalleryViewer
+    switch opening {
+    case let .message(message, type, reversed, mode, location, holder, _, analyticsContext):
+        gallery = GalleryViewer(context: context, message: message, source, interactions, type: type, reversed: reversed, chatMode: mode, chatLocation: location,
+                                contextHolder: holder ?? Atomic(value: nil), cachedPeerData: cachedData, analyticsContext: analyticsContext)
+    case let .media(items, index, message, closed):
+        gallery = GalleryViewer(context: context, media: items, firstIndex: index, parent: message, cachedPeerData: cachedData, source, interactions)
+        if let closed { gallery.feedViewingSession = (gallery.pager.currentIndex, ProcessInfo.processInfo.systemUptime, closed) }
+    case let .instant(items, index, stableId, message):
+        gallery = GalleryViewer(context: context, instantMedias: items, firstIndex: index, firstStableId: stableId, parent: message, cachedPeerData: cachedData, source, interactions)
+    case let .photos(peerId, stableId):
+        gallery = GalleryViewer(context: context, peerId: peerId, firstStableId: stableId, source, interactions)
+    case .file: return
+    }
+    gallery.show()
+}

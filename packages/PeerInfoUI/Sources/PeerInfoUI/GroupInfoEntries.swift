@@ -1,0 +1,320 @@
+import ChatCore; import ChatModeTypes
+import Foundation
+import Postbox
+import TelegramCore
+
+import SwiftSignalKit
+import LoomUI; import FoundationUtils
+import InAppSettings
+import InputDataUI
+import LoomCore
+import TelegramContext
+import TelegramScreenBackend
+import TelegramUtils
+
+extension AddGroupMemberError {
+    var channelError: AddChannelMemberError {
+        switch self {
+        case .generic, .groupFull: return .generic
+        case let .privacy(result): return .restricted(result?.forbiddenPeers.first)
+        case .notMutualContact: return .notMutualContact
+        case .tooManyChannels: return .tooMuchJoined
+        }
+    }
+}
+
+public func selectForumMembers<Context: AccountContextProtocol>(context: Context, peerId: PeerId) -> Disposable {
+    performForumAction(context: context, peerId: peerId, view: nil, action: "invite")
+}
+
+func performForumAction<Context: AccountContextProtocol>(context: Context, peerId: PeerId, view: PeerView?, action: String) -> Disposable {
+    let arguments = GroupInfoArguments(context: context, peerId: peerId, state: PeerInfoManagedState(), pushViewController: { LoomScreens.open($0, in: context.bindings.rootNavigation()) }, pullNavigation: { context.bindings.rootNavigation() }, mediaController: { nil })
+    switch action {
+    case "manage": PeerInfoSession.push(navigation: context.bindings.rootNavigation(), context: context, peerId: peerId, initialState: .Edit)
+    case "invite": arguments.addMember(true)
+    case "boost": arguments.showBoostModal()
+    case "video":
+        let cached = view?.cachedData as? CachedChannelData
+        arguments.makeVoiceChat(cached?.activeCall, callJoinPeerId: cached?.callJoinPeerId)
+    case "report": arguments.report()
+    case "leave": arguments.delete()
+    case "join": ChatCore.joinChannel(context: context, peerId: peerId)
+    default: return EmptyDisposable
+    }
+    return ActionDisposable { withExtendedLifetime(arguments) {} }
+}
+
+func peerInfoInvitesToChannel(_ peer: Peer) -> Bool {
+    peer is TelegramChannel
+}
+
+private func loadOptionalPeer(_ peerId: PeerId?, context: any AccountContextProtocol) -> Signal<Peer?, NoError> {
+    peerId.map { context.engine.profileLoadedPeer($0) |> map(Optional.init) } ?? .single(nil)
+}
+
+private func prepareChatAndInfo<Context: AccountContextProtocol>(peer: Peer, context: Context, navigation: LoomNavigationHost, beforeLoading: () -> Void = {}, completion: @escaping (LoomNavigationHost?, LoomScreenHost, LoomScreenHost) -> Void) {
+    var chat: LoomScreenHost? = LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peer.id.toInt64()))]) as? LoomScreenController
+    beforeLoading()
+    chat!.navigationController = navigation
+    chat!.loadViewIfNeeded(navigation.bounds)
+    var info: LoomScreenHost? = PeerInfoSession(context: context, peer: peer).makePage()
+    info!.navigationController = navigation
+    info!.loadViewIfNeeded(navigation.bounds)
+    let ready = combineLatest(queue: .mainQueue(), chat!.ready.get() |> filter { $0 } |> take(1), info!.ready.get() |> filter { $0 } |> take(1))
+    _ = ready.start(completed: { [weak navigation] in
+        if let c = chat, let i = info { completion(navigation, c, i) }
+        chat = nil
+        info = nil
+    })
+}
+
+final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManagedArguments<Context> {
+    private let addMemberDisposable = MetaDisposable()
+    private let reportPeerDisposable = MetaDisposable()
+
+    func visibilitySetup() {
+        manageStep?(.changeType)
+        guard let page = LoomScreens.controller("channel.visibility", context: context, state: ["peerId": .string(String(peerId.toInt64())), "isChannel": false, "canOpenLink": .bool(linksManager.raw != nil)]) as? LoomScreenController else { return }
+        page.onResult = { [weak self, weak page] result in
+            guard let self else { return }
+            self.visibilitySetupDisposable.set((loadOptionalPeer(Int64(result.text).map(PeerId.init), context: self.context) |> deliverOnMainQueue).start(next: { [weak self, weak page] peer in
+                if let peer { self?.changeControllers(peer) }
+                page?.navigationController?.back()
+            }))
+        }
+        pushViewController(page)
+    }
+
+    override func openReactions(_ allowed: PeerAllowedReactions?, available: AvailableReactions?, maximum: Int32?, paid: Bool?) {
+        manageStep?(.openReactions)
+        pushLoomScreen("peerinfo.reactions", state: ["peer": .string(String(peerId.toInt64()))], native: ["allowed": allowed as Any])
+    }
+
+    override func perform(_ key: String, _ role: LoomRecord) {
+        switch key {
+        case "groupType": visibilitySetup()
+        case "preHistory": preHistorySetup()
+        case "stickerSet": setGroupStickerset()
+        case "permissions": blacklist()
+        case "topics": if role["enabled"] == .bool(false) { notice("topicsLimited", [role["limit"] ?? .null]) } else { openForumSettings() }
+        default: super.perform(key, role)
+        }
+    }
+
+    private func changeControllers(_ peer: Peer?) {
+        guard let navigation = pullNavigation() else { return }
+        guard let peer else { navigation.back(); return }
+        prepareChatAndInfo(peer: peer, context: context, navigation: navigation, beforeLoading: { navigation.removeAll() }) { nav, chat, info in
+            guard let nav else { return }
+            nav.stackInsert(nav.empty, at: 0)
+            nav.stackInsert(chat, at: 1)
+            nav.stackInsert(info, at: 2)
+            nav.stackInsert(nav.controller, at: 3)
+            nav.back()
+        }
+    }
+
+    func report() {
+        let context = self.context
+        let peerId = self.peerId
+        let pendingWork = PeerInfoWork.current
+        let report = PeerInfoUIHooks.selectReportReason(context) |> map { value -> (LoomScreenHost?, ReportReasonValue) in
+            if case .fake = value.reason { return (nil, value) }
+            return (LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64()))], native: ["action": ChatInitialAction.selectToReport(reason: value) as Any]) as? LoomScreenController, value)
+        } |> deliverOnMainQueue
+        reportPeerDisposable.set(report.start(next: { [weak self] controller, value in
+            if let controller {
+                self?.pushViewController(controller)
+            } else {
+                let notice = self?.notice
+                LoomScreens.open("report.details", context: context, state: ["comment": .string(value.comment)], presentation: .modal) { result in
+                    guard let comment = result.asString else { return }
+                    _ = peerInfoWork(context.engine.peers.reportPeer(peerId: peerId, reason: value.reason, message: comment), work: pendingWork, window: context.window).start(completed: {
+                        notice?("channelReported", [])
+                    })
+                }
+            }
+        }))
+    }
+
+    func preHistorySetup() {
+        manageStep?(.toggleHistoryVisible)
+        let context = self.context
+        var complete: ((PeerId?) -> Void)? = { [weak self] resultPeerId in
+            _ = (loadOptionalPeer(resultPeerId, context: context) |> deliverOnMainQueue).start(next: { [weak self] in self?.changeControllers($0) })
+        }
+        pushLoomScreen("peerinfo.prehistory", state: ["group": .bool(peerId.namespace == Namespaces.Peer.CloudGroup)], native: ["peerId": peerId]) { result in
+            let finish = complete
+            complete = nil
+            finish?(PeerId(loomArgument: result))
+        }?.onDeinit = { complete?(nil) }
+    }
+
+    func openForumSettings() {
+        manageStep?(.toggleForum)
+        let upgrade = upgradeToSupergroup()
+        weak var settings: LoomScreenHost?
+        guard let navigation = pullNavigation() else { return }
+        let upgraded: (PeerId) -> Void = { [weak navigation] peerId in
+            guard let navigation, let settings, navigation.controller === settings else { return }
+            upgrade(peerId) { [weak navigation] in
+                if let navigation { LoomScreens.open(settings, in: navigation, animated: false, style: ViewControllerStyle.none) }
+            }
+        }
+        settings = LoomScreens.open("forum.settings", context: context, state: ["peerId": .string(String(peerId.toInt64()))], presentation: .push, navigation: navigation, onResult: { value in
+            if let id = Int64(value.text) { upgraded(PeerId(id)) }
+        }) as? LoomScreenHost
+    }
+
+    func blacklist() {
+        manageStep?(.openPermissions)
+        pushLoomScreen("peer.permissions", native: ["peerId": peerId])
+    }
+
+    func stats() {
+        if peer?.isSupergroup == true {
+            pushLoomScreen("stats.sections", native: ["peerId": peerId, "isChannel": false, "analyticsContext": captureAnalyticsContext()])
+        } else if let controller = LoomScreens.controller("statistics.groups", context: context, native: ["peerId": peerId, "analyticsContext": captureAnalyticsContext()]) as? LoomScreenHost {
+            pushViewController(controller)
+        }
+    }
+
+    private func upgradeToSupergroup() -> (PeerId, @escaping () -> Void) -> Void {
+        return { [weak self] upgradedPeerId, f in
+            guard let self, let navigation = self.pullNavigation() else { return }
+            let context = self.context
+            _ = (context.engine.profileLoadedPeer(upgradedPeerId) |> deliverOnMainQueue).start(next: { [navigation] peer in
+                prepareChatAndInfo(peer: peer, context: context, navigation: navigation) { nav, chat, info in
+                    guard let nav else { return }
+                    nav.removeAll()
+                    LoomScreens.open(chat, in: nav, animated: false, style: ViewControllerStyle.none)
+                    LoomScreens.open(info, in: nav, animated: false, style: ViewControllerStyle.none)
+                    f()
+                }
+            })
+        }
+    }
+
+    func addMember(_ canInviteByLink: Bool) {
+        let upgradeToSupergroup = self.upgradeToSupergroup()
+        let context = self.context
+        let peerId = self.peerId
+        let refreshRows: () -> Void = { [weak self] in self?.updateState { _ in } }
+
+        func confirm(_ memberIds: [PeerId]) -> Signal<Bool, NoError> {
+            func ask(_ text: String) -> Signal<Bool, NoError> {
+                LoomAppUI.confirmed(text, ok: L.peerInfo.confirmAdd, for: context.window)
+            }
+            if memberIds.count == 1, let first = memberIds.first {
+                return context.engine.profileLoadedPeer(first) |> deliverOnMainQueue |> mapToSignal { ask(L.peerInfo.confirmAddMember($0.displayTitle)) }
+            }
+            return ask(L.peerInfo.confirmAddMembers1(memberIds.count))
+        }
+
+        typealias Failures = [(PeerId, AddChannelMemberError)]
+        func add(_ memberIds: [PeerId]) -> Signal<Failures, NoError> {
+            context.account.postbox.multiplePeersView(memberIds + [peerId]) |> take(1) |> deliverOnMainQueue |> mapToSignal { view -> Signal<Failures, NoError> in
+                refreshRows()
+                guard let peer = view.peers[peerId] else { return .complete() }
+                if peer.isGroup, let memberId = memberIds.first {
+                    let result: Signal<Failures, AddGroupMemberError> = context.engine.peers.addGroupMember(peerId: peerId, memberId: memberId) |> deliverOnMainQueue |> map { _ in [] }
+                    return result |> `catch` { .single([(memberId, $0.channelError)]) }
+                }
+                if peerInfoInvitesToChannel(peer) {
+                    return context.peerChannelMemberCategoriesContextsManager.addMembersAllowPartial(peerId: peerId, memberIds: memberIds) |> deliverOnMainQueue
+                }
+                return .complete()
+            }
+        }
+
+        let selectedMembers = getCachedDataView(peerId: peerId, postbox: context.account.postbox) |> take(1) |> deliverOnMainQueue |> mapToSignal { [self] cachedData -> Signal<[PeerId], NoError> in
+            let excluded = (cachedData as? CachedChannelData).map { Array($0.peerIds) } ?? (cachedData as? CachedGroupData).map { Array($0.peerIds) } ?? []
+            let openInviteLinks: ((Int) -> Void)? = canInviteByLink ? { [weak self] _ in self?.showInviteLinks() } : nil
+            return LoomPeerPicker.present(window: context.window, context: context, title: L.peerInfo.addMember, source: .contacts(settings: [.contacts, .remote], excludePeerIds: excluded, linkInvation: openInviteLinks), limit: peerId.namespace == Namespaces.Peer.CloudGroup ? 1 : 100, confirmation: confirm)
+        }
+        let notice = self.notice
+        addMemberDisposable.set((selectedMembers |> deliverOnMainQueue |> mapToSignal(add)).start(next: { errors in
+            refreshRows()
+            guard let memberId = context.openPrivacyLimited(peerId, errors) else { return }
+            _ = (context.account.postbox.transaction { $0.getPeer(peerId) } |> deliverOnMainQueue).start(next: { peer in
+                guard let peer = peer as? TelegramChannel else { notice("errorAlert", []); return }
+                guard peer.hasPermission(.addAdmins) else { notice("addBotNoRights", []); return }
+                LoomAppUI.ask(L.channel.addBotErrorHaveRights, ok: L.channel.addBotAsAdmin, for: context.window) { answer in
+                    guard answer.ok else { return }
+                    if let controller = LoomScreens.modal("channel.admin", context: context, native: ["peerId": peerId, "adminId": memberId, "upgradedToSupergroup": upgradeToSupergroup]) {
+                        LoomScreens.present(controller, for: context.window)
+                    }
+                }
+            })
+        }))
+    }
+
+    func setGroupStickerset() {
+        manageStep?(.openStickers)
+        pushLoomScreen("channel.groupstickerset", state: ["peerId": .string(String(peerId.toInt64()))])
+    }
+
+    deinit { [addMemberDisposable, reportPeerDisposable].forEach { $0.dispose() } }
+}
+
+func groupInfoEntries<Context: AccountContextProtocol>(
+    view: PeerView, arguments: PeerInfoArguments<Context>, mediaTabsData: PeerMediaTabsData, inviteLinksCount: Int32,
+    joinRequestsCount: Int32, availableReactions: AvailableReactions?, revenueState: StarsRevenueStatsContextState?,
+    mutedByDefault: Bool, resolveMainPeer: (PeerView, any AccountContextProtocol) -> Peer? = { peerInfoMainPeer($0, context: $1) }
+) -> [PeerInfoEntry] {
+    guard let group = resolveMainPeer(view, arguments.context), let arguments = arguments as? GroupInfoArguments<Context>,
+          let state = arguments.state as? PeerInfoManagedState else { return [] }
+    let basic = group as? TelegramGroup
+    let channel = group as? TelegramChannel
+    let cachedGroup = view.cachedData as? CachedGroupData
+    let cachedChannel = view.cachedData as? CachedChannelData
+    let summary = cachedChannel?.participantsSummary
+    let linked = cachedChannel?.linkedDiscussionPeerId.peerId.flatMap { view.peers[$0] }
+    let communityId = channel?.linkedCommunityId
+    let access = group.groupAccess
+    let draft = state.editingState
+    let configuredForumMinimum = (arguments.context.appConfiguration.data?["forum_upgrade_participants_min"] as? Double).map(Int.init)
+    let stars = revenueState?.stats?.balances.availableBalance
+    let basicAdmin = basic.flatMap { group -> TelegramChatAdminRights? in
+        if case let .admin(rights, _) = group.role { return rights }
+        return nil
+    }
+
+    let hasDiscussion: Bool
+    if case .known(.some)? = cachedChannel?.linkedDiscussionPeerId { hasDiscussion = true } else { hasDiscussion = false }
+    let isMember: Bool
+    if case .member? = channel?.participationStatus { isMember = true } else { isMember = false }
+
+    let plan = PeerInfoStructure.record("groupProfile", [
+        "fieldLayout": .int(LoomSkinHost.token("profileFieldLayout", screen: "peerinfo.root") ?? 0),
+        "hasAddress": .bool(basic.map { $0.usernames.contains(where: \.isActive) || $0.username != nil } ?? (group.addressName != nil)),
+        "welcomeText": draft?.welcomeText.map(Value.string) ?? .null, "hasWelcome": .bool(cachedGroup?.flags.contains(.hasWelcomeMessages) ?? cachedChannel?.flags.contains(.hasWelcomeMessages) ?? false),
+        "linkedAddress": linked?.addressName.map(Value.string) ?? .null, "linkedTitle": linked.map { .string($0.displayTitle) } ?? .null,
+        "historyVisible": .bool(basic == nil && cachedChannel?.flags.contains(.preHistoryEnabled) == true),
+        "stickerTitle": cachedChannel?.stickerPack.map { .string($0.title) } ?? .null,
+        "adminCount": summary?.adminCount.map { .int(Int($0)) } ?? .null, "blockedCount": summary?.kickedCount.map { .int(Int($0)) } ?? .null,
+        "displayTitle": .string(group.displayTitle),
+        "reactions": draft == nil ? .null : .string(peerInfoReactionTitle((cachedGroup?.reactionSettings.knownValue ?? cachedChannel?.reactionSettings.knownValue)?.allowedReactions, availableReactions: availableReactions)),
+        "inviteCount": .int(Int(inviteLinksCount)), "level": .int(Int(channel?.approximateBoostLevel ?? 0)),
+        "editName": draft?.editingName.map(Value.string) ?? .null, "editDescription": draft.map { .string($0.editingDescriptionText) } ?? .null,
+        "basic": .bool(basic != nil), "cached": .bool(basic != nil ? cachedGroup != nil : channel != nil && cachedChannel != nil),
+        "editing": .bool(draft != nil), "creator": .bool(access.isCreator), "admin": .bool(basicAdmin != nil || channel?.adminRights != nil),
+        "adminCanChangeInfo": .bool(basicAdmin?.rights.contains(.canChangeInfo) == true),
+        "member": .bool(isMember), "changeInfo": .bool(access.canEditGroupInfo), "banMembers": .bool(access.canEditMembers),
+        "public": .bool(access.isPublic), "invite": .bool(access.canCreateInviteLink), "bannedRights": (basic?.defaultBannedRights ?? channel?.defaultBannedRights).map { .int(Int($0.flags.rawValue)) } ?? .null,
+        "welcome": .bool(basic?.hasPermission(.manageWelcomeMessages) ?? channel?.hasPermission(.manageWelcomeMessages) ?? false),
+        "stickerSet": .bool(cachedChannel?.flags.contains(.canSetStickerSet) == true),
+        "forum": .bool(channel?.flags.contains(.isForum) == true), "discussion": .bool(hasDiscussion),
+        "linkedDiscussion": .bool(linked != nil), "community": .bool(communityId != nil),
+        "minimumTopics": configuredForumMinimum.map(Value.int) ?? .null, "basicMemberCount": .int(cachedGroup?.participants?.participants.count ?? 0),
+        "memberCount": summary?.memberCount.map { .int(Int($0)) } ?? .null, "requests": .int(Int(joinRequestsCount)),
+        "gigagroup": .bool(channel?.flags.contains(.isGigagroup) == true), "scam": .bool(group.isScam), "fake": .bool(group.isFake),
+        "basicAbout": cachedGroup?.about.map(Value.string) ?? .null, "channelAbout": cachedChannel?.about.map(Value.string) ?? .null,
+        "usernames": .bool(!peerInfoProfileUsernames(group).isEmpty), "showId": .bool(FastSettings.canViewPeerId),
+        "verified": .bool(group.isVerified || cachedChannel?.verification != nil),
+        "stars": .bool(cachedChannel?.flags.contains(.canViewStarsRevenue) == true && stars != nil),
+        "loaded": .bool(mediaTabsData.loaded && arguments.mediaController() != nil), "collections": .int(mediaTabsData.collections.count)
+    ], environment: LoomStrings.shared)
+    return managedInfoEntries(plan, view: view, peer: group, arguments: arguments, media: mediaTabsData, availableReactions: availableReactions,
+                                 stars: stars?.fullyFormatted, mutedByDefault: mutedByDefault)
+}

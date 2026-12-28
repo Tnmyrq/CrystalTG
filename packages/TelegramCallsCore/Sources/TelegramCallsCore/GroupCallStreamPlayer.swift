@@ -1,0 +1,193 @@
+import BroadcastPlayback
+import Foundation
+import SwiftSignalKit
+import TelegramCore
+import MediaPlayerCore
+
+final class GroupCallStreamPlayer: GroupCallPlayer {
+    private final class Environment: BroadcastPlaybackEnvironment {
+        weak var owner: GroupCallStreamPlayer?
+
+        var now: Double { ProcessInfo.processInfo.systemUptime }
+
+        func schedule(after delay: Double, _ action: @escaping () -> Void) -> BroadcastCancellable {
+            let token = BroadcastToken()
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, delay)) { [weak self] in
+                if let owner = self?.owner, !owner.stopped, !token.isCancelled {
+                    action()
+                }
+            }
+            return token
+        }
+
+        func requestLiveEdge(completion: @escaping (BroadcastEdgeOutcome) -> Void) -> BroadcastCancellable {
+            let token = BroadcastToken()
+            if let fetcher = self.owner?.fetcher {
+                token.set(fetcher.edge { outcome in
+                    if !token.isCancelled { completion(outcome) }
+                })
+            } else {
+                completion(.failed)
+            }
+            return token
+        }
+
+        func loadPart(_ request: BroadcastPartRequest, progress _: @escaping (Int64) -> Void, completion: @escaping (BroadcastPartOutcome) -> Void) -> BroadcastCancellable {
+            let token = BroadcastToken()
+            if let owner = self.owner, let fetcher = owner.fetcher {
+                token.set(fetcher.load(request) { [weak owner] outcome, data in
+                    guard let owner, !owner.stopped, !token.isCancelled else { return }
+                    owner.loaded[request] = data
+                    completion(outcome)
+                })
+            } else {
+                completion(.notReady)
+            }
+            return token
+        }
+
+        func deliver(_ segment: BroadcastSegment) {
+            self.owner?.deliver(segment)
+        }
+
+        func play(segmentTimestampMs: Int64, at hostTime: Double, offsetMs: Int) {
+        }
+
+        func setUnifiedPosition(_ positionMs: Int64) {
+            self.owner?.seek(to: positionMs)
+        }
+
+        func discard(_ requests: [BroadcastPartRequest]) {
+            self.owner?.discard(requests)
+        }
+
+        func requestRejoin() {
+            self.owner?.rejoin()
+        }
+    }
+
+    private let view = MediaPlayerView()
+    private let source: BroadcastStreamPlayerSource
+    private let environment = Environment()
+    private let controller: BroadcastPlaybackController
+    private let partReader = BroadcastPartReader()
+    private let networkStateValue = ValuePromise(GroupCallMedia.NetworkState(), ignoreRepeated: true)
+    private let rejoin: () -> Void
+    private var player: (any MediaPartsPlayer)?
+    private let disposables = DisposableSet()
+    private var fetcher: GroupCallBroadcastParts?
+    private var loaded: [BroadcastPartRequest: Data] = [:]
+    private var pendingParts: [Int64: UUID] = [:]
+    private var holes = Set<Int64>()
+    private var hasPosition = false
+    private var stopped = false
+
+    var networkState: Signal<GroupCallMedia.NetworkState, NoError> { self.networkStateValue.get() }
+
+    init(account: Account, playerType: any MediaPartsPlayer.Type, rejoin: @escaping () -> Void) {
+        self.rejoin = rejoin
+        self.controller = BroadcastPlaybackController(format: .unified, environment: self.environment)
+        self.view.isHidden = true
+        let player = playerType.init(view: self.view)
+        self.source = BroadcastStreamPlayerSource(show: { [weak player] in player?.setParts($0) })
+        self.environment.owner = self
+        player.onVideoFrameDimensions = { [weak self] _ in
+            guard let self, !self.stopped else { return }
+            self.view.isHidden = false
+        }
+        self.player = player
+        self.disposables.add(player.status.start(next: { [weak self] status in
+            DispatchQueue.main.async { [weak self] in
+                self?.updatePlayback(status)
+            }
+        }))
+        self.disposables.add((account.networkType |> deliverOnMainQueue).start(next: { [weak self] type in
+            self?.controller.setNetworkClass(broadcastNetworkClass(type))
+        }))
+    }
+
+    deinit { self.disposables.dispose() }
+
+    func makeJoinPayload() -> (String, UInt32) {
+        let ssrc = UInt32.random(in: 1 ..< UInt32(Int32.max - 1))
+        return (#"{"fingerprints":[],"pwd":"","ssrc":\#(ssrc),"ssrc-groups":[],"ufrag":""}"#, ssrc)
+    }
+
+    func joined(_ stream: GroupCallBroadcastStream, engine: TelegramEngine) {
+        guard !self.stopped else { return }
+        let rejoined = self.fetcher != nil
+        self.fetcher = GroupCallBroadcastParts(engine: engine, queue: .mainQueue(), stream: stream)
+        self.networkStateValue.set(.init(isConnected: true))
+        rejoined ? self.controller.rejoined() : self.controller.start()
+    }
+
+    func stop() {
+        guard !self.stopped else { return }
+        self.stopped = true
+        self.controller.stop()
+        self.disposables.dispose()
+        self.player?.pause()
+        self.player = nil
+        self.view.reset()
+        self.source.removeAll()
+        self.fetcher = nil
+        self.loaded.removeAll()
+        self.partReader.stop()
+        self.pendingParts.removeAll()
+    }
+
+    func makeVideoView() -> PresentationCallVideoView {
+        let view = self.view
+        return PresentationCallVideoView(holder: view, view: view, setVideoContentMode: { [weak view] in view?.setVideoGravity($0) },
+            setOnIsMirroredUpdated: { _ in }, setIsPaused: { _ in }, renderToSize: { [weak view] _, _ in view?.updateLayout() })
+    }
+
+    private func seek(to positionMs: Int64) {
+        self.hasPosition = true
+        self.player?.seek(timestamp: Double(positionMs) / 1000, play: true)
+    }
+
+    private func updatePlayback(_ status: MediaPlayerStatus) {
+        guard self.hasPosition, !self.stopped, status.timestamp.isFinite else { return }
+        let positionMs = Int64((status.timestamp * 1000).rounded())
+        let isPlaying = status.status == .playing
+        self.controller.updatePlayback(positionMs: positionMs, isPlaying: isPlaying)
+        self.source.removePlayed(before: positionMs)
+        self.holes = self.holes.filter { $0 + BroadcastLivePosition.partDurationMs > positionMs - 2000 }
+
+        if !isPlaying, let hole = self.holes.sorted().first(where: { positionMs >= $0 - 1000 && positionMs < $0 + BroadcastLivePosition.partDurationMs }),
+           let next = self.source.partTimestampsMs.first(where: { $0 >= hole + BroadcastLivePosition.partDurationMs }) {
+            self.holes = self.holes.filter { $0 >= next }
+            self.seek(to: next)
+        }
+    }
+
+    private func deliver(_ segment: BroadcastSegment) {
+        guard let data = self.loaded.removeValue(forKey: segment.primary) else { return }
+        let timestamp = segment.timestampMs
+        let generation = UUID()
+        self.pendingParts[timestamp] = generation
+        self.partReader.read(data) { [weak self] part in
+            guard let self, !self.stopped, self.pendingParts[timestamp] == generation else {
+                if let part { EngineTempBox.shared.dispose(part.file) }
+                return
+            }
+            self.pendingParts.removeValue(forKey: timestamp)
+            if let part {
+                self.holes.remove(timestamp)
+                self.source.add(segmentTimestampMs: timestamp, sliceFile: part.file, audioDurationSeconds: part.audioDuration, codecName: part.codecName)
+            } else {
+                self.holes.insert(timestamp)
+            }
+        }
+    }
+
+    private func discard(_ requests: [BroadcastPartRequest]) {
+        for request in requests {
+            self.loaded.removeValue(forKey: request)
+            self.pendingParts.removeValue(forKey: request.timestampMs)
+            self.holes.remove(request.timestampMs)
+        }
+        self.source.remove(timestampsMs: requests.map(\.timestampMs))
+    }
+}

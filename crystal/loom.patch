@@ -1,0 +1,221 @@
+diff --git a/Devkit/gpui/src/desktop/frame.rs b/Devkit/gpui/src/desktop/frame.rs
+index 7a84891d7..e4bfa614a 100644
+--- a/Devkit/gpui/src/desktop/frame.rs
++++ b/Devkit/gpui/src/desktop/frame.rs
+@@ -1,4 +1,4 @@
+-use super::{carry, panes, window, wm};
++use super::{carry, panes, place, window, wm};
+ use gpui::{
+     App, BorderStyle, Bounds, CursorStyle, Decorations, Hsla, MouseButton, PathBuilder, Pixels, Point, ResizeEdge, Rgba, SharedString,
+     TextAlign, TextRun, Tiling, TruncateFrom, Window, WindowButton, WindowButtonLayout, fill, font, outline, point, px, rgba, size,
+@@ -14,12 +14,16 @@ const STEP: f32 = 36.;
+ const MARGIN: f32 = 6.;
+ const DRAG: f32 = 4.;
+ const TITLE: f32 = 14.;
++const LIGHT: f32 = 14.;
++const LIGHT_STEP: f32 = 23.;
++const LIGHTS: [(WindowButton, u32); 3] = [(WindowButton::Close, 0xff5f57ff), (WindowButton::Minimize, 0xfebc2eff), (WindowButton::Maximize, 0x28c840ff)];
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct Shape {
+     tiling: Tiling,
+     maximized: bool,
+     bare: bool,
++    lights: Option<Point<Pixels>>,
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+@@ -68,14 +72,19 @@ pub fn swap(kept: &mut Kept) {
+ fn shape(decorations: Decorations, maximized: bool, fullscreen: bool, bare: bool) -> Option<Shape> {
+     match decorations {
+         _ if fullscreen => None,
+-        Decorations::Client { tiling } => Some(Shape { tiling, maximized, bare }),
+-        Decorations::Server => bare.then_some(Shape { tiling: Tiling::default(), maximized, bare }),
++        Decorations::Client { tiling } => Some(Shape { tiling, maximized, bare, lights: None }),
++        Decorations::Server => bare.then_some(Shape { tiling: Tiling::default(), maximized, bare, lights: None }),
+     }
+ }
+ 
+ pub fn begin(window: &Window) {
+     let bare = cfg!(any(test, not(target_os = "macos"))) && wm::is_bare(panes::current());
+-    SHAPE.set(shape(window.window_decorations(), window.is_maximized(), window.is_fullscreen(), bare));
++    let (maximized, fullscreen) = (window.is_maximized(), window.is_fullscreen());
++    let lights = if bare || fullscreen { None } else { place::lights(panes::current()) };
++    SHAPE.set(match lights {
++        Some(_) => Some(Shape { tiling: Tiling::default(), maximized, bare, lights }),
++        None => shape(window.window_decorations(), maximized, fullscreen, bare),
++    });
+     ASKED.set(false);
+ }
+ 
+@@ -88,11 +97,11 @@ pub fn loom_host_frame_inset(title: char_p::Ref<'_>, color: u32) -> f32 {
+         }
+     });
+     COLOR.set(color);
+-    SHAPE.get().filter(|shape| !shape.bare).map_or(0., |_| BAR)
++    SHAPE.get().filter(|shape| !shape.bare && shape.lights.is_none()).map_or(0., |_| BAR)
+ }
+ 
+ fn shown() -> Option<Shape> {
+-    SHAPE.get().filter(|shape| shape.bare || ASKED.get())
++    SHAPE.get().filter(|shape| shape.bare || shape.lights.is_some() || ASKED.get())
+ }
+ 
+ fn edge(position: Point<Pixels>, extent: gpui::Size<Pixels>, shape: Shape) -> Option<ResizeEdge> {
+@@ -128,10 +137,22 @@ fn buttons(width: Pixels, layout: WindowButtonLayout) -> impl Iterator<Item = (W
+     left.chain(right.into_iter().enumerate().map(move |(i, button)| place(button, start + STEP * i as f32)))
+ }
+ 
++fn lights(first: Point<Pixels>) -> impl Iterator<Item = (WindowButton, u32, Point<Pixels>)> {
++    LIGHTS.into_iter().enumerate().map(move |(i, (button, color))| (button, color, point(first.x + px(LIGHT_STEP * i as f32), first.y)))
++}
++
++fn light_at(position: Point<Pixels>, first: Point<Pixels>) -> Option<Part> {
++    let reach = px(LIGHT_STEP / 2.);
++    lights(first).find(|(_, _, center)| (position.x - center.x).abs() <= reach && (position.y - center.y).abs() <= reach).map(|(button, ..)| Part::Button(button))
++}
++
+ fn part(position: Point<Pixels>, extent: gpui::Size<Pixels>, shape: Shape, layout: WindowButtonLayout) -> Option<Part> {
+     if shape.bare {
+         return edge(position, extent, shape).map(Part::Edge);
+     }
++    if let Some(first) = shape.lights {
++        return light_at(position, first);
++    }
+     if let Some((button, _)) = (position.y < px(BAR)).then(|| buttons(extent.width, layout).find(|(_, bounds)| bounds.contains(&position))).flatten() {
+         return Some(Part::Button(button));
+     }
+@@ -230,6 +251,52 @@ pub fn fill_below(content: Bounds<Pixels>, window: &mut Window, covered: Pixels)
+     }
+ }
+ 
++fn paint_lights(first: Point<Pixels>, maximized: bool, window: &mut Window) {
++    let hovered = matches!(HOVER.get(), Some(Part::Button(_)));
++    let held = HELD.get().map(|(part, _)| part);
++    let active = window.is_window_active();
++    let half = px(LIGHT / 2.);
++    for (button, color, center) in lights(first) {
++        let bounds = Bounds::new(point(center.x - half, center.y - half), size(px(LIGHT), px(LIGHT)));
++        let color: Hsla = if active || hovered { rgba(color).into() } else { rgba(0x8e8e9366).into() };
++        window.paint_quad(fill(bounds, color).corner_radii(half));
++        window.paint_quad(outline(bounds, Hsla::from(rgba(0x0000001f)), BorderStyle::Solid).corner_radii(half));
++        if held == Some(Part::Button(button)) && HOVER.get() == held {
++            window.paint_quad(fill(bounds, Hsla::from(rgba(0x00000033))).corner_radii(half));
++        }
++        if !hovered {
++            continue;
++        }
++        let at = |x: f32, y: f32| point(center.x + px(x), center.y + px(y));
++        let filled = button == WindowButton::Maximize;
++        let mut path = if filled { PathBuilder::fill() } else { PathBuilder::stroke(px(1.4)) };
++        match button {
++            WindowButton::Close => {
++                path.move_to(at(-2.8, -2.8));
++                path.line_to(at(2.8, 2.8));
++                path.move_to(at(2.8, -2.8));
++                path.line_to(at(-2.8, 2.8));
++            }
++            WindowButton::Minimize => {
++                path.move_to(at(-3.6, 0.));
++                path.line_to(at(3.6, 0.));
++            }
++            WindowButton::Maximize => {
++                let corners = if maximized { [(0.4, 0.4, 3.6), (-0.4, -0.4, -3.6)] } else { [(-3., -3., 4.2), (3., 3., -4.2)] };
++                for (x, y, reach) in corners {
++                    path.move_to(at(x, y));
++                    path.line_to(at(x + reach, y));
++                    path.line_to(at(x, y + reach));
++                    path.line_to(at(x, y));
++                }
++            }
++        }
++        if let Ok(path) = path.build() {
++            window.paint_path(path, Hsla::from(rgba(0x00000099)));
++        }
++    }
++}
++
+ pub fn paint(window: &mut Window, cx: &mut App) {
+     let Some(shape) = shown() else { return };
+     if let Some(part) = HOVER.get() {
+@@ -238,6 +305,9 @@ pub fn paint(window: &mut Window, cx: &mut App) {
+     if shape.bare {
+         return;
+     }
++    if let Some(first) = shape.lights {
++        return paint_lights(first, shape.maximized, window);
++    }
+     let extent = window.viewport_size();
+     let (background, text) = ink(COLOR.get());
+     let faint = text.opacity(0.14);
+@@ -313,7 +383,7 @@ mod tests {
+     ];
+ 
+     fn free() -> Shape {
+-        Shape { tiling: Tiling::default(), maximized: false, bare: false }
++        Shape { tiling: Tiling::default(), maximized: false, bare: false, lights: None }
+     }
+ 
+     fn close_only() -> WindowButtonLayout {
+@@ -361,6 +431,20 @@ mod tests {
+         assert_eq!(at(894., 300., free()), None);
+     }
+ 
++    #[test]
++    fn a_window_with_lights_has_only_the_three_buttons() {
++        let shape = Shape { lights: Some(point(px(26.), px(26.))), ..free() };
++        for (x, button) in [(26., WindowButton::Close), (49., WindowButton::Minimize), (72., WindowButton::Maximize)] {
++            assert_eq!(at(x, 26., shape), Some(Part::Button(button)), "{x}");
++        }
++        for (x, y) in [(2., 2.), (26., 44.), (100., 26.), (450., 20.), (897., 300.)] {
++            assert_eq!(at(x, y, shape), None, "{x} {y}");
++        }
++        SHAPE.set(Some(shape));
++        assert_eq!(loom_host_frame_inset(char_p::new("Chats").as_ref(), 0), 0.);
++        SHAPE.set(None);
++    }
++
+     #[test]
+     fn a_maximized_window_keeps_its_bar_and_button_and_resizes_nowhere() {
+         let shape = Shape { maximized: true, ..free() };
+diff --git a/Devkit/gpui/src/desktop/place.rs b/Devkit/gpui/src/desktop/place.rs
+index b18c17922..21ff8915d 100644
+--- a/Devkit/gpui/src/desktop/place.rs
++++ b/Devkit/gpui/src/desktop/place.rs
+@@ -65,6 +65,7 @@ thread_local! {
+     static MOVED: Cell<Option<extern "C" fn(f32, f32)>> = const { Cell::new(None) };
+     static WORK_AREA: Cell<Option<extern "C" fn(u32, LoomWindowPlace)>> = const { Cell::new(None) };
+     static STARTS: RefCell<HashMap<u32, Start>> = RefCell::default();
++    static LIGHTS: RefCell<HashMap<u32, Point<Pixels>>> = RefCell::default();
+     static MOVES: RefCell<HashMap<u32, LoomWindowPlace>> = RefCell::default();
+     static SCALES: RefCell<HashMap<u32, f32>> = RefCell::default();
+     static AREAS: RefCell<HashMap<u32, Area>> = RefCell::default();
+@@ -203,6 +204,10 @@ fn offset(window: &Window, cx: &App) -> Point<Pixels> {
+     })
+ }
+ 
++pub fn lights(id: u32) -> Option<Point<Pixels>> {
++    LIGHTS.with_borrow(|lights| lights.get(&id).copied())
++}
++
+ pub fn title_bar(id: u32, title: String) -> TitlebarOptions {
+     let buttons = STARTS.with_borrow(|starts| starts.get(&id).and_then(|start| start.buttons));
+     TitlebarOptions { title: Some(title.into()), appears_transparent: buttons.is_some(), traffic_light_position: buttons }
+@@ -304,6 +309,7 @@ pub fn closed(id: u32) {
+     AREAS.with_borrow_mut(|areas| areas.remove(&id));
+     SCALES.with_borrow_mut(|scales| scales.remove(&id));
+     STARTS.with_borrow_mut(|starts| starts.remove(&id));
++    LIGHTS.with_borrow_mut(|lights| lights.remove(&id));
+ }
+ 
+ #[cfg(target_os = "linux")]
+@@ -453,6 +459,9 @@ pub fn loom_host_scale_window(id: u32, scale: f32) {
+ pub fn loom_host_cover_title_bar(id: u32, x: f32, y: f32) {
+     if !panes::is_open(id) && x.is_finite() && y.is_finite() {
+         STARTS.with_borrow_mut(|starts| starts.entry(id).or_default().buttons = Some(point(px(x), px(y))));
++        if cfg!(target_os = "windows") {
++            LIGHTS.with_borrow_mut(|lights| lights.insert(id, point(px(x), px(y))));
++        }
+     }
+ }
+ 
