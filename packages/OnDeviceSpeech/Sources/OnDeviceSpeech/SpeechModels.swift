@@ -191,6 +191,8 @@ public final class SpeechModels: @unchecked Sendable {
     let libraryVersion = tinyasr_version()
     private var account: Account?
     private var catalog: SpeechCatalog?
+    /// Models that nobody asked for wait until then, so that they do not take the line from the chats after a start or a sign-in.
+    private var backgroundUptime: TimeInterval = 0
     private var entries: [String: SpeechModelEntry] = [:]
     private var listing: [SpeechModelEntry] = []
     private var installed: [String: Int64] = [:]
@@ -285,6 +287,7 @@ public final class SpeechModels: @unchecked Sendable {
                 self.preferences.autoInstallPaused = false
             }
             self.savePreferences()
+            self.backgroundUptime = 0 // chosen in the settings: at once
             self.enqueueBackgroundModels()
         }
     }
@@ -520,7 +523,12 @@ public final class SpeechModels: @unchecked Sendable {
         preferenceDisposable.set(nil)
         self.account = account
         downloadEnabled = false
+        backgroundUptime = ProcessInfo.processInfo.systemUptime + SpeechModelPolicy.backgroundDelay
         if let account = account {
+            queue.asyncAfter(deadline: .now() + SpeechModelPolicy.backgroundDelay + 1) { [weak self, weak account] in
+                guard let self = self, let account = account, self.account === account else { return }
+                self.enqueueBackgroundModels()
+            }
             if preferences.migrateLegacyVoiceOverrides(preferenceKey: Self.preferenceKey(account)) {
                 savePreferences()
             }
@@ -622,7 +630,7 @@ public final class SpeechModels: @unchecked Sendable {
     }
 
     private func enqueueBackgroundModels() {
-        guard available, connected, downloadEnabled, !preferences.autoInstallPaused else {
+        guard available, connected, downloadEnabled, !preferences.autoInstallPaused, ProcessInfo.processInfo.systemUptime >= backgroundUptime else {
             startNext()
             return
         }

@@ -2540,6 +2540,34 @@
              } else {
                  return nil
              }
+@@ -1481,13 +1481,27 @@
+     }
+ }
+ 
++/// The server's answer has a type that this version does not know. Asking again at once brings the same answer, so the
++/// next try waits: `retry` alone asked every few seconds for as long as the program ran.
++private func restAfterUnreadableAnswer<T>(signal: Signal<T, MTRpcError>) -> Signal<T, MTRpcError> {
++    return signal
++    |> `catch` { error -> Signal<T, MTRpcError> in
++        if error.errorDescription == "TL_PARSING_ERROR" {
++            return .fail(error) |> delay(10.0 * 60.0, queue: Queue.concurrentDefaultQueue())
++        }
++        return .fail(error)
++    }
++}
++
+ public func retryRequest<T>(signal: Signal<T, MTRpcError>) -> Signal<T, NoError> {
+     return signal
++    |> restAfterUnreadableAnswer
+     |> retry(0.2, maxDelay: 5.0, onQueue: Queue.concurrentDefaultQueue())
+ }
+ 
+ public func retryRequestIfNotFrozen<T>(signal: Signal<T, MTRpcError>) -> Signal<T?, NoError> {
+     return signal
++    |> restAfterUnreadableAnswer
+     |> retry(retryOnError: { error in
+         if error.errorDescription == "FROZEN_METHOD_INVALID" {
+             return false
 --- a/Sources/TelegramCore/Network/NetworkContext.swift
 +++ b/Sources/TelegramCore/Network/NetworkContext.swift
 @@ -3,15 +3,49 @@

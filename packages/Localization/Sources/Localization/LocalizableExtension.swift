@@ -846,9 +846,12 @@ private let pluginLocalizationBundles: [String: Bundle] = Dictionary(uniqueKeysW
     }
 )
 
+/// CrystalTG's own texts. Telegram's language packs do not know them, so they are translated by the app itself, like those of the add-ons.
+private let ownKeys: Set<String> = ["ChatList.Unfold", "GeneralSettings.MacButtons", "GeneralSettings.MacButtons.Info"]
+
 public func _NSLocalizedString(_ key: String) -> String {
     let language = appCurrentLanguage
-    if key.hasPrefix("Plugins.") {
+    if key.hasPrefix("Plugins.") || ownKeys.contains(key) {
         let code = language.primaryLanguage.languageCode.lowercased()
         let bundleCode = code.hasPrefix("pt") ? "pt-BR" : String(code.prefix(2))
         if let value = pluginLocalizationBundles[bundleCode]?.localizedString(forKey: key, value: nil, table: nil),

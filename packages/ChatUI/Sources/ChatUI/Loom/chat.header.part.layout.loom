@@ -66,20 +66,30 @@ func headerTitleWidth(f, activity) {
     return ceil(headerTextX(f.avatar, f.companions) + max(max(line, f.statusW), max(activity, 160)) + 14)
 }
 
+func headerNameWidth(f) = max(220, max(f.titleRaw + (f.rightW ?? 0) + (f.leftW ?? 0) + (f.lockW ?? 0), f.statusRaw) + f.avatar + 30)
+
+// The bar beside the name keeps to the column of the messages (`lane`) on a wide page.
+func headerLaned(f) = (f.lane[0] ?? 0) > 0
+func headerInLane(f, from, to) {
+    let start = headerLaned(f) ? max(from, f.lane[0] + 12) : from
+    return [start, (headerLaned(f) ? min(to, f.lane[0] + f.lane[1] - 12) : to) - start]
+}
+
 func headerAccessory(f) {
     let buttons = headerCount([f.call, f.forum, f.search, f.menu])
     let space = headerSpace(f, buttons, buttons > 0 ? 10 : 0)
-    let line = f.titleRaw + (f.rightW ?? 0) + (f.leftW ?? 0) + (f.lockW ?? 0)
-    let title = min(260, max(220, max(line, f.statusRaw) + f.avatar + 30))
-    return space - title - 10 >= 320 ? [headerLeft(f) + title + 10, 12, space - title - 10, 40] : nil
+    let bar = headerInLane(f, headerLeft(f) + min(260, headerNameWidth(f)) + 10, headerLeft(f) + space)
+    return bar[1] >= 320 ? [bar[0], 12, bar[1], 40] : nil
 }
 
 func headerPinned(f) {
     let buttons = f.done ? headerCount([f.call, f.forum, headerSearch(f), f.menu]) : f.shown
     let space = headerSpace(f, buttons, 10)
-    let title = f.titled ? min(space - 290, headerTitleWidth(f, 0)) : space - 290
-    let width = space - 10 - title
-    return f.pin && space >= 550 ? [headerLeft(f) + space - width, 12, width, 40] : nil
+    let to = headerLeft(f) + space
+    let end = f.titled && headerLaned(f) ? min(to, f.lane[0] + f.lane[1] - 12) : to
+    let title = f.titled ? min(end - headerLeft(f) - 290, headerTitleWidth(f, 0)) : space - 290
+    let bar = f.titled ? headerInLane(f, headerLeft(f) + title + 10, to) : [to - 280, 280]
+    return f.pin && space >= 550 ? [bar[0], 12, bar[1], 40] : nil
 }
 
 func headerGlass(f, count) {
@@ -147,8 +157,8 @@ func headerArranged(f) {
     let accessory = headerInlineAccessory(f)
     let pinned = headerInlinePin(f)
     let room = max(0, (pinned == nil ? (plugin ? g.edge - (f.plugin + g.gap) : g.edge) : pinned[0] - 10) - g.left)
-    let title = !banded && f.compact && pinned == nil && f.titled ? min(room, headerTitleWidth(f, f.activity ?? activityPreferredWidth(activity))) : room
-    let pill = f.inline && accessory != nil ? accessory[0] - 10 - g.left : title
+    let title = !banded && f.compact && (pinned == nil || headerLaned(f)) && f.titled ? min(room, headerTitleWidth(f, f.activity ?? activityPreferredWidth(activity))) : room
+    let pill = f.inline && accessory != nil ? min(accessory[0] - 10 - g.left, headerNameWidth(f)) : title
     let statusWidth = max(0, pill - g.text - 14)
     return [
         "accessory": accessory,

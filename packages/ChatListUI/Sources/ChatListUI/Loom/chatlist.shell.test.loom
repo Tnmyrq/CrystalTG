@@ -560,8 +560,8 @@ test "stories push the list down without moving search and tiny panes never get 
     expect(state("viewport").search == [0, 120, 320, 0])
     handle("configure", args: [["mode": "plain", "sidebar": true, "mini": true]])
     handle("measureViewport", args: [70, 700, 76, 36])
-    expect(state("viewport").navigation == 36)
-    expect(state("viewport").search == [0, 36, 70, 664])
+    expect(state("viewport").navigation == 80)
+    expect(state("viewport").search == [0, 80, 70, 620])
 }
 
 test "the header and rows share the forum swipe distance even when only the rail fits" {

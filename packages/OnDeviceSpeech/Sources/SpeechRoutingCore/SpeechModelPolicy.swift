@@ -1,6 +1,9 @@
 import Foundation
 
 package enum SpeechModelPolicy {
+    /// How long after an account opens the models that nobody asked for begin to download.
+    package static let backgroundDelay: TimeInterval = 600
+
     package static func allowsDownload(connected: Bool, wifi: Bool, autoDownload: Bool, replacingInstalled: Bool, explicit: Bool) -> Bool {
         guard connected else { return false }
         return explicit || (replacingInstalled ? wifi && autoDownload : autoDownload)

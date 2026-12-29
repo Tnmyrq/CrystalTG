@@ -594,7 +594,7 @@ func screenEdges(g, listTop, inputY, topExtend, shadowWidth) {
 func panelInset(g) = g.stripMetrics.panelInset ?? 12
 func panelsTop(g) = panelInset(g) == 0 && (g.stripMetrics.headerBand ?? 0) > 0 ? min(g.barHeight, g.stripMetrics.headerBand + 1) : g.barHeight
 
-func panelsWidth(g) = g.w - (g.vertical ? topicColumnWidth(g) + panelInset(g) : 0) - 2 * panelInset(g)
+func panelsWidth(g) = laneOf(g.w, g.stripMetrics, g.vertical)[1] - (g.vertical ? topicColumnWidth(g) + panelInset(g) : 0) - 2 * panelInset(g)
 
 func panelFacts(facts) {
     let g = [...facts, "vertical": column, "stripMetrics": stripMetrics]
@@ -636,7 +636,7 @@ func screenPlacement(g) {
         "bar": screenFrame(0, g.overflow, g.w, g.barHeight),
         "panelsH": panelsH,
         "inline": inline != nil,
-        "header": inline == nil ? screenFrame(mono + panelInset(g), panelsY, g.w - mono - 2 * panelInset(g), panelsH) : screenFrame(inline[0], inline[1] + g.overflow, inline[2], inline[3]),
+        "header": inline == nil ? screenFrame(lane[0] + mono + panelInset(g), panelsY, panelsWidth(g), panelsH) : screenFrame(inline[0], inline[1] + g.overflow, inline[2], inline[3]),
         "pinned": pinned == nil ? nil : screenFrame(pinned[0], pinned[1] + g.overflow, pinned[2], pinned[3]),
         "monoforum": g.vertical ? screenFrame(panelInset(g), columnTop, topicColumnWidth(g), inputY - (panelInset(g) == 0 ? 0 : 10) - columnTop) : nil,
         "selector": g.themeSelector ? screenFrame(0, g.h - selectorHeight(), g.w, selectorHeight()) : nil,
@@ -650,7 +650,7 @@ state laidOut = nil
 state barInputs = nil
 state barPlaced = nil
 
-func barFacts(bar, pin) = [...bar, "pin": pin, "forum": sidebarMode, "stripMetrics": stripMetrics, "done": doc.done == true]
+func barFacts(bar, pin) = [...bar, "pin": pin, "forum": sidebarMode, "stripMetrics": stripMetrics, "lane": laneOf(bar.w, stripMetrics, column), "done": doc.done == true]
 
 func measureBar(facts, bar) {
     let next = barFacts(bar, facts.pinInline == true)
