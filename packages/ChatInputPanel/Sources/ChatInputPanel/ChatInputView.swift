@@ -58,7 +58,7 @@ public final class ChatInputView {
     }
 
     private func composerWindowPoint(_ point: NSPoint) -> NSPoint {
-        view.convert(NSPoint(x: point.x, y: frame.maxY - point.y), to: nil)
+        view.convert(NSPoint(x: frame.minX + point.x, y: frame.maxY - point.y), to: nil)
     }
 
     private var bottomHeight: CGFloat = 0

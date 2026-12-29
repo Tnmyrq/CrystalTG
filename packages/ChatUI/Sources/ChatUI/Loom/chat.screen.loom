@@ -334,8 +334,8 @@ func toasts() = toast == nil ? [] : [toastPanel(toast, area)]
 func stars() = star == nil ? [] : [starPanel(star, area)]
 func videos() = video == nil ? [] : [videoPanel(video, area)]
 
-func composerArea() = [0, composerDoc.top ?? 0, composerDoc.w, composerDoc.h - (composerDoc.top ?? 0)]
-func composerAreas() = composerOff || !composerDoc.on ? [] : [composerArea()] + map(filter(composerParts, p => p.y < composerDoc.top), p => [p.x, p.y, p.w, p.h])
+func composerArea() = [lane[0], composerDoc.top ?? 0, composerDoc.w, composerDoc.h - (composerDoc.top ?? 0)]
+func composerAreas() = composerOff || !composerDoc.on ? [] : [composerArea()] + map(filter(composerParts, p => p.y < composerDoc.top), p => [lane[0] + p.x, p.y, p.w, p.h])
 func pointerAreas() = filter([headerArea] + (column ? [topics] : []) + composerAreas(), r => r[2] > 0 && r[3] > 0)
 
 func track() {
@@ -525,12 +525,22 @@ func enhancePlacement(field, anchor, scale) {
     return [enhanceSnap(x, scale), field[1] - pill.h - dictationGap(), pill.w, pill.h]
 }
 
+// On a wide page the messages and the composer keep a readable width in the middle; the wallpaper and the header fill the page.
+func laneWidth(m, vertical) = vertical || composerBar(m) || (m.panelInset ?? 12) == 0 ? nil : 860
+func laneOf(w, m, vertical) {
+    let most = laneWidth(m, vertical)
+    return most == nil || w <= most ? [0, w] : [round((w - most) / 2), most]
+}
+
+on composerWidth(w) { emit("screenResult", ["w": laneOf(w, stripMetrics, column)[1]]) }
+
 func screenFrame(x, y, w, h) = [x, y, max(0, w), max(0, h)]
 
 func floatingButton(id, x, y, count, fadesIn) = ["id": id, "x": x, "y": y, "count": count, "scrollerFadesIn": fadesIn]
 
 func floatingPlacement(g) {
-    let x = g.w - 64 - (g.assistant ? 44 : 0)
+    let lane = laneOf(g.w, g.stripMetrics, g.vertical)
+    let x = min(g.w - 64, lane[0] + lane[1] + (lane[0] > 0 ? -8 : -64)) - (g.assistant ? 44 : 0)
     let navigationInset = g.recording ? 12 : 0
     let inputHeight = g.composer == false ? 0 : g.inputHeight
     let bottom = g.h - inputHeight - 70 - navigationInset
@@ -613,8 +623,9 @@ func screenPlacement(g) {
     let shadowWidth = max(g.w, g.shadowWidth)
     let floating = floatingPlacement([...g, "inputHeight": inputH])
     let mono = g.vertical ? topicColumnWidth(g) + panelInset(g) : 0
+    let lane = laneOf(g.w, g.stripMetrics, g.vertical)
     return [
-        "input": screenFrame(0, inputY, g.w, inputH),
+        "input": screenFrame(lane[0], inputY, lane[1], inputH),
         "wallpaper": screenFrame(g.shadowX, g.h - g.windowHeight, shadowWidth, g.windowHeight),
         "anchor": floating.anchor,
         "chrome": [
@@ -759,6 +770,7 @@ func placeScreen(facts, g, plan, next, d, c) {
         slide = ["y": shift, "d": d, "c": slideCurve(c), "n": slide.n + 1]
     }
     s = ["w": facts.w, "h": facts.h]
+    lane = laneOf(facts.w, stripMetrics, column)
     wall = plan.wallpaper
     topics = plan.monoforum ?? topics
     headerArea = headerFrame(plan)
@@ -778,6 +790,7 @@ func placeScreen(facts, g, plan, next, d, c) {
 
 on open(w, h, wallpaper) {
     s = ["w": w, "h": h]
+    lane = laneOf(w, stripMetrics, column)
     wall = [0, 0, w, h]
     bg = wallpaper
 }
@@ -790,6 +803,7 @@ let dateLinger = 1.8
 let countDelay = 0.3
 let countLifetime = 30
 
+state lane = [0, 600]
 state headerLine = 0
 state headerPage = nil
 state headerRows = []
@@ -815,13 +829,13 @@ state photosNear = [0, -1]
 state photosEntering = false
 
 func dateShown(id) = pinsScrolling || datePointed == id || pinsFloating[id] == "near"
-func headerFacts() = [...headerPage, "w": s.w]
-func photoFacts() = [...photoPage, "w": s.w]
+func headerFacts() = [...headerPage, "w": lane[1]]
+func photoFacts() = [...photoPage, "w": lane[1]]
 func photoLine() = s.h - photoRise
 
 func photoColumn() = photoPage.size + photoPage.shift + max(0, first(senderRuns).row.inset ?? 0)
-func pinAreas() = (photoPage == nil || count(senderRuns) == 0 ? [] : [[photoPage.mirror ? s.w - photoColumn() : 0, 0, photoColumn(), s.h]])
-    + (count(headerRows) == 0 ? [] : [[0, headerLine, s.w, 80]])
+func pinAreas() = (photoPage == nil || count(senderRuns) == 0 ? [] : [[lane[0] + (photoPage.mirror ? lane[1] - photoColumn() : 0), 0, photoColumn(), s.h]])
+    + (count(headerRows) == 0 ? [] : [[lane[0], headerLine, lane[1], 80]])
 
 func endCount() {
     dateHovered = nil
@@ -981,7 +995,7 @@ component SenderPhotos(live) {
         for photo in filter(slice(senderPhotos, 0, 60), photo => livePhoto(photo.row, page) == live) key photo.id {
             ZStack(alignment: .topLeading) {
                 FloatingPhoto(photo: photo, page: page, x: photoX(photo, page, photoLine(), photoMoves), settling: photoSettles)
-            }.frame(width: s.w, height: page.size).transition(photosEntering ? "" : "none")
+            }.frame(width: lane[1], height: page.size).transition(photosEntering ? "" : "none")
                 .rowPin(id: photo.id, from: photo.first, to: photo.last, line: photoRise, edge: .bottom, top: photoInset, bottom: photoGap(photo.row, page))
         }
     }
@@ -996,14 +1010,14 @@ component HistoryPins() {
                 if pinsFloating[h.id] != nil {
                     TopicSeparatorContent(row: topicRow(h, page))
                 }
-            }.frame(width: s.w, height: h.h).rowPin(id: h.id, from: h.key, until: h.until, line: headerLine, level: 1)
+            }.frame(width: lane[1], height: h.h).rowPin(id: h.id, from: h.key, until: h.until, line: headerLine, level: 1)
         }
         for h in slice(nearHeaders(headerRows, "date", pinsNear), 0, 60) key h.id {
             ZStack(alignment: .topLeading) {
                 if pinsFloating[h.id] != nil {
                     FloatingDate(h: h, page: page, shown: dateShown(h.id), expanded: dateExpanded && dateHovered == h.id, counted: dateCounts, scrolling: pinsScrolling)
                 }
-            }.frame(width: s.w, height: h.h).rowPin(id: h.id, from: h.key, until: h.until, line: headerLine)
+            }.frame(width: lane[1], height: h.h).rowPin(id: h.id, from: h.key, until: h.until, line: headerLine)
         }
     }
 }
@@ -3525,6 +3539,7 @@ on slots(v) {
 
 func memberFrame(kind) = kind == "fill" ? [0, 0, s.w, s.h]
     : kind == "plugin" && doc.plugin.shown ? [headerArea[0] + doc.plugin.x, headerArea[1] + doc.plugin.y, doc.plugin.w, doc.plugin.h]
+    : kind == "history" ? [lane[0], 0, lane[1], s.h]
     : kind == "selector" ? [0, s.h - selectorHeight(), s.w, selectorHeight()]
     : [0, 0, 0, 0]
 
@@ -3569,16 +3584,18 @@ ZStack(alignment: .topLeading) {
             .zIndex(1)
             .id("screen.header")
         for m in slice(slots.header, 0, 64) key m.id { Member(m: m).zIndex(1) }
-        for m in slice(slots.history, 0, 64) key m.id { Member(m: m) }
+        for m in slice(slots.history, 0, 64) key m.id { Member(m: m.kind == "fill" ? [...m, "kind": "history"] : m) }
         ZStack(alignment: .topLeading) { EmptyHistory() }
             .frame(width: max(0, s.w), height: max(0, s.h))
             .accessibility(role: covered() ? "none" : "")
             .id("screen.empty")
         ZStack(alignment: .topLeading) { SenderPhotos(live: true) }
-            .frame(width: max(0, s.w), height: max(0, s.h))
+            .frame(width: max(0, lane[1]), height: max(0, s.h))
+            .margin(leading: lane[0])
             .accessibility(role: covered() ? "none" : "")
         ZStack(alignment: .topLeading) { HistoryPins() }
-            .frame(width: max(0, s.w), height: max(0, s.h))
+            .frame(width: max(0, lane[1]), height: max(0, s.h))
+            .margin(leading: lane[0])
             .clip()
             .accessibility(role: covered() ? "none" : "")
             .id("screen.pins")
@@ -3598,6 +3615,7 @@ ZStack(alignment: .topLeading) {
         }
         for m in slice(slots.input, 0, 64) key m.id { Member(m: m) }
         ZStack(alignment: .topLeading) { ChatComposer() }
+            .margin(leading: lane[0])
             .hidden(composerOff)
             .accessibility(role: covered() ? "none" : "")
             .id("screen.composer")

@@ -10941,8 +10941,8 @@
     },
     "SidebarFolderSurface": {
       "family": "chatList", "version": 1, "protected": false,
-      "summary": "The backdrop of the whole folders sidebar pane; the built-in look is flat liquid glass with no corner, border or shadow. The content is the column of the drawer button, folder list and footer.",
-      "parameters": [],
+      "summary": "The backdrop of the whole folders sidebar pane; the built-in look is flat liquid glass with no corner, border or shadow, or a rounded card when floats is set. The content is the column of the drawer button, folder list and footer.",
+      "parameters": ["floats = false"],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": ""
     },

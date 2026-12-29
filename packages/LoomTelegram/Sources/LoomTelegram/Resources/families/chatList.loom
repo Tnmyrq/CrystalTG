@@ -105,13 +105,16 @@ component MeasuredText(spans, smooth = false, ink = nil) {
 }
 component SidebarFolderItem(id, icon, spans, selected, badge, unmuted, width, scale, metrics, cutout = nil) {
     ZStack(alignment: .topLeading) {
+        Rect().fill("accent@0.16").cornerRadius(12).frame(width: max(0, width - 12), height: 48 + metrics.th)
+            .margin(leading: 6, top: 2).opacity(selected ? 1 : 0).animation(duration: 0.2, curve: "easeOut")
+            .accessibility(role: "none").id("folder.pill." + id)
         ZStack {
             Icon(name: icon).color(selected ? "accent" : "text")
                 .frame(width: metrics.iw, height: metrics.ih)
                 .mask(cutout)
                 .id("folder.icon." + id)
         }.frame(width: metrics.iw, height: metrics.ih).opacity(selected ? 1 : (metrics.drop == "hover" ? 0.95 : 0.75)).margin(leading: round((width - metrics.iw) / 2), top: 8)
-        Text(spans: spans).font(size: 10, weight: .medium).color(selected ? "accent" : "text").textAlign(.center).frame(width: metrics.tw, height: metrics.th).margin(leading: round((width - metrics.tw) / 2), top: 44).id("folder.title." + id)
+        Text(spans: spans).font(size: 11, weight: .medium).color(selected ? "accent" : "secondary").textAlign(.center).frame(width: metrics.tw, height: metrics.th).margin(leading: round((width - metrics.tw) / 2), top: 44).id("folder.title." + id)
         if badge != "" {
             ZStack {
                 Label(text: badge, role: .calloutStrong, tone: .onAccent).lineLimit(1).offset(y: -1)
@@ -559,11 +562,12 @@ component ArchiveSummary(title, badge = "") {
 component ChatSearchReveal(path) {
     ZStack(alignment: .topLeading) { content }.fillWidth().mask(["path": path])
 }
-component SidebarFolderSurface() {
+component SidebarFolderSurface(floats = false) {
     VStack(spacing: 0) { content }
         .fillWidth()
         .fillHeight()
-        .glass(radius: 0, tintAlpha: 0.65, shadow: false, border: false)
+        .glass(radius: floats ? 16 : 0, tintAlpha: 0.65, shadow: false, border: floats)
+        .cornerRadius(floats ? 16 : 0).clip()
 }
 component SidebarFolderScroll() {
     ScrollView { content }

@@ -16,12 +16,12 @@ test "plain list reserves the folder strip and hides it during search" {
     expect(!state("panels").downloads && state("panels").undo)
 }
 
-test "sidebar keeps back during search and compact layout leaves room for the traffic lights" {
+test "sidebar keeps back during search and compact layout leaves room for the traffic lights and the button that opens the list" {
     handle("configure", args: [["mode": "plain", "folders": true, "sidebar": true, "search": true]])
     expect(state("panels").back && !state("panels").inlineBack)
     handle("configure", args: [["mode": "plain", "folders": true, "sidebar": true, "mini": true]])
-    expect(state("panels").navigation == 0)
-    expect(state("panels").underButtons == 36)
+    expect(state("panels").navigation == 44)
+    expect(state("panels").underButtons == 80 && state("panels").unfold)
     expect(!state("panels").back && !state("panels").search && !state("panels").undo)
 }
 

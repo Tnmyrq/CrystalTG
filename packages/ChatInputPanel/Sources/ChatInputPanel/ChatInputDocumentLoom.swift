@@ -223,10 +223,12 @@ public final class ChatInputDocumentHost {
     public var composerBounds: NSRect { composerFrame.size.bounds }
 
     public func canvasRect(forComposer rect: NSRect) -> NSRect {
-        NSRect(x: rect.minX, y: composerFrame.maxY - rect.maxY, width: rect.width, height: rect.height)
+        NSRect(x: composerFrame.minX + rect.minX, y: composerFrame.maxY - rect.maxY, width: rect.width, height: rect.height)
     }
 
-    func composerRect(forCanvas rect: NSRect) -> NSRect { canvasRect(forComposer: rect) }
+    func composerRect(forCanvas rect: NSRect) -> NSRect {
+        NSRect(x: rect.minX - composerFrame.minX, y: composerFrame.maxY - rect.maxY, width: rect.width, height: rect.height)
+    }
 
     private var canvas: LoomRecord {
         ["w": loomD(composerFrame.width), "h": loomD(composerFrame.maxY), "top": loomD(composerFrame.minY), "tint": rootGlass?.tint ?? .null,
@@ -305,7 +307,7 @@ public final class ChatInputDocumentHost {
                 if layer.cornerRadius != field.length("radius") { layer.cornerRadius = field.length("radius") }
                 if !layer.masksToBounds { layer.masksToBounds = true }
             }
-            let target = field.inputFrame("frame").offsetBy(dx: 0, dy: composerFrame.minY)
+            let target = field.inputFrame("frame").offsetBy(dx: composerFrame.minX, dy: composerFrame.minY)
             if fieldView.frame != target {
                 LoomViewSlot(fieldView).move(to: target, curve: fieldView.frame == .zero ? nil : LoomCurve.parse(motion).1)
                 Hosts.current.dropStaleMoves(fieldView)

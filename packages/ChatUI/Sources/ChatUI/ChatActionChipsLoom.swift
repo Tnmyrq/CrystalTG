@@ -91,6 +91,6 @@ extension ChatControllerView {
         let plan = document.drive("actionChips", [current.show(chips), .bool(had)])
         if !had { current.screen.attach(to: document, role: "actionchips", animated: true) }
         if chips.isEmpty { current.screen.detach(fade: plan["fade"]?.asDouble ?? 0) }
-        if had == chips.isEmpty { inputChanged(height: inputView.height(for: frame.width), animated: true) }
+        if had == chips.isEmpty { inputChanged(height: inputView.height(for: composerWidth), animated: true) }
     }
 }

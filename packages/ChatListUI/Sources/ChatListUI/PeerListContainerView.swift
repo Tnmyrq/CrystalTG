@@ -254,6 +254,8 @@ public final class PeerListPane: LoomScreenLibrary {
             guard let owner = arguments?.getController(), let navigation = owner.navigationController else { return }
             if navigation.controller !== owner { navigation.back() }
             owner.focusSearch(animated: true)
+        case ("activate", "unfold"):
+            arguments?.context.bindings.needFullsize()
         case ("activate", "skin"):
             if let context = arguments?.context { LoomSkinHost.slot?("chatList.leading", context) }
         case ("activate", "apps"):

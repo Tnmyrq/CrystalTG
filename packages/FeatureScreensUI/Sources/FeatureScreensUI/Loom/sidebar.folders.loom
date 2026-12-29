@@ -32,15 +32,15 @@ on previewFolder(id) {
 }
 
 on hostResized() {
-    if titleWidth != max(1, pw - 10) {
-        titleWidth = max(1, pw - 10)
+    if titleWidth != max(1, cardWidth() - 6) {
+        titleWidth = max(1, cardWidth() - 6)
         measuredFont = fontWidth()
         m = [...m, "animated": false, "rows": map(m.rows, row => folderMetrics(row))]
     }
 }
 
 on update(v) {
-    titleWidth = max(1, pw - 10)
+    titleWidth = max(1, cardWidth() - 6)
     measuredFont = fontWidth()
     m = [...v, "rows": map(v.rows, row => folderMetrics(row))]
     selectedElementId = selectedFolderElementId()
@@ -50,13 +50,18 @@ on update(v) {
     }
 }
 
+// Beside a floating chat list the folders are a card of their own, with the same corners and gaps.
+func floats() = m.floats ?? false
+func gap() = floats() ? 7 : 0
+func cardWidth() = max(1, pw - 2 * gap())
+func cardHeight() = max(0, ph - (floats() ? 16 : 0))
 func buttonsOverSidebar() = m.edge && !m.full && !m.skinBar
 func paneTop() = buttonsOverSidebar() && !m.under ? 30 : 0
 func menuHeight() = m.drawer ? (m.tokens.chatListBarHeight ?? 0) : 0
-func footer() = menuHeight() > 0 ? 0 : min(50, ph)
-func top() = min((buttonsOverSidebar() && m.under ? 30 : 0) + (menuHeight() > 0 ? 0 : 8), max(0, ph - footer()))
+func footer() = menuHeight() > 0 ? 0 : min(50, cardHeight())
+func top() = min((buttonsOverSidebar() && m.under ? 30 : 0) + (menuHeight() > 0 ? 0 : 8), max(0, cardHeight() - footer()))
 func lo() = m.premium || !m.rows[0].all ? 0 : 1
-func overflows(top, footer) = max(0, ph - top - footer) < list.height
+func overflows(top, footer) = max(0, cardHeight() - top - footer) < list.height
 func motion() = m.animated ? 0.2 : 0
 
 func rowLabel(r) = r.unread > 0 ? r.title + "\n" + l10n("AccountFacts.UnreadChats") + ": " + formatNumber(r.unread) : r.title
@@ -89,7 +94,7 @@ func drawnFolder(row) = measuredFont == nil || measuredFont == fontWidth() ? row
 
 func folderMetrics(row) {
     let spans = row.spans ?? actions.titleRuns(row.title, row.entities, row.animated)
-    let title = text.measure(spans, ["size": 10, "weight": "medium", "rendered": true], titleWidth)
+    let title = text.measure(spans, ["size": 11, "weight": "medium", "rendered": true], titleWidth)
     let badge = row.unread > 0 ? formatCompactNumber(row.unread) : ""
     let size = badge == "" ? [0, 0] : text.measure(badge, ["size": 12, "weight": "medium"], 100000, 1)
     let h = badge == "" ? 0 : size[1] + 5
@@ -106,7 +111,7 @@ func dropFolderSelected(id) = id == selectedElementId
 component Folder(row, selectedText) {
     let r = drawnFolder(row)
     SidebarFolderItem(id: r.id, icon: r.icon, spans: r.spans, selected: folderSelected(r.id),
-        badge: r.badge, unmuted: r.hasUnmutedUnread ?? false, width: pw, scale: m.scale,
+        badge: r.badge, unmuted: r.hasUnmutedUnread ?? false, width: cardWidth(), scale: m.scale,
         metrics: [...folderDimensions(r), "mode": iconMenu() ? appearance : "default"], cutout: folderCutout(r))
         .pressOpacity(1)
         .accessibility(rowLabel(r), role: "button")
@@ -125,18 +130,18 @@ if preview != nil {
     VStack(spacing: 0) {
         for mode in ["idle", "accent", "hover"] key mode {
             SidebarFolderItem(id: mode, icon: preview.icon, spans: preview.spans, selected: mode == "accent",
-                badge: "", unmuted: false, width: pw, scale: m.scale,
+                badge: "", unmuted: false, width: cardWidth(), scale: m.scale,
                 metrics: [...folderDimensions(preview), "drop": mode], cutout: folderCutout(preview))
         }
     }.id(dropFolderSelected("folder." + preview.id) ? "drop.selected" : "drop.idle")
 } else {
-    SidebarFolderSurface {
+    SidebarFolderSurface(floats: floats()) {
         let fh = footer()
         let t = top()
         let split = lo()
         let selectedText = l10n("VoiceOver.Common.Selected")
         if menuHeight() > 0 {
-            SidebarMenuArea(width: pw, height: menuHeight()) {
+            SidebarMenuArea(width: cardWidth(), height: menuHeight()) {
                 ChatListGlyphButton(label: l10n("Appearance.Skin.Menu"), id: "folders.drawer") {
                     MenuIcon(variant: .sidebar)
                 }.onTap { emit("drawer") }.onMenu { emit("compose") }
@@ -151,7 +156,7 @@ if preview != nil {
                     Folder(row: r, selectedText: selectedText)
                 }.onMove { foldersSidebar.move(lo() + from, lo() + to) }
                 if menuHeight() > 0 {
-                    SidebarFolderEdit(icon: m.editIcon, title: l10n("Navigation.Edit"), width: pw)
+                    SidebarFolderEdit(icon: m.editIcon, title: l10n("Navigation.Edit"), width: cardWidth())
                         .accessibility(l10n("ChatList.Filter.EditFilters"), role: "button")
                         .onTap { foldersSidebar.edit() }.id("folders.edit")
                 }
@@ -165,14 +170,15 @@ if preview != nil {
             .id("folders.list")
 
         if menuHeight() == 0 {
-            SidebarFolderFooter(width: pw, height: fh, bordered: overflows(t, fh)) {
-                ImageButton(image: m.editIcon, width: pw, height: fh, scale: 1.03, hardImage: true, animated: false)
+            SidebarFolderFooter(width: cardWidth(), height: fh, bordered: overflows(t, fh)) {
+                ImageButton(image: m.editIcon, width: cardWidth(), height: fh, scale: 1.03, hardImage: true, animated: false)
                     .accessibility(l10n("ChatList.Filter.EditFilters"), role: "button")
                     .onTap { foldersSidebar.edit() }
                     .id("folders.edit")
             }
         }
     }
+        .margin(h: gap(), v: floats() ? 8 : 0)
         .fillWidth()
         .fillHeight()
         .onMenu {

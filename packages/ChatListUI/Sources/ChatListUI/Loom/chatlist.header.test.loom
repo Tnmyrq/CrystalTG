@@ -47,6 +47,17 @@ test "search activation drops the folders, the mini apps button and the border" 
     expect(element("header-search").frame.width == 256)
 }
 
+test "the folded list has a button that opens it again" {
+    handle("configure", args: [["mode": "plain", "mini": true]])
+    set(metrics: ["width": 90, "height": 700, "buttons": 0, "sidebar": 0, "header": 0, "left": 0, "scale": 2])
+    expect(element("header-unfold").frame.x == 30 && element("header-unfold").frame.y == 7)
+    expect(!element("header-back").exists && !element("header-compose").exists)
+    tap("header-unfold")
+    expectEvent("activate", args: ["unfold"])
+    handle("configure", args: [["mode": "plain"]])
+    expect(!element("header-unfold").exists)
+}
+
 test "the collapsed sidebar keeps only the centred back button" {
     handle("configure", args: [["mode": "archive", "mini": true]])
     set(metrics: ["width": 90, "height": 700, "buttons": 0, "sidebar": 0, "header": 0, "left": 0, "scale": 2])

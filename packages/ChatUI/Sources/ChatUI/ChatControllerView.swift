@@ -49,6 +49,12 @@ extension ChatControllerView {
         screenLayout?.request("resolve", screenFacts)
     }
 
+    /// On a wide page the document keeps the messages and the composer in a column in the middle.
+    var composerWidth: CGFloat {
+        guard let width = screenLayout?.request("composerWidth", [.double(Double(frame.width))])?["w"]?.asFiniteDouble else { return frame.width }
+        return CGFloat(width)
+    }
+
     private var screenFacts: [Value] {
         let width = frame.width, presentation = chatInteraction.presentation
         let facts = ChatScreenFacts(
@@ -56,7 +62,7 @@ extension ChatControllerView {
             shadowX: -frame.minX, shadowWidth: view.superview?.frame.width ?? width,
             overflow: navigationOverflow, barHeight: ChatHeaderBubblesView.totalHeight,
             inset: currentHeaderInset, border: .borderSize, panels: header.facts.panels, animated: header.facts.animated,
-            inputHeight: inputView.height(for: width),
+            inputHeight: inputView.height(for: composerWidth),
             hasHistory: (presentation.historyCount ?? 0) > 0,
             selecting: presentation.state == .selecting,
             assistant: chatInteraction.assistantLayout && presentation.selectionState != nil, recording: presentation.recordingState != nil,
@@ -198,7 +204,7 @@ public final class ChatControllerView: ChatInputDelegate {
             }
             guard laidWidth != frame.width else { return }
             laidWidth = frame.width
-            syncHistoryInset(inputView.height(for: laidWidth))
+            syncHistoryInset(inputView.height(for: composerWidth))
         }
 
         history.addScroll(listener: TableScrollListener(dispatchWhenVisibleRangeUpdated: false, { [weak self] _ in

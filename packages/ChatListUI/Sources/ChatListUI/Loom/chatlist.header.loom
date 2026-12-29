@@ -201,6 +201,12 @@ ZStack(alignment: .topLeading) {
             }.margin(leading: floor((p.railWidth - 30) / 2), top: floor((height - 30) / 2))
                 .onTap { emit("activate", "railSearch") }
         }
+        if p.unfold {
+            ChatListGlyphButton(label: l10n("ChatList.Unfold"), id: "header-unfold") {
+                SymbolIcon(name: "chevron.right", ink: "secondary", size: 14, weight: "semibold")
+            }.tooltip(l10n("ChatList.Unfold")).margin(leading: floor((w - 30) / 2), top: height - 37)
+                .onTap { emit("activate", "unfold") }
+        }
         if p.back {
             let alpha = p.fixedBack ? 1 : 1 - progress
             if alpha > 0 {

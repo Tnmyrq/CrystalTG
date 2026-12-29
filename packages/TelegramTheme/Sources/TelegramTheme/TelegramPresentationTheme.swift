@@ -230,7 +230,7 @@ private func builtinBackground(isDark: Bool) -> LoomImage? {
           let pattern = themeVectorPixels(svg, NSMakeSize(400, 800)) else {
         return nil
     }
-    let image = isDark ? LoomImage(generateDarkPatternMask(pattern, intensity: 0.5)) : LoomImage(pattern, size: NSMakeSize(400, 800))
+    let image = isDark ? LoomImage(generateDarkPatternMask(pattern, intensity: 0.28)) : LoomImage(pattern, size: NSMakeSize(400, 800))
     builtinBackgroundLock.lock()
     builtinBackgroundCache[isDark] = LoomImage.Weak(image)
     builtinBackgroundHeld[isDark] = image

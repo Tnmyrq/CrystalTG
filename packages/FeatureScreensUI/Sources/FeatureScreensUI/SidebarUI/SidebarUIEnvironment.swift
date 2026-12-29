@@ -26,10 +26,10 @@ public struct SidebarState {
 }
 
 public struct SidebarWindowFacts: Equatable {
-    public var atLeadingEdge, underWindowButtons, fullScreen, skinTitlebar: Bool
-    public init(atLeadingEdge: Bool, underWindowButtons: Bool, fullScreen: Bool, skinTitlebar: Bool) {
+    public var atLeadingEdge, underWindowButtons, fullScreen, skinTitlebar, floats: Bool
+    public init(atLeadingEdge: Bool, underWindowButtons: Bool, fullScreen: Bool, skinTitlebar: Bool, floats: Bool = false) {
         (self.atLeadingEdge, self.underWindowButtons) = (atLeadingEdge, underWindowButtons)
-        (self.fullScreen, self.skinTitlebar) = (fullScreen, skinTitlebar)
+        (self.fullScreen, self.skinTitlebar, self.floats) = (fullScreen, skinTitlebar, floats)
     }
 }
 

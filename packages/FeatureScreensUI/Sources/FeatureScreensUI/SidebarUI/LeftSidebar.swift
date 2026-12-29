@@ -217,7 +217,7 @@ public final class LeftSidebar {
         let value = Value.record(LoomRecord([
             "scale": .double(Double(System.backingScale)), "rows": .list(rows), "selectedId": .string(String(session.state.selectedFilterId)), "premium": .bool(premium), "editIcon": .string(editIconName),
             "edge": .bool(facts.atLeadingEdge), "under": .bool(facts.underWindowButtons), "full": .bool(facts.fullScreen),
-            "skinBar": .bool(facts.skinTitlebar), "drawer": .bool(LoomSkinHost.slots.contains("chatList.leading")),
+            "skinBar": .bool(facts.skinTitlebar), "floats": .bool(facts.floats), "drawer": .bool(LoomSkinHost.slots.contains("chatList.leading")),
             "tokens": LoomSkinHost.chat?.tokens ?? .record(LoomRecord()),
             "animated": .bool(animated && view?.window?.isVisible == true && view?.inLiveResize != true),
         ]))

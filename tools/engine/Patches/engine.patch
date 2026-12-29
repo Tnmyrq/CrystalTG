@@ -1755,6 +1755,16 @@
      }
  
      func abandoned() -> Set<String> {
+--- a/Sources/Postbox/MessageHistoryHoleIndexTable.swift
++++ b/Sources/Postbox/MessageHistoryHoleIndexTable.swift
+@@ -517,7 +517,6 @@
+         
+         if !removeKeys.isEmpty {
+             addMessageHistoryHoleOperation(.remove(range), peerId: peerId, threadId: nil, namespace: namespace, space: MessageHistoryHoleOperationSpace(space), to: &operations)
+-            postboxLog("MessageHistoryHoleIndexTable: removeInternal peerId: \(peerId) namespace: \(namespace) space: \(space) range: \(range)")
+         }
+     }
+     
 --- a/Sources/Postbox/MessageHistoryViewState.swift
 +++ b/Sources/Postbox/MessageHistoryViewState.swift
 @@ -328,7 +328,7 @@
@@ -1887,7 +1897,7 @@
                  SqliteValueBox.removeDatabaseFiles(databasePath: path)
  
                  let maybeDatabase = Database(path, readOnly: false)
-@@ -662,7 +674,7 @@
+@@ -662,17 +674,16 @@
                          return nil
                      }
  
@@ -1896,6 +1906,19 @@
                  }
              }
          }
+ 
+         postboxLog("Did set up encryption")
+ 
+-        if !self.useCaches {
+-            resultCode = database.execute("PRAGMA cache_size=32")
+-            assert(resultCode)
+-        }
++        // Every page read again is decrypted again, so the database people wait for keeps 16 MB of them (SQLite's own limit is 2 MB).
++        resultCode = database.execute(self.useCaches ? "PRAGMA cache_size=-16384" : "PRAGMA cache_size=32")
++        assert(resultCode)
+         resultCode = database.execute("PRAGMA mmap_size=0")
+         assert(resultCode)
+         resultCode = database.execute("PRAGMA synchronous=NORMAL")
 --- a/Sources/Postbox/SqliteValueBoxReencryption.swift
 +++ b/Sources/Postbox/SqliteValueBoxReencryption.swift
 @@ -486,6 +486,13 @@
