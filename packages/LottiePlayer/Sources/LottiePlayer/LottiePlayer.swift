@@ -1,5 +1,6 @@
 import Foundation
 import LottieFrameStorage
+import TelegramRust
 import ColorPalette
 import Strings
 import ImageDecodeXPC
@@ -113,13 +114,6 @@ private struct RenderFpsToken : Hashable {
         self.value = .init(duration: duration, queue: queue)
         self.index = index
     }
-    
-
-    
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(self.value)
-        hasher.combine(self.index)
-    }
 }
 
 public func setLottieRenderingSuspended(_ suspended: Bool) {
@@ -170,21 +164,12 @@ private func filterFrameIfNeeded(_ image: LoomPixelImage) -> LoomPixelImage {
 }
 
 func mirrorFrameRows(_ pixels: inout [UInt8], width: Int, height: Int, bytesPerRow: Int) {
-    guard width > 1, frameLayoutFits(pixels.count, width: width, height: height, bytesPerRow: bytesPerRow) else {
-        return
-    }
-    for row in 0 ..< height {
-        var left = row * bytesPerRow
-        var right = left + (width - 1) * 4
-        while left < right {
-            pixels.swapAt(left, right)
-            pixels.swapAt(left + 1, right + 1)
-            pixels.swapAt(left + 2, right + 2)
-            pixels.swapAt(left + 3, right + 3)
-            left += 4
-            right -= 4
-        }
-    }
+    guard width > 1, frameLayoutFits(pixels.count, width: width, height: height, bytesPerRow: bytesPerRow),
+          let stride = UInt32(exactly: bytesPerRow), var result = LottieFrameBufferPool.shared.take(pixels.count) else { return }
+    let length = height * bytesPerRow, layout = UInt64(stride) << 32 | UInt64(width)
+    guard telegram_pixel_mirror(layout, pixels, length, &result, length) == TELEGRAM_RUST_DONE else { return }
+    if length < pixels.count { result.replaceSubrange(length..., with: pixels[length...]) }
+    pixels = result
 }
 
 func makeDirectFrameImage(source: [UInt8], width: Int, height: Int, bytesPerRow: Int) -> LoomPixelImage? {
@@ -268,12 +253,8 @@ private final class RenderFpsLoops {
     func remove(token: RenderFpsToken) {
         _ = self.loops.modify { loops in
             var loops = loops
-            let loop = loops[token.value]
-            if let loop = loop {
-                let isEmpty = loop.remove(token)
-                if isEmpty {
-                    loops.removeValue(forKey: token.value)
-                }
+            if loops[token.value]?.remove(token) == true {
+                loops.removeValue(forKey: token.value)
             }
             return loops
         }
@@ -287,9 +268,8 @@ private final class RenderFpsLoop {
     private var timer: SwiftSignalKit.Timer?
     private let values = Atomic<[RenderFpsToken: () -> Void]>(value: [:])
     private let queue: Queue
+    private let isWaitingForMain = Atomic<Bool>(value: false)
     init(duration: Double, queue: Queue, suspended: Bool) {
-        
-        
         self.duration = duration
         self.queue = queue
         
@@ -321,6 +301,7 @@ private final class RenderFpsLoop {
     }
     
     private func loop() {
+        guard !isWaitingForMain.with({ $0 }) else { return }
         let values = self.values.with { $0 }
         let batch = LottieMainBatch()
         let threadDictionary = Thread.current.threadDictionary
@@ -331,11 +312,12 @@ private final class RenderFpsLoop {
         }
         threadDictionary[lottieMainBatchKey] = previous
         if !batch.actions.isEmpty {
-            let actions = batch.actions
-            DispatchQueue.main.async {
-                for action in actions {
+            _ = isWaitingForMain.swap(true)
+            DispatchQueue.main.async { [isWaitingForMain] in
+                for action in batch.actions {
                     action()
                 }
+                _ = isWaitingForMain.swap(false)
             }
         }
     }
@@ -926,9 +908,7 @@ private final class PlayerRenderer {
             
         }
         
-        renderNext = {
-            render()
-        }
+        renderNext = render
         
         var firstTimeRendered: Bool = true
         
@@ -1676,11 +1656,6 @@ private final class LottieRenderer : RenderContainer {
 
         return nil
     }
-    
-    deinit {
-        var bp:Int = 0
-        bp += 1
-    }
 }
 
 public enum LottieAnimationType {
@@ -1875,8 +1850,4 @@ public final class LottieAnimation : ValueEquatable {
 
 public struct LottieRunLoop : Hashable {
     public let fps: Int
-    
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(fps)
-    }
 }

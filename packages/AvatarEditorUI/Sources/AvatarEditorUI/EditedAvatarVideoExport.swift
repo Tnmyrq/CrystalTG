@@ -108,15 +108,10 @@ private final class EditedAvatarVideoExport {
     }
 }
 
-func generateEditedAvatarVideo(_ session: PlatformVideoEditSession, composition: AnyObject, leftTrim: Double, rightTrim: Double, keyFrame: Double?) -> Signal<VideoAvatarState, NoError> {
+func generateEditedAvatarVideo(_ session: PlatformVideoEditSession, composition: AnyObject, range: EditedAvatarVideoRange) -> Signal<VideoAvatarState, NoError> {
     return Signal { subscriber in
         let operation = EditedAvatarVideoExport(subscriber: subscriber)
         EditedAvatarVideoExport.queue.justDispatch {
-            guard let range = EditedAvatarVideoRange(duration: session.duration, leftTrim: leftTrim, rightTrim: rightTrim, keyFrame: keyFrame) else {
-                subscriber.putNext(.error)
-                subscriber.putCompletion()
-                return
-            }
             operation.start(session: session, composition: composition, range: range)
         }
         return ActionDisposable {
@@ -125,10 +120,10 @@ func generateEditedAvatarVideo(_ session: PlatformVideoEditSession, composition:
     }
 }
 
-private final class EditedAvatarVideoLayer: LoomLayerProvider {
+private final class EditedAvatarVideoLayer: LoomSlotLayer {
     let nativeContent: LoomHostLayer
     init(_ layer: LoomHostLayer) { nativeContent = layer }
-    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
+    func updateSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
         if size.width.isFinite, size.height.isFinite, nativeContent.bounds.size != size { nativeContent.bounds = CGRect(origin: .zero, size: size) }
     }
 }
@@ -177,8 +172,8 @@ final class EditedAvatarVideo {
     }
 
     func export(crop: VideoAvatarCrop, trim: VideoAvatarTrim, frame: Double?) -> Signal<VideoAvatarState, NoError>? {
-        guard let composition = composition(crop), range(trim, keyFrame: frame) != nil else { return nil }
-        return generateEditedAvatarVideo(session, composition: composition, leftTrim: trim.start, rightTrim: trim.end, keyFrame: frame)
+        guard let composition = composition(crop), let range = range(trim, keyFrame: frame) else { return nil }
+        return generateEditedAvatarVideo(session, composition: composition, range: range)
     }
 
     private static func composition(_ session: PlatformVideoEditSession, _ geometry: EditedAvatarVideoGeometry) -> AnyObject? {

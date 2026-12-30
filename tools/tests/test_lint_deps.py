@@ -15,6 +15,7 @@ sys.path.insert(0, str(TOOLS))
 
 import lint_deps
 from lint_deps_manifest import Call, ManifestError, evaluate, mac_graph
+from checkout_links import checkout_links, source_paths
 
 
 def simple(name, deps=(), products=None, extra_targets="", sources_path=None, settings=""):
@@ -116,6 +117,14 @@ let package = Package(name: "X", targets: [.target(name: "X", dependencies: list
         self.assertEqual(env["more"].values(), [])
         target = env["package"].arg("targets").values()[0]
         self.assertEqual(target.arg("dependencies").values(), ["A", "B"])
+
+    def test_targets_assigned_to_the_package_replace_its_own(self):
+        package = evaluate('let package = Package(name: "X", targets: [.target(name: "Old")])\npackage.targets = [.target(name: "A"), .target(name: "B")]\n')["package"]
+        self.assertEqual([target.arg("name") for target in package.arg("targets").values()], ["A", "B"])
+
+    def test_a_target_removed_by_name_is_gone(self):
+        package = evaluate('let package = Package(name: "X", targets: [.target(name: "A"), .target(name: "B")])\npackage.targets.removeAll { $0.name == "A" }\n')["package"]
+        self.assertEqual([target.arg("name") for target in package.arg("targets").values()], ["B"])
 
     def test_unsupported_statements_are_errors(self):
         for text in ('for target in package.targets { target.dependencies.append("X") }\n',
@@ -724,6 +733,76 @@ class GitLinkTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual((self.directory / "Package.swift").read_text(), simple("Feature", ["Lib"]))
 
+    def test_exact_materialized_copy_is_an_ordinary_source(self):
+        source = "packages/Feature/Sources/Shared/A file.swift"
+        self.repo.write(source, "import Lib\nstruct Item {}\n")
+        path = self.checkout_link("../Shared/A file.swift")
+        (self.repo.root / path).write_bytes((self.repo.root / source).read_bytes())
+        links = checkout_links(self.repo.root, include_submodules=True)
+        with self.assertRaisesRegex(ValueError, "cannot resolve package source link"):
+            list(source_paths([self.repo.root / path], links))
+        result = self.repo.analyze()
+        target = result["graph"].targets["Feature"]
+        self.assertFalse(target.partial)
+        self.assertEqual(target.imports["Lib"]["file"], path)
+        self.assertEqual(found(result, "unused"), {("Feature", "Other")})
+        size = result["details"][("small_package", "Feature", lint_deps.SMALL_PACKAGE)]
+        self.assertEqual(size["lines"], 3)
+        code, out = self.repo.run("--fix-unused")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.directory / "Package.swift").read_text(), simple("Feature", ["Lib"]))
+
+    def test_copies_and_chain_to_materialized_source(self):
+        source = "packages/Feature/Sources/Shared/A file.swift"
+        self.repo.write(source, "import Lib")
+        self.repo.write("packages/Feature/Sources/Feature/import Lib", "import Other\n")
+        first = self.checkout_link("../Shared/A file.swift", "First.swift")
+        second = self.checkout_link("../Shared/A file.swift", "Second.swift")
+        for path in (first, second):
+            (self.repo.root / path).write_bytes((self.repo.root / source).read_bytes())
+        self.checkout_link("First.swift", "Third.swift")
+        result = self.repo.analyze()
+        self.assertFalse(result["graph"].targets["Feature"].partial)
+        self.assertEqual(found(result, "unused"), {("Feature", "Other")})
+        size = result["details"][("small_package", "Feature", lint_deps.SMALL_PACKAGE)]
+        self.assertEqual(size["lines"], 4)
+
+    def test_copy_of_materialized_link_stays_partial(self):
+        source = "packages/Feature/Sources/Shared/A file.swift"
+        self.repo.write(source, "import Lib\n")
+        first = self.checkout_link("../Shared/A file.swift", "First.swift")
+        second = self.checkout_link("First.swift", "Second.swift")
+        for path in (first, second):
+            (self.repo.root / path).write_bytes((self.repo.root / source).read_bytes())
+        result = self.repo.analyze()
+        self.assertTrue(result["graph"].targets["Feature"].partial)
+        self.assertEqual(result["graph"].targets["Feature"].imports["Lib"]["file"], first)
+
+    def test_stale_copies_and_materialized_external_links_stay_partial(self):
+        source = "packages/Feature/Sources/Shared/A file.swift"
+        self.repo.write(source, "import Lib\n")
+        path = self.checkout_link("../Shared/A file.swift")
+        self.repo.write(path, "import Other\n")
+        result = self.repo.analyze()
+        self.assertTrue(result["graph"].targets["Feature"].partial)
+        self.assertNotIn("Other", result["graph"].targets["Feature"].imports)
+        self.repo.write(path, "import Lib\n")
+        external = "submodules/Shared.swift"
+        self.repo.write(external, "import Lib\n")
+        alias = self.checkout_link("../../../../submodules/Shared.swift", "External.swift")
+        (self.repo.root / alias).write_bytes((self.repo.root / external).read_bytes())
+        result = self.repo.analyze()
+        self.assertTrue(result["graph"].targets["Feature"].partial)
+        self.assertEqual(result["graph"].targets["Feature"].imports["Lib"]["file"], path)
+
+    def test_materialized_copies_do_not_mask_missing_or_cyclic_sources(self):
+        missing = self.checkout_link("../Shared/Missing.swift", "Missing.swift")
+        loop = self.checkout_link("Loop.swift", "Loop.swift")
+        for path in (missing, loop):
+            self.repo.write(path, "import Lib\n")
+        self.assertTrue(self.repo.analyze()["graph"].targets["Feature"].partial)
+        self.assertNotIn("Lib", self.repo.analyze()["graph"].targets["Feature"].imports)
+
     def test_external_link_keeps_the_target_partial(self):
         self.repo.write("submodules/Shared.swift", "import Lib\n")
         self.checkout_link("../../../../submodules/Shared.swift")
@@ -756,6 +835,63 @@ class FixUnusedTests(unittest.TestCase):
         repo = self.repo
         for name in ("Lib", "Other", "Third"):
             repo.package(name, simple(name), repo.swift(name))
+
+    def test_sparse_sources_cannot_remove_a_needed_dependency(self):
+        repo = self.repo
+        directory = repo.package("Feature", simple("Feature", ["Lib", "Other", "Third"]), {
+            "Sources/Feature/Visible/View.swift": "import Other\n",
+            "Sources/Feature/Hidden/Slow.swift": "import Lib\n",
+        })
+        manifest = directory / "Package.swift"
+        original = manifest.read_bytes()
+        repo.write(lint_deps.BASELINE, {})
+        baseline = repo.root / lint_deps.BASELINE
+        original_baseline = baseline.read_bytes()
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=repo.root, check=True, capture_output=True)
+
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+        git("sparse-checkout", "init", "--cone")
+        git("sparse-checkout", "set", "packages/Lib", "packages/Other", "packages/Third",
+            "packages/Feature/Sources/Feature/Visible", "tools")
+        hidden = directory / "Sources/Feature/Hidden/Slow.swift"
+        self.assertFalse(hidden.exists())
+        for args in (("--fix-unused", "--package", "Feature"), ("--update-baseline",), ("--ci",)):
+            with self.subTest(args=args):
+                code, out = repo.run(*args)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("sparse checkout", out)
+                self.assertIn("packages/Feature/Sources/Feature/Hidden/Slow.swift", out)
+                self.assertEqual(manifest.read_bytes(), original)
+                self.assertEqual(baseline.read_bytes(), original_baseline)
+        git("sparse-checkout", "set", "packages", "tools")
+        self.assertTrue(hidden.exists())
+        code, out = repo.run("--fix-unused", "--package", "Feature")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(manifest.read_text(), simple("Feature", ["Lib", "Other"]))
+        hidden.unlink()
+        code, out = repo.run("--fix-unused", "--package", "Feature")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(manifest.read_text(), simple("Feature", ["Other"]))
+
+    def test_keeps_escaped_and_conditional_multiline_imports(self):
+        repo = self.repo
+        source = """import `Lib`
+#if os(Windows) || os(Linux)
+@_exported
+import /* shared */
+    Other
+#endif
+// import Third
+"""
+        directory = repo.package("Feature", simple("Feature", ["Lib", "Other", "Third"]), repo.swift("Feature", extra=source))
+        for _ in range(2):
+            code, out = repo.run("--fix-unused")
+            self.assertEqual(code, 0, out)
+            self.assertEqual((directory / "Package.swift").read_text(), simple("Feature", ["Lib", "Other"]))
 
     def test_removes_deps_tuple(self):
         repo = self.repo
@@ -872,6 +1008,23 @@ let package = Package(
 
 
 class SourceScanTests(unittest.TestCase):
+    def test_comments_and_line_breaks_between_import_tokens(self):
+        text = '\ufeff@_exported\nimport /* note */ struct\n    `Kit`.Thing\n'
+        (entry,) = lint_deps.swift_imports(text, through_last_import=True)
+        self.assertEqual(entry[2], "Kit")
+        self.assertIn("@_exported", entry[3])
+
+    def test_imports_after_literals_and_in_extended_regex(self):
+        text = '''let value = "x; import Hidden"; import First
+let pattern = #/
+#if os(Linux)
+import Hidden
+#endif
+/#; @_spi(Test)import Second
+import Cafe\u0301
+'''
+        self.assertEqual([entry[2] for entry in lint_deps.swift_imports(text)], ["First", "Second", "Cafe\u0301"])
+
     def test_strings_and_block_comments_hide_imports(self):
         text = 'import A\nlet s = """\nimport B\n#if X\n"""\n/* import C\n*/\nlet x = "a/*b"\nimport D\n'
         self.assertEqual([entry[2] for entry in lint_deps.swift_imports(text)], ["A", "D"])
@@ -958,6 +1111,10 @@ let important = "import Fake"
         for text in (loop, "if !(" + switch + ") {\n" + loop + "}\n", loop.rstrip("}\n")):
             with self.subTest(text=text), self.assertRaises(ManifestError):
                 evaluate(text)
+
+    def test_a_try_is_read_as_an_unknown_value(self):
+        text = "let served = (try? String(contentsOfFile: \"a\", encoding: .utf8))?.contains(\"b\") ?? true ? [\"on\"] : []\nlet after = try! load(\"c\")\nlet last = \"read\"\n"
+        self.assertEqual(evaluate(text)["last"], "read")
 
     def test_removal_spans(self):
         text = "[.a, .b, .c]"

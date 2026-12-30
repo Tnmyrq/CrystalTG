@@ -4,7 +4,6 @@ import InputDataUI
 import LoomCore
 import LoomTelegramAPI
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -13,20 +12,20 @@ import TelegramUtils
 
 public final class PremiumGiftOrder: LoomScreenLibrary, LoomPageBackend {
     private let context: any AccountContextProtocol
-    private let recipients: [PeerId]
+    private let recipients: [EnginePeer.Id]
     private var products: [PremiumGiftProduct] = []
-    private var users: [PeerId] = []
+    private var users: [EnginePeer.Id] = []
     private var promo: PremiumPromoConfiguration?
     private var feature: LoomScreenHost?
     private var buying = false
     var onBack: (() -> Void)?
 
-    public init(context: any AccountContextProtocol, recipients: [PeerId]) {
+    public init(context: any AccountContextProtocol, recipients: [EnginePeer.Id]) {
         self.context = context
         self.recipients = recipients
     }
 
-    convenience init(context: any AccountContextProtocol, recipient: PeerId, product: PremiumGiftProduct) {
+    convenience init(context: any AccountContextProtocol, recipient: EnginePeer.Id, product: PremiumGiftProduct) {
         self.init(context: context, recipients: [recipient])
         users = recipients
         products = [product]
@@ -158,10 +157,10 @@ public final class PremiumGiftOrder: LoomScreenLibrary, LoomPageBackend {
         #endif
     }
 
-    func media(_ element: Element, _ changed: @escaping (Value) -> Void) -> LoomNativeControl? {
+    func media(_ element: any LoomMediaSlot, _ changed: @escaping (Value) -> Void) -> LoomNativeControl? {
         let prefix = "premium:perk:"
-        guard let promo, element.style.image.hasPrefix(prefix),
-              let perk = PremiumValue(rawValue: String(element.style.image.dropFirst(prefix.count))),
+        guard let promo, element.image.hasPrefix(prefix),
+              let perk = PremiumValue(rawValue: String(element.image.dropFirst(prefix.count))),
               !perk.isBusiness, perk == .business || context.premiumOrder.premiumValues.contains(perk),
               let child = LoomScreens.controller("premium.features", context: context, state: ["feature": .string(perk.rawValue)], native: ["configuration": promo, "size": element.frame.size, "back": { [weak self] in self?.onBack?() } as () -> Void]) as? LoomScreenController else { return nil }
         retire()

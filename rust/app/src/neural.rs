@@ -5,7 +5,7 @@ use telegram_neural_motion::{
     Rect, Size,
 };
 
-type Cloud = Mutex<ChatNeuralCloud>;
+type Cloud = Mutex<Box<ChatNeuralCloud>>;
 
 #[derive(Default)]
 struct Painter {
@@ -109,7 +109,7 @@ fn set(cloud: &mut ChatNeuralCloud, [quiet, side, reach, x, y]: [f64; 5]) {
 fn cloud(id: u64, input: &[u8]) -> LoomBridgeAnswer {
     let make = || {
         Some(match id {
-            0 => ChatNeuralCloud::new(u64::from_le_bytes(input.try_into().ok()?)),
+            0 => Box::new(ChatNeuralCloud::new(u64::from_le_bytes(input.try_into().ok()?))),
             _ => find::<Cloud>(id)?.lock().ok()?.clone(),
         })
     };
@@ -330,7 +330,7 @@ mod tests {
 
     fn kept(answer: LoomBridgeAnswer) -> u64 {
         let text = format!("{answer:?}");
-        assert!(text.ends_with("state: 0 }"), "{text}");
+        assert!(answer.state == 0, "{text}");
         let id = text.split(&[' ', ',']).nth(3);
         id.and_then(|id| id.parse().ok()).unwrap()
     }

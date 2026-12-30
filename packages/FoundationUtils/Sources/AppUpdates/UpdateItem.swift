@@ -1,5 +1,7 @@
 import Foundation
 import FoundationUtils
+import PlatformServices
+import TelegramRust
 
 public struct UpdateVersion: Comparable {
     private let parts: [Int]
@@ -59,5 +61,22 @@ public struct UpdateItem: Equatable {
             return (item, version)
         }
         return suitable.max { $0.version < $1.version }?.item
+    }
+}
+
+extension UpdateItem {
+    static func feed(_ feed: Data) -> [UpdateItem]? {
+        guard let bytes = telegram_update_feed_read(0, feed.isEmpty ? [0] : Array(feed), feed.count).bytes else { return nil }
+        return IsolatedReader.read(Data(bytes)) { reader in
+            try reader.array(maximum: bytes.count, minimumBytes: 12) { reader -> [UpdateItem] in
+                let notes = try reader.string(maximum: bytes.count), minimum = try reader.string(maximum: bytes.count)
+                return try reader.array(maximum: bytes.count, minimumBytes: 4) { reader -> UpdateItem? in
+                    let fields = try reader.array(maximum: bytes.count, minimumBytes: 8) { (try $0.string(maximum: bytes.count), try $0.string(maximum: bytes.count)) }
+                    let named = Dictionary(fields) { $1 }
+                    try reader.check(named.count == fields.count)
+                    return UpdateItem(named, notes: notes, minimumSystem: minimum)
+                }.compactMap { $0 }
+            }.flatMap { $0 }
+        }
     }
 }

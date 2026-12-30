@@ -2,18 +2,21 @@ import Foundation
 
 public struct PreviewSenderAttachments {
     public struct Request: Equatable {
-        public let urls: [URL], state: PreviewSenderSendingState, previews: [String: String]
+        public let urls: [URL], state: PreviewSenderSendingState, previews: [String: String], names: [String: String]
         fileprivate var revision = 0
 
-        public init(urls: [URL] = [], state: PreviewSenderSendingState, previews: [String: String] = [:]) { (self.urls, self.state, self.previews) = (urls, state, previews) }
+        public init(urls: [URL] = [], state: PreviewSenderSendingState, previews: [String: String] = [:], names: [String: String] = [:]) { (self.urls, self.state, self.previews, self.names) = (urls, state, previews, names) }
     }
 
     public private(set) var urls: [URL]
     public private(set) var previews: [String: String] = [:]
+    public private(set) var names: [String: String] = [:]
     public var state: PreviewSenderSendingState
     private var requested: Request?
+    private let opened: Set<URL>
 
-    public init(_ urls: [URL], state: PreviewSenderSendingState) { (self.urls, self.state) = (Self.unique(urls), state) }
+    public init(_ urls: [URL], state: PreviewSenderSendingState) { (self.urls, self.state, opened) = (Self.unique(urls), state, Set(urls)) }
+    public var hasChanges: Bool { !opened.isSuperset(of: urls) || !previews.isEmpty }
 
     private static func unique(_ urls: [URL]) -> [URL] {
         var seen = Set<URL>()
@@ -25,6 +28,7 @@ public struct PreviewSenderAttachments {
         defer { urls = list }
         state.keepSpoilers(of: list)
         previews = previews.filter { paths.contains($0.key) }
+        names = names.filter { paths.contains($0.key) }
         return urls != list
     }
 
@@ -43,6 +47,20 @@ public struct PreviewSenderAttachments {
         return set(list)
     }
 
+    public mutating func edit(_ old: URL, into new: URL, keepsPreview: Bool) -> Bool {
+        let name = Self.name(names[old.path] ?? old.lastPathComponent, writtenAs: new.pathExtension), isFree = !urls.contains(new) || old == new
+        let changed = replace(old, with: new, keepsPreview: keepsPreview)
+        if isFree, urls.contains(new) { names[new.path] = name }
+        return changed
+    }
+
+    private static func name(_ name: String, writtenAs ext: String) -> String {
+        func kind(_ ext: String) -> String { ["jpg": "jpeg", "tif": "tiff"][ext.lowercased()] ?? ext.lowercased() }
+        let name = name as NSString
+        guard !ext.isEmpty, kind(name.pathExtension) != kind(ext) else { return name as String }
+        return name.deletingPathExtension + "." + ext
+    }
+
     public func moved(from: Int, to: Int) -> [URL]? {
         guard urls.indices.contains(from), urls.indices.contains(to), from != to else { return nil }
         var list = urls
@@ -56,7 +74,7 @@ public struct PreviewSenderAttachments {
     }
 
     public mutating func request() -> Request? {
-        var next = Request(urls: urls, state: state, previews: previews)
+        var next = Request(urls: urls, state: state, previews: previews, names: names)
         next.revision = requested?.revision ?? 0
         guard next != requested else { return nil }
         next.revision += 1

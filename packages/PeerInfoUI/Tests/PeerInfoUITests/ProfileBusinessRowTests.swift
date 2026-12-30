@@ -7,10 +7,12 @@ import TelegramUtils
 import XCTest
 @testable import PeerInfoUI
 
-final class ProfileBusinessRowTests: XCTestCase {
-    override func setUp() {
-        super.setUp()
-        UITestBootstrap.install()
+final class ProfileBusinessRowTests: PeerInfoInstalledTestCase {
+    func testBusinessMapUsesTheProfileNameAndStreet() {
+        let peer = testUser(firstName: "Workshop"), profile = testUserArgs(peerId: peer.id)
+        let location = TelegramBusinessLocation(address: "Main St", coordinates: .init(latitude: 40.5, longitude: 10.5))
+        XCTAssertEqual(profile.locationVenue(peer, location), ["title": "Workshop", "address": "Main St", "latitude": 40.5, "longitude": 10.5])
+        XCTAssertNil(profile.locationVenue(peer, TelegramBusinessLocation(address: "Main St", coordinates: nil)))
     }
 
     func testLocationAddressHoursAndCardWidthAlignment() throws {

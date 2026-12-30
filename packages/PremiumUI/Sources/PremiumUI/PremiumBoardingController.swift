@@ -8,7 +8,6 @@ import LoomCore
 import PlatformServices; import Colors
 import LoomTelegram
 import LoomUI
-import Postbox
 import SceneEffects
 import SwiftSignalKit
 import TelegramContext
@@ -18,7 +17,7 @@ import TelegramTheme
 import TelegramUtils
 
 public final class PremiumBoardingSession: LoomBoundLibrary {
-    private let environment: LoomUIEnvironment?, focus: PremiumBoardingEntryTag?
+    private let environment: LoomUIEnvironment?
     let context: any AccountContextProtocol
     let source: PremiumLogEventsSource
     let openFeatures: Bool
@@ -41,7 +40,6 @@ public final class PremiumBoardingSession: LoomBoundLibrary {
         screen.environment = environment.map { Self.periodEnvironment($0, presentation: presentation) }
         screen.state.merge([
             "hostStyle": hostStyleRecord(),
-            "focus": .string(focus == .toggleAds ? "toggle_ads" : ""),
             "openInitialFeature": .bool(openFeatures),
         ]) { $1 }
         screen.meta["analytics"] = .string(Self.analytics(source).rawValue)
@@ -82,7 +80,6 @@ public final class PremiumBoardingSession: LoomBoundLibrary {
         source = arguments.native("source") ?? PremiumLogEventsSource(loomName: arguments.state["sourceName"]?.text ?? "settings")
         openFeatures = arguments.state["openFeatures"] == .bool(true)
         presentation = arguments.native("theme") ?? theme
-        focus = arguments.native("focus")
         let analytics: AnalyticsContext? = arguments.native("analytics")
         analyticsContext = analytics ?? Analytics.shared.unresolvedContext()
         presented = analytics?.beginPresentation()
@@ -161,7 +158,7 @@ public final class PremiumBoardingSession: LoomBoundLibrary {
         }
     }
 
-    private func openInfo(_ peerId: PeerId, _ action: ChatInitialAction?) {
+    private func openInfo(_ peerId: EnginePeer.Id, _ action: ChatInitialAction?) {
         var updated = action
         if case let .start(parameter, _) = action { updated = .start(parameter: parameter, behavior: .automatic) }
         PremiumAppActions.openChatObserved(context, peerId, updated, analyticsContext: analyticsContext)
@@ -178,7 +175,7 @@ public final class PremiumBoardingSession: LoomBoundLibrary {
         return openedChat
     }
 
-    func page(_ element: Element) -> LoomNativeControl? {
+    func page(_ element: any LoomMediaSlot) -> LoomNativeControl? {
         guard let feature, pageController == nil else { return nil }
         let presentationScope = analyticsContext.beginPresentation()
         defer { presentationScope.end() }
@@ -192,7 +189,7 @@ public final class PremiumBoardingSession: LoomBoundLibrary {
             self.accept(months: feature.months, call: call) { [weak self] in self?.closeScreen?() }
         }
         guard let controller = LoomScreens.controller("premium.features", context: context,
-            state: ["feature": .string(feature.value.rawValue), "offerButton": element.style.embedState],
+            state: ["feature": .string(feature.value.rawValue), "offerButton": element.embedState],
             native: ["theme": presentation, "stickers": stickers, "configuration": premiumConfiguration, "size": element.frame.size, "back": feature.back, "accept": accept]) as? LoomScreenController else { return nil }
         controller.analyticsContext = analyticsContext
         pageController = controller
@@ -219,7 +216,7 @@ public final class PremiumBoardingSession: LoomBoundLibrary {
         var answered = false
         defer { if !answered { call.reply(.null) } }
         let context = self.context, analyticsContext = self.analyticsContext
-        let openInfo: (PeerId, Bool, MessageId?, ChatInitialAction?) -> Void = { [weak self] peerId, _, _, action in
+        let openInfo: (EnginePeer.Id, Bool, EngineMessage.Id?, ChatInitialAction?) -> Void = { [weak self] peerId, _, _, action in
             self?.openInfo(peerId, action); close()
         }
         if source == .grace_period {
@@ -249,8 +246,8 @@ public final class PremiumBoardingSession: LoomBoundLibrary {
         }
     }
 
-    func media(_ element: Element) -> LoomNativeControl? {
-        guard element.kind == .media, !element.frame.isEmpty else { return nil }
-        return element.style.image == "premiumBoarding:page" ? page(element) : nil
+    func media(_ element: any LoomMediaSlot) -> LoomNativeControl? {
+        guard element.isMedia, !element.frame.isEmpty else { return nil }
+        return element.image == "premiumBoarding:page" ? page(element) : nil
     }
 }

@@ -1,16 +1,5 @@
-import ChatHistoryModel
-import ChatModeTypes
-import Foundation
 import HostedRows
 import LoomCompiler
-import LoomCore
-import LoomUI
-import PlatformServices
-import Postbox
-import TelegramTheme
-import TelegramUtils
-import Colors
-import XCTest
 @testable import TelegramCore
 @testable import ChatUI
 
@@ -25,11 +14,11 @@ final class ChatCompactMarkupSupportTests: ChatUITestCase {
         }
         let styled = ReplyMarkupButton(title: "Tonplay", titleWhenForwarded: nil, action: .url("https://telegram.me/tonplay/dapp"), style: .init(color: .primary, iconFileId: 5_368_324_170_671_202_286))
         let (msg, entry) = makeEntry(styled)
-        XCTAssertTrue(ChatCompactChrome.markupSupported(msg))
-        let rebuilt = ChatCompactChrome.markupSource(msg, entry: entry, presentation: theme, isIncoming: false)
+        XCTAssertTrue(ChatCompactChrome.markupSupported(EngineMessage(msg)))
+        let rebuilt = ChatCompactChrome.markupSource(EngineMessage(msg), entry: entry, presentation: theme, isIncoming: false)
         XCTAssertTrue(rebuilt.supported && rebuilt.source?.rows.first?.first?.title.string == clown_space + "Tonplay")
         XCTAssertEqual(try XCTUnwrap(rebuilt.source.flatMap { ChatCompactChrome.markup($0, width: 280, scale: 2) }).rows.first?.count, 1)
-        XCTAssertFalse(ChatCompactChrome.markupSupported(makeEntry(.init(title: "Approve", titleWhenForwarded: nil, action: .url(SuggestedPostMessageAttribute.commandApprove), style: nil)).0))
+        XCTAssertFalse(ChatCompactChrome.markupSupported(EngineMessage(makeEntry(.init(title: "Approve", titleWhenForwarded: nil, action: .url(SuggestedPostMessageAttribute.commandApprove), style: nil)).0)))
     }
 }
 
@@ -99,6 +88,13 @@ extension ChatHistoryMediaModeTests {
             let center = CGPoint(x: btnAnchor.frame.midX, y: btnAnchor.frame.midY)
             XCTAssertTrue(ChatLoomDrawnRegionActions.activateAnchor(target: cbTarget, local: center, pressed: center, clickCount: 1))
             XCTAssertEqual(callbacks, [payload])
+            XCTAssertFalse(cbTarget.isPressable(at: center, host: nil))
+            XCTAssertFalse(cbTarget.isPressable(at: CGPoint(x: -20, y: -20), host: nil))
+            let spots: [(ChatLoomTextBubble.Region, Bool)] = [(.reply, true), (.avatar, true), (.comments, true), (.adminBadge, peer is TelegramChannel), (.sending, false), (.failed, false), (.caption, false)]
+            for (region, expected) in spots {
+                let target = ChatLoomDrawnRowTarget(key: 1, item: mixedItem, actions: cbTarget.actions, row: cbTarget.row, dx: 0, bubble: cbTarget.bubble, time: nil, texts: [], body: nil, selectables: [], regions: [(region, CGRect(x: 0, y: 0, width: 40, height: 20))])
+                XCTAssertEqual(target.isPressable(at: CGPoint(x: 10, y: 10), host: nil), expected, region.rawValue)
+            }
 
             let hovers = mixedBubble.extras.texts.map { $0.hover(selecting: false) { _ in 0 } }
             for (_, rect) in mixedBubble.extras.anchors.filter({ $0.id.hasPrefix("richtext:button:") }) {
@@ -155,7 +151,7 @@ extension ChatHistoryMediaModeTests {
                 var clicked: [MemoryBuffer] = []
                 groupInt.requestMessageActionCallback = { id, web, cb in XCTAssertEqual(id, btnPdf.id); XCTAssertFalse(web); if let cb { clicked.append(cb.data) } }
                 for (_, rect) in row.anchors {
-                    XCTAssertTrue(frame.contains(rect) && ChatLoomDrawnRegionActions.activateAnchor(target: target, local: CGPoint(x: rect.midX, y: rect.midY), pressed: CGPoint(x: rect.midX, y: rect.midY), clickCount: 1))
+                    XCTAssertTrue(frame.contains(rect) && target.isPressable(at: CGPoint(x: rect.midX, y: rect.midY), host: nil) && ChatLoomDrawnRegionActions.activateAnchor(target: target, local: CGPoint(x: rect.midX, y: rect.midY), pressed: CGPoint(x: rect.midX, y: rect.midY), clickCount: 1))
                 }
                 XCTAssertEqual(clicked, [MemoryBuffer(data: Data([0])), MemoryBuffer(data: Data([1]))])
             }

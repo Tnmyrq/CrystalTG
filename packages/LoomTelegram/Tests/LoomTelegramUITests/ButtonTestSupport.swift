@@ -1,32 +1,33 @@
 import AppKit
-import LoomCompiler
+import XCTest
 import LoomCore
-import LoomTelegram
 import LoomUI
 
-func makeButtonTestView(_ source: String, windows: inout [NSWindow], size: CGSize = CGSize(width: 240, height: 120),
-                        theme: LoomTheme = .light, prelude: String? = LoomPrelude.telegram) throws -> LoomView {
-    let document = try LoomCompiler.compile(source, prelude: prelude)
-    let frame = CGRect(origin: .zero, size: size)
-    let view = LoomView(document: try Document(data: document.encoded()), theme: theme, frame: frame)
-    return mountTestView(view, windows: &windows)
-}
-
 extension WindowTestCase {
-    func mountWindow(_ view: LoomView, titled: Bool = false) {
-        let window = NSWindow(contentRect: view.frame, styleMask: titled ? [.titled] : [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        windows.append(window)
+    func assertPressedViewReleased(file: StaticString = #filePath, line: UInt = #line, makeView: () throws -> LoomView) throws {
+        weak var weakView: LoomView?
+        try autoreleasepool {
+            let view = try makeView()
+            let button = try firstElement(view, .button, file: file, line: line)
+            view.mouseMoved(with: mouse(.mouseMoved, at: button, in: view))
+            view.mouseDown(with: mouse(.leftMouseDown, at: button, in: view))
+            weakView = view
+            closeTestWindows(detach: true)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while weakView != nil && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertNil(weakView, file: file, line: line)
     }
+
+    func mountWindow(_ view: LoomView, titled: Bool = false) { windows.append(makeTestWindow(showing: view, titled: titled)) }
 
     func mountTitled(_ view: LoomView) -> LoomView {
         mountWindow(view, titled: true)
         view.updateNow()
         return view
     }
-
-    func closeLastTestWindow() { windows.removeLast().close() }
 }
 
 func makeTestPlatformView(wantsLayer: Bool = false) -> NSView {
@@ -52,7 +53,7 @@ func sendMouse(_ type: NSEvent.EventType, _ view: LoomView, _ element: Element, 
 }
 
 func sendMouse(_ type: NSEvent.EventType, _ point: CGPoint, in view: LoomView, clicks: Int = 1) {
-    let event = mouse(type, location: view.convert(point, to: nil), windowNumber: view.window!.windowNumber, clicks: clicks)!
+    let event = mouse(type, location: view.convert(point, to: nil), windowNumber: view.window?.windowNumber ?? 0, clicks: clicks)!
     switch type {
     case .leftMouseDown: view.mouseDown(with: event)
     case .leftMouseDragged: view.mouseDragged(with: event)
@@ -64,10 +65,8 @@ func sendMouse(_ type: NSEvent.EventType, _ point: CGPoint, in view: LoomView, c
 
 func sendClick(_ view: LoomView, _ p: CGPoint) {
     let flipped = view.isFlipped ? p : CGPoint(x: p.x, y: view.bounds.height - p.y)
-    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-        let e = mouse(type, location: view.convert(flipped, to: nil), windowNumber: view.window?.windowNumber ?? 0)!
-        if type == .leftMouseDown { view.mouseDown(with: e) } else { view.mouseUp(with: e) }
-    }
+    sendMouse(.leftMouseDown, flipped, in: view)
+    sendMouse(.leftMouseUp, flipped, in: view)
 }
 
 func sendScrollWheel(_ view: LoomView, dx: Int32, dy: Int32 = 0, phase: Int64) {

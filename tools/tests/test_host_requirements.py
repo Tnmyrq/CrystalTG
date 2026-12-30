@@ -1,5 +1,6 @@
 import io
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -13,9 +14,9 @@ sys.path.insert(0, str(HOST))
 import requirements
 
 VERSIONS = {"swift": "Swift version 6.4.4 (swift-6.4.4-RELEASE)", "cargo": "cargo 1.96.1"}
-CHECKOUT = ["packages/Loom/Devkit/gpui/Cargo.toml", "third-party/widget-sandbox/Package.swift", "submodules/tlottie/Cargo.toml", "submodules/tinyasr/Cargo.toml", "submodules/libprisma/libprisma/grammars.dat", "submodules/tg_owt/CMakeLists.txt", "submodules/tgcalls/tgcalls/Call.h",
-            "submodules/telegram-ios/submodules/README.md", "submodules/telegram-ios/third-party/mtproto-engine/Cargo.toml", "submodules/telegram-ios/third-party/td/td/CMakeLists.txt",
-            "engine/Package.swift", "engine/native/Cargo.toml"]
+CHECKOUT = ["packages/Loom/Devkit/gpui/Cargo.toml", "third-party/widget-sandbox/Package.swift", "submodules/tlottie/Cargo.toml", "submodules/tinyasr/Cargo.toml", "submodules/libprisma/libprisma/grammars.dat", "submodules/tg_owt/CMakeLists.txt", "submodules/tg_owt/src/api/audio_codecs/audio_decoder_factory.h", "submodules/tgcalls/tgcalls/Call.h",
+            "submodules/telegram-ios/submodules/README.md", "submodules/telegram-ios/third-party/mtproto-engine/Cargo.toml", "submodules/telegram-ios/third-party/mtproto-engine/rust-toolchain.toml", "submodules/telegram-ios/third-party/td/td/CMakeLists.txt",
+            "engine/Package.swift", "engine/native/Cargo.toml", *requirements.mac_libraries()]
 
 
 class Requirements(unittest.TestCase):
@@ -28,12 +29,17 @@ class Requirements(unittest.TestCase):
             (self.root / name).touch()
 
     def check(self, system="Linux", engine="engine", programs=lambda name: name, libraries=lambda name: True, release=None, rebuild=True):
-        def answer(*command):
-            if command[0] == "pkg-config":
-                return "" if libraries(command[-1]) else None
-            return VERSIONS.get(command[0])
+        def run(command, **options):
+            if command[:2] == ["pkg-config", "--exists"]:
+                return subprocess.CompletedProcess(command, 0 if all(map(libraries, command[2:])) else 1)
+            if command[0] == "swift" and command[-1] == "dump-package":
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if len(command) == 2 and command[0] in ("swift", "cargo") and command[1] == "--version":
+                version = VERSIONS.get(command[0])
+                return subprocess.CompletedProcess(command, 0 if version is not None else 1, stdout=version)
+            raise AssertionError(command)
 
-        with mock.patch.object(requirements.shutil, "which", programs), mock.patch.object(requirements, "answer", answer), mock.patch.object(requirements, "distribution", lambda: release or {}):
+        with mock.patch.object(requirements.shutil, "which", programs), mock.patch.object(requirements.subprocess, "run", run), mock.patch.object(requirements, "distribution", lambda: release or {}):
             try:
                 calls, ffmpeg = ([self.root / "calls"], [self.root / "ffmpeg"]) if rebuild else ([], [])
                 requirements.check(self.root, system, self.root / engine, calls, ffmpeg)
@@ -45,17 +51,8 @@ class Requirements(unittest.TestCase):
         for system in ("Linux", "Windows", "Darwin"):
             self.assertEqual(self.check(system), "")
 
-    def test_plutil_is_required_even_when_native_libraries_are_ready(self):
-        for system in ("Linux", "Windows", "Darwin"):
-            for rebuild in (False, True):
-                with self.subTest(system=system, rebuild=rebuild):
-                    self.assertEqual(self.check(system, rebuild=rebuild), "")
-                    message = self.check(system, programs=lambda name: None if name == "plutil" else name, rebuild=rebuild)
-                    self.assertIn("plutil is not on PATH", message)
-                    self.assertIn("binary property list", message)
-
     def test_everything_that_is_missing_is_named_at_once(self):
-        message = self.check(engine="nowhere", programs=lambda name: None, libraries=lambda name: False)
+        message = self.check(engine="nowhere", programs=lambda name: None, libraries=lambda name: False, release={"ID": "ubuntu"})
         for part in ("git is not on PATH", "swift is not on PATH", "cargo is not on PATH", "rustup is not on PATH", "cc, ", "clang-18", "gperf", "pkg-config", "libxkbcommon-x11-dev", "libxtst-dev", "the engine is not staged"):
             self.assertIn(part, message)
 
@@ -64,6 +61,16 @@ class Requirements(unittest.TestCase):
         self.assertIn("libwebkit2gtk-4.1-dev", self.check(libraries=missing, release={"ID": "ubuntu"}, rebuild=False))
         self.assertEqual(self.check("Windows", libraries=missing), "")
         self.assertEqual(self.check("Darwin", libraries=missing), "")
+
+    def test_unbuilt_native_libraries_stop_only_the_mac(self):
+        self.assertIn("core-xprojects/webrtc/build/webrtc/libmac_framework_objc_static.a", requirements.mac_libraries())
+        for path in requirements.mac_libraries()[-4:]:
+            (self.root / path).unlink()
+            self.assertIn(f"not built, such as {path}: follow steps 1 to 3 of INSTALL.md", self.check("Darwin"))
+            for system in ("Linux", "Windows"):
+                self.assertNotIn("INSTALL.md", self.check(system))
+            (self.root / path).touch()
+        self.assertNotIn("INSTALL.md", self.check("Darwin"))
 
     def test_install_command_of_the_distribution(self):
         missing = lambda name: name != "alsa"
@@ -148,6 +155,8 @@ class Build(unittest.TestCase):
         self.assertNotIn("Traceback", done.stderr)
         for part in ("git is not on PATH", "swift is not on PATH", "cargo is not on PATH", "the engine is not staged"):
             self.assertIn(part, done.stderr)
+        if platform.system() == "Linux":
+            self.assertRegex(done.stderr, r"missing programs: [^\n]*\bpatch\b")
 
 
 if __name__ == "__main__":

@@ -450,6 +450,15 @@ final class PlatformRegularFileTests: FolderTestCase {
         }
     }
 
+    func testATemporaryFolderGoesAsSoonAsItsFileIsFree() throws {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory() + "tg_temp_archive_4000000002_1"), file = folder.appendingPathComponent("Holiday/photo.png")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: file)
+        try release(hold(file, sharing: FILE_SHARE_READ), after: 0.3)
+        PlatformFiles.removeTemporary(folder.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
     func testAFileHeldForLongIsLeftAsItWas() throws {
         let file = root.appendingPathComponent("file"), next = root.appendingPathComponent("next"), unused = root.appendingPathComponent("unused")
         try Data([1]).write(to: file)
@@ -472,6 +481,9 @@ final class PlatformRegularFileTests: FolderTestCase {
         let target = try XCTUnwrap(paths.first { $0 == path }, path)
         XCTAssertEqual(files.readFile(URL(fileURLWithPath: target), maximumBytes: 2)?.bytes, [5, 6])
         XCTAssertEqual(URL(fileURLWithPath: paths[0] + ".gone").followingLinks.path, paths[0] + ".gone")
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: paths[0])
+        XCTAssertEqual(files.readFile(link.followingLinks, maximumBytes: 2)?.bytes, [5, 6])
     }
 
     func testAFolderNamedLikeAShareStaysAFolder() throws {

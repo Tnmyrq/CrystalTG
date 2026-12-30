@@ -60,9 +60,9 @@ final class LoomSearchBand {
         resolved = document
         field.style = .init(style?.search ?? presentation.search)
         field.clearAccessibilityLabel = localizedString("VoiceOver.Search.Clear")
-        view.runtime.set("embedded", .bool(style != nil))
-        view.runtime.set("fill", .string(style?.background.flatMap { LoomColorHex.clampedSRGB($0.cgColor) } ?? ""))
-        view.runtime.set("ink", .string(style?.ink.flatMap { LoomColorHex.clampedSRGB($0.cgColor) } ?? ""))
+        view.set("embedded", .bool(style != nil))
+        view.set("fill", .string(style?.background.flatMap { LoomColorHex.clampedSRGB($0.cgColor) } ?? ""))
+        view.set("ink", .string(style?.ink.flatMap { LoomColorHex.clampedSRGB($0.cgColor) } ?? ""))
         view.updateNow()
     }
     func focus() {
@@ -93,11 +93,13 @@ final class LoomPasteHandlerNode {
 private struct LoomMenuAnchor {
     weak var view: PlatformHost?
     let event: PlatformInputEvent
+    var glassID: String?
 }
 private var loomMenuAnchor: LoomMenuAnchor?
 extension LoomView {
-    func performHeaderAction(_ side: String, _ action: () -> Void) {
-        guard let button = element(id: "modal." + side) else { return action() }
+    public func performHeaderAction(_ side: String, navigation: Bool = false, _ action: () -> Void) {
+        let id = (navigation ? "navigation.action." : "modal.") + side
+        guard let button = element(id: id) else { return action() }
         let frame = rect(of: button)
         let previous = loomMenuAnchor
         defer { loomMenuAnchor = previous }
@@ -107,12 +109,13 @@ extension LoomView {
         } else if let center = centeredMenuEvent(in: frame) {
             loomMenuAnchor = LoomMenuAnchor(view: self, event: center)
         }
+        if navigation { loomMenuAnchor?.glassID = id }
         action()
     }
-    var menuAnchor: (view: PlatformHost, event: PlatformInputEvent)? {
+    var menuAnchor: (view: PlatformHost, event: PlatformInputEvent, glassID: String?)? {
         guard let anchor = loomMenuAnchor, let window else { return nil }
-        if let view = anchor.view, view.hostWindow === window { return (view, anchor.event) }
-        return anchor.event.hostWindow === window ? (self, anchor.event) : nil
+        if let view = anchor.view, view.hostWindow === window { return (view, anchor.event, anchor.glassID) }
+        return anchor.event.hostWindow === window ? (self, anchor.event, nil) : nil
     }
 }
 extension LoomScreenController {
@@ -133,7 +136,7 @@ extension LoomScreenController {
     }
     private func syncSearch(animated: Bool) {
         guard let slot = searchSlot, let view = loomView else { return }
-        let shown = view.runtime.value(of: slot)?.isTruthy ?? false
+        let shown = view.value(of: slot)?.isTruthy ?? false
         guard shown != searchShown, let search = searchBand ?? makeSearchBand() else { return }
         searchShown = shown
         insetSectionsForSearch(shown, animated: animated)
@@ -174,7 +177,7 @@ extension LoomScreenController {
         handle("search", [.string(query)])
     }
     func handleAnchoredAtClickedPoint(_ name: String, _ arguments: [Value]) {
-        guard let event = Platform.current.input.currentEvent, let view = event.hostWindow?.host(at: event.locationInWindow) else { handle(name, arguments); return }
+        guard loomMenuAnchor == nil, let event = Platform.current.input.currentEvent, let view = event.hostWindow?.host(at: event.locationInWindow) else { handle(name, arguments); return }
         loomMenuAnchor = LoomMenuAnchor(view: view, event: event)
         handle(name, arguments)
         loomMenuAnchor = nil
@@ -222,17 +225,17 @@ extension LoomScreenController {
         guard let window else { return }
         if keyHandlerWindow !== window { removeKeyHandlers() }
         keyHandlerWindow = window
-        if !takesKeys, document.hasKeyFields {
-            for key in Self.keyFieldKeys {
-                window.set(key, nil, with: self, priority: .modal) { [weak self] _ in self?.passToKeyField(key) ?? .rejected }
-            }
+        for (key, name) in installedNavigationKeys {
+            window.set(key, nil, with: self, priority: .modal, LoomModals.pageKey(in: window, of: self) { [weak self] _ in
+                guard let self, let view = self.loomView else { return .rejected }
+                if view.reservesNavigationKey(name) { return .invokeNext }
+                if self.runKey(name) { return .invoked }
+                return view.keyFieldTakes(key.rawValue) ? .invokeNext : .rejected
+            })
         }
         guard takesKeys else { return }
         window.set(.Delete, nil, with: self, priority: .medium, LoomModals.pageKey(in: window, of: self) { [weak self] _ in self?.runKey("delete") == true ? .invoked : .rejected })
         window.set(shortcut: "search_in_chat", with: self, priority: .medium, handler: LoomModals.pageKey(in: window, of: self) { [weak self] _ in self?.runKey("search") == true ? .invoked : .rejected })
-        for (key, name) in Self.navigationKeys {
-            window.set(key, nil, with: self, priority: .modal, LoomModals.pageKey(in: window, of: self) { [weak self] _ in guard let self else { return .rejected }; return self.runKey(name) ? .invoked : self.passToKeyField(key) })
-        }
         for (key, name) in Self.commandKeys {
             window.set(key, [.command], with: self, priority: .modal, LoomModals.pageKey(in: window, of: self) { [weak self] _ in self?.runKey(name) == true ? .invoked : .rejected })
         }
@@ -240,17 +243,14 @@ extension LoomScreenController {
     func removeKeyHandlers() {
         guard let window = keyHandlerWindow ?? window else { return }
         keyHandlerWindow = nil
-        if !takesKeys, document.hasKeyFields {
-            for key in Self.keyFieldKeys { window.remove(key, nil, of: self) }
-        }
+        for (key, _) in installedNavigationKeys { window.remove(key, nil, of: self) }
         guard takesKeys else { return }
         window.remove(.Delete, nil, of: self)
         window.remove(shortcut: "search_in_chat", object: self)
-        for (key, _) in Self.navigationKeys { window.remove(key, nil, of: self) }
         for (key, _) in Self.commandKeys { window.remove(key, [.command], of: self) }
     }
-    private func passToKeyField(_ key: KeyboardKey) -> KeyHandlerResult { loomView?.keyFieldTakes(key.rawValue) == true ? .invokeNext : .rejected }
-    private static let keyFieldKeys: [KeyboardKey] = LoomView.keyFieldKeyCodes.compactMap(KeyboardKey.init(rawValue:))
+    private var installedNavigationKeys: [(KeyboardKey, String)] { takesKeys ? Self.navigationKeys : Self.focusKeys }
+    private static let focusKeys = navigationKeys.filter { [.Tab, .UpArrow, .DownArrow, .LeftArrow, .RightArrow].contains($0.0) }
     private static let navigationKeys: [(KeyboardKey, String)] = [(.UpArrow, "up"), (.DownArrow, "down"), (.LeftArrow, "left"), (.RightArrow, "right"), (.Tab, "tab"), (.PageUp, "pageUp"), (.PageDown, "pageDown"), (.Home, "home"), (.End, "end")]
     private static let commandKeys: [(KeyboardKey, String)] = [KeyboardKey.Zero, .One, .Two, .Three, .Four, .Five, .Six, .Seven, .Eight, .Nine].enumerated().map { ($1, "cmd\($0)") } + [(.R, "cmdR"), (.T, "cmdT")]
 }

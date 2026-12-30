@@ -31,7 +31,8 @@ let package = Package(
     ],
     dependencies: [
         .package(name: "PlatformMac", path: "../PlatformMac"),
-        .package(name: "PlatformServices", path: "../PlatformServices"),
+        .package(name: "PlatformIsolation", path: "../PlatformIsolation"),
+        .package(name: "PlatformServices", path: "../PlatformServices"), .package(name: "TelegramRust", path: "../TelegramRust"),
         .package(name: "BoundedInflate", path: "../BoundedInflate"),
         .package(name: "Loom", path: "../Loom"),
         .package(name: "WidgetSandbox", path: "../../third-party/widget-sandbox"),
@@ -40,7 +41,7 @@ let package = Package(
     targets: [
         .target(
             name: "WidgetRenderContract",
-            dependencies: [.product(name: "PlatformServices", package: "PlatformServices")],
+            dependencies: [.product(name: "PlatformServices", package: "PlatformServices"), .product(name: "TelegramRust", package: "TelegramRust")],
             path: "Sources/WidgetRenderContract"),
         .target(
             name: "WidgetRenderCore",
@@ -77,7 +78,7 @@ let package = Package(
             dependencies: [
                 "WidgetRenderContract",
                 "WidgetRenderCore",
-                .product(name: "PlatformServices", package: "PlatformServices"),
+                .product(name: "PlatformServices", package: "PlatformServices"), .product(name: "IsolatedServiceChecks", package: "PlatformIsolation"),
             ],
             path: "Tests/WidgetRenderCoreTests"),
         .testTarget(
@@ -90,6 +91,7 @@ let package = Package(
                 .product(name: "LoomAssetWire", package: "Loom"),
                 .product(name: "PlatformMac", package: "PlatformMac"),
                 .product(name: "PlatformServices", package: "PlatformServices"),
+                .product(name: "IsolatedServiceChecks", package: "PlatformIsolation"),
                 .product(name: "TwidgetRenderer", package: "twidget"),
                 .product(name: "LiteHTML", package: "twidget"),
                 .product(name: "WidgetSandbox", package: "WidgetSandbox"),
@@ -119,7 +121,6 @@ if portableOnly {
     missing.append("Linux")
 #endif
     if missing.isEmpty {
-        package.dependencies.append(.package(name: "PlatformIsolation", path: "../PlatformIsolation"))
         let process = Target.Dependency.product(name: "IsolatedProcess", package: "PlatformIsolation")
         let shared: [Target.Dependency] = ["WidgetRenderContract", process, .product(name: "PlatformServices", package: "PlatformServices")]
         package.targets += [

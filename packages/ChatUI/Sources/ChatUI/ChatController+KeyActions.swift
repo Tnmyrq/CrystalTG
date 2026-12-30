@@ -4,6 +4,8 @@ import LoomCore
 import InputDataUI
 
 extension ChatController {
+    var isComposerEmpty: Bool { chatInteraction.richTextDraft == nil && chatInteraction.presentation.effectiveInput.inputText.isEmpty }
+
     func startRecordingShortcut() -> KeyHandlerResult {
         if let transcription = chatInteraction.voiceTranscription, transcription.isActive {
             transcription.perform(.edit)
@@ -29,9 +31,7 @@ extension ChatController {
     }
 
     func chatEscapeKeyAction() -> KeyHandlerResult {
-        if genericView.inputView.textView.hasMarkedText {
-            return .invokeNext
-        }
+        if genericView.inputView.textView.hasMarkedText { return .invokeNext }
 
         if let pending = agentSend {
             agentSend = nil
@@ -39,16 +39,17 @@ extension ChatController {
             pending.glow?.finish()
             return .invoked
         }
+        if chatInteraction.filePicks.cancel() { return .invoked }
 
         let state = chatInteraction.presentation
-        let requestEmpty: Value
-        if case let .contextRequest(_, request) = state.inputContext {
-            requestEmpty = .bool(request.isEmpty)
+        let requestEmpty: Value = if case let .contextRequest(_, request) = state.inputContext {
+            .bool(request.isEmpty)
         } else {
-            requestEmpty = .null
+            .null
         }
         switch ChatModePolicy.output([
-            "kind": .string("escape"), "sidebar": .bool(context.bindings.panes?.showsEmoji == true),
+            "kind": .string("escape"), "preview": .bool(mode == .preview), "sidebar": .bool(context.bindings.panes?.showsEmoji == true),
+            "textSelected": .bool(context.window.focusTarget === selectManager.focus && selectManager.marksText(in: genericView.history)),
             "transcribing": .bool(chatInteraction.voiceTranscription?.isActive == true),
             "themeEditing": .bool(state.interfaceState.themeEditing), "botMenu": .bool(state.botMenu?.revealed == true),
             "reporting": .bool(state.reportMode != nil), "selecting": .bool(state.isSelecting),
@@ -56,12 +57,13 @@ extension ChatController {
             "search": .bool(state.searchMode.inSearch), "recording": .bool(state.recordingState != nil),
             "reply": .bool(state.interfaceState.replyMessageId != nil), "empty": .bool(state.interfaceState.inputState.inputText.isEmpty)
         ])?.asString {
-        case "sidebar": chatInteraction.toggleSidebar()
+        case "textSelection": selectManager.removeAll()
+        case "sidebar":
+            if context.bindings.entertainment()?.escapeKeyAction() != .invoked { chatInteraction.toggleSidebar() }
         case "transcription": chatInteraction.voiceTranscription?.perform(.edit)
         case "theme": themeSelector?.handle("cancel")
-        case "botMenu":
-            chatInteraction.update { $0.updatingHeader { $0.botMenu?.revealed = false } }
-        case "selection": toggleSelection()
+        case "botMenu": chatInteraction.update { $0.updatingHeader { $0.botMenu?.revealed = false } }
+        case "selection": selectManager.removeAll(); toggleSelection()
         case "edit": chatInteraction.cancelEditing(userInitiated: true)
         case "clearInput": chatInteraction.clearInput()
         case "clearQuery": chatInteraction.clearContextQuery()
@@ -108,7 +110,7 @@ extension ChatController {
         let state = chatInteraction.presentation
         switch ChatModePolicy.output([
             "kind": .string("arrow"), "forward": .bool(forward),
-            "search": .bool(state.searchMode.inSearch), "empty": .bool(state.effectiveInput.inputText.isEmpty)
+            "search": .bool(state.searchMode.inSearch), "empty": .bool(isComposerEmpty)
         ])?.asString {
         case "profile":
             chatInteraction.openInfo(chatInteraction.peerId, false, nil, nil)

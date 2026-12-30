@@ -1,5 +1,4 @@
 import XCTest
-import Postbox
 import TelegramCore
 @testable import TelegramLinks
 
@@ -339,8 +338,8 @@ final class LinkParsingTests: XCTestCase {
     }
 
     func testSourceMessageTimecodesAndPollOptions() {
-        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(1))
-        let messageId = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 7)
+        let peerId = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(1))
+        let messageId = EngineMessage.Id(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 7)
         var options = enabled
         options.messageId = messageId
         assertPeer("https://t.me/alice/42", username: "alice", post: 42, action: .source(messageId, nil), options: options)
@@ -616,7 +615,7 @@ final class LinkParsingTests: XCTestCase {
     }
 
     func testStickerPackKindsAndPeerIdentifiers() {
-        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(9))
+        let peerId = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(9))
         var options = enabled
         options.peerId = peerId
         guard case let .stickerPack(_, source, actualPeer) = parse("https://t.me/addstickers/cats", options: options) else {
@@ -1098,12 +1097,12 @@ final class LinkParsingTests: XCTestCase {
         }
     }
 
-    private func assertPeerById(_ value: String, namespace: PeerId.Namespace, id: Int64, message: Int32? = nil, openChat: Bool, file: StaticString = #filePath, line: UInt = #line) {
+    private func assertPeerById(_ value: String, namespace: EnginePeer.Id.Namespace, id: Int64, message: Int32? = nil, openChat: Bool, file: StaticString = #filePath, line: UInt = #line) {
         guard case let .peer(link, peerId, messageId, opensChat) = parse(value) else {
             return XCTFail("Expected a peer by id: \(value)", file: file, line: line)
         }
         XCTAssertEqual(link, value, file: file, line: line)
-        XCTAssertEqual(peerId, PeerId(namespace: namespace, id: PeerId.Id._internalFromInt64Value(id)), file: file, line: line)
+        XCTAssertEqual(peerId, EnginePeer.Id(namespace: namespace, id: EnginePeer.Id.Id._internalFromInt64Value(id)), file: file, line: line)
         XCTAssertEqual(messageId, message, file: file, line: line)
         XCTAssertEqual(opensChat, openChat, file: file, line: line)
     }
@@ -1287,6 +1286,10 @@ final class LinkParsingTests: XCTestCase {
             ("https://t.me/alice/42?thread=10", nil, { if case .comments(_, "alice", 10, 42) = $0 { return true }; return false }),
             ("https://t.me/alice/42?topic=10", nil, { if case .topic(_, "alice", 10, 42) = $0 { return true }; return false }),
             ("https://t.me/alice/10/42", nil, { if case .topic(_, "alice", 10, 42) = $0 { return true }; return false }),
+            ("https://t.me/alice/10/42?t=30", nil, { if case .followResolvedName(_, "alice", 42, false, .openMedia(30)?) = $0 { return true }; return false }),
+            ("https://t.me/c/123/42?topic=10&t=30", nil, { if case .followResolvedName(_, "_private_123", 42, false, .openMedia(30)?) = $0 { return true }; return false }),
+            ("tg://resolve?domain=alice&post=42&topic=10&t=30", nil, { if case .followResolvedName(_, "alice", 42, false, .openMedia(30)?) = $0 { return true }; return false }),
+            ("tg://privatepost?channel=123&post=42&topic=10&option=AQ", nil, { if case .followResolvedName(_, "_private_123", 42, false, .pollOption?) = $0 { return true }; return false }),
             ("https://t.me/alice/profile", nil, { if case .followResolvedName(_, "alice", nil, true, _) = $0 { return true }; return false }),
             ("tg://resolve?domain=oauth&startapp=tok", nil, { if case .oauth(_, "tok") = $0 { return true }; return false }),
             ("tg://resolve?domain=addtheme", nil, { if case .theme(_, "") = $0 { return true }; return false }),

@@ -15,7 +15,6 @@ import LoomCore
 import Colors; import FoundationUtils
 import LoomTelegram
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -46,7 +45,7 @@ enum PeerInfoHeaderInk {
         func b(_ c: CGFloat) -> Int { Int((min(1, max(0, c)) * 255).rounded()) }
         return .int(b(s.redComponent) << 16 | b(s.greenComponent) << 8 | b(s.blueComponent))
     }
-    static func facts(_ peer: Peer?, nameColors: PeerNameColors?, dark: Bool) -> LoomRecord {
+    static func facts(_ peer: EngineRawPeer?, nameColors: PeerNameColors?, dark: Bool) -> LoomRecord {
         let filter = theme.contentFilter
         var facts: LoomRecord = ["named": .bool(peer?.profileColor != nil), "cover": false, "layout": false, "thread": false, "dark": .bool(dark),
                                  "themeText": rgb(theme.colors.text), "filter": .record(["saturation": .double(filter.saturation), "tint": filter.tint.map { .int(Int($0)) } ?? .null])]
@@ -63,8 +62,8 @@ enum PeerInfoHeaderInk {
 }
 
 struct PeerInfoHeaderProfileKey: Hashable {
-    let account: PeerId
-    let peer: PeerId
+    let account: EnginePeer.Id
+    let peer: EnginePeer.Id
     let thread: Int64?
 }
 
@@ -85,14 +84,14 @@ protocol PeerInfoHeaderBindingHost: AnyObject {
     func update(_ item: HostedRowItem, animated: Bool)
     func layout()
     func windowChanged()
-    func hostedLayer(_ element: Element) -> LoomHostedLayer?
+    func hostedLayer(_ element: any LoomMediaSlot) -> LoomHostedLayer?
     func interactionPhoto(animateIn: Bool) -> String
     func interactionFinished()
     func detach()
 }
 
 final class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowItem, PeerInfoPageHeaderRow {
-    let context: Context, peer: Peer?, threadPeer: EnginePeer?, mutedByDefault: Bool, peerView: PeerView
+    let context: Context, peer: EngineRawPeer?, threadPeer: EnginePeer?, mutedByDefault: Bool, peerView: EngineRawPeerView
     let musicFile: TelegramMediaFile?, walletBalance: Int64?, editing: Bool, updatingPhotoState: PeerInfoUpdatingPhotoState?
     let updatePhoto: (LoomPixelImage?, PlatformInputEvent?) -> Void, arguments: PeerInfoArguments<Context>
     let threadData: MessageHistoryThreadData?, threadId: Int64?, giftsContext: ProfileGiftsContext?
@@ -117,11 +116,11 @@ final class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowI
     var colorfulProfile: Bool { palette["colorful"]?.isTruthy == true }
     var profileBandWidth: CGFloat { layoutFacts.dimension("band") }
     var canPinProfileIdentity: Bool { layout["pin"]?.isTruthy == true }
-    var effectivePeer: Peer? { threadPeer?._asPeer() ?? peer }
+    var effectivePeer: EngineRawPeer? { threadPeer?._asPeer() ?? peer }
     var isAvatarExpanded: Bool { get { canExpandAvatar && arguments.isAvatarExpanded } set { arguments.isAvatarExpanded = newValue } }
 
-    static func colorful(_ peer: Peer?) -> Bool { PeerInfoStructure.record("palette", PeerInfoHeaderInk.facts(peer, nameColors: nil, dark: theme.colors.isDark))["colorful"]?.isTruthy == true }
-    static func usesContactEditor(for view: PeerView) -> Bool { PeerInfoStructure.resolve("contactEditor", .record(["contact": .bool(view.peerIsContact), "mainUserBot": (peerViewMainPeer(view) as? TelegramUser).map { .bool($0.isBot) } ?? .null])).isTruthy }
+    static func colorful(_ peer: EngineRawPeer?) -> Bool { PeerInfoStructure.record("palette", PeerInfoHeaderInk.facts(peer, nameColors: nil, dark: theme.colors.isDark))["colorful"]?.isTruthy == true }
+    static func usesContactEditor(isContact: Bool, mainPeer: EngineRawPeer?) -> Bool { PeerInfoStructure.resolve("contactEditor", .record(["contact": .bool(isContact), "mainUserBot": (mainPeer as? TelegramUser).map { .bool($0.isBot) } ?? .null])).isTruthy }
 
     var layout: LoomRecord {
         let outer = inset, expanded = isAvatarExpanded
@@ -135,8 +134,8 @@ final class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowI
         return result
     }
 
-    init(_ initialSize: NSSize, stableId: AnyHashable, context: Context, arguments: PeerInfoArguments<Context>, peerView: PeerView, threadData: MessageHistoryThreadData?, threadId: Int64?, stories: PeerExpiringStoryListContext.State? = nil, viewType: PeerInfoViewType, editing: Bool, updatingPhotoState: PeerInfoUpdatingPhotoState? = nil, updatePhoto: @escaping (LoomPixelImage?, PlatformInputEvent?) -> Void = { _, _ in }, giftsContext: ProfileGiftsContext? = nil, threadPeer: EnginePeer? = nil, savedMusic: ProfileSavedMusicContext.State? = nil, profileSavedMusic: ProfileSavedMusicContext? = nil, isAgent: Bool = false, mutedByDefault: Bool = false) {
-        var peer = peerInfoMainPeer(peerView, context: context)
+    init(_ initialSize: NSSize, stableId: AnyHashable, context: Context, arguments: PeerInfoArguments<Context>, peerView: EngineRawPeerView, threadData: MessageHistoryThreadData?, threadId: Int64?, stories: PeerExpiringStoryListContext.State? = nil, viewType: PeerInfoViewType, editing: Bool, updatingPhotoState: PeerInfoUpdatingPhotoState? = nil, updatePhoto: @escaping (LoomPixelImage?, PlatformInputEvent?) -> Void = { _, _ in }, giftsContext: ProfileGiftsContext? = nil, threadPeer: EnginePeer? = nil, savedMusic: ProfileSavedMusicContext.State? = nil, profileSavedMusic: ProfileSavedMusicContext? = nil, isAgent: Bool = false, mutedByDefault: Bool = false) {
+        var peer = peerInfoMainPeer(peerViewMainPeer(peerView), context: context)
         let cachedUser = peerView.cachedData as? CachedUserData, hideEmojiStatus = cachedUser?.isSuspiciousPeer == true
         if hideEmojiStatus, let user = peer as? TelegramUser { peer = user.withUpdatedEmojiStatus(nil) }
         (self.peer, self.threadPeer, self.threadData, self.peerView, self.context, self.editing, self.threadId) = (peer, threadPeer, threadData, peerView, context, editing, threadId)
@@ -206,7 +205,7 @@ final class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowI
             "detachedSide": .double(12)
         ], environment: LoomStrings.shared)
         headerActions = model["actions"]?.isTruthy == true ? peerInfoHeaderActions(
-            arguments: arguments, peerView: peerView, peer: peer, threadId: threadId, usesProfileLayout: usesProfileLayout,
+            arguments: arguments, peerId: peerView.peerId, cachedData: peerView.cachedData, notificationSettings: peerView.notificationSettings, isContact: peerView.peerIsContact, isSecret: peerView.peers[peerView.peerId] is TelegramSecretChat, peer: peer, threadId: threadId, usesProfileLayout: usesProfileLayout,
             profileBandWidth: profileBandWidth, colored: colorfulProfile, accent: PeerInfoLoomRowsItem.hex(PeerInfoHeaderInk.color(palette["accent"])),
             mutedByDefault: mutedByDefault, hasWallet: hasWallet, translate: { [weak self] in self?.arguments.enableTranslate() }, width: blockWidth, theme: theme
         ) : .empty
@@ -216,7 +215,7 @@ final class PeerInfoProfileHeader<Context: AccountContextProtocol>: PeerInfoRowI
         return success
     }
 
-    private static func badgeValue(_ peer: Peer?, left: Bool) -> Value {
+    private static func badgeValue(_ peer: EngineRawPeer?, left: Bool) -> Value {
         peer.flatMap { PremiumStatusControl.controlSize($0, true, left: left) }.map { .record(["w": .double($0.width), "h": .double($0.height)]) } ?? .null
     }
 
@@ -316,9 +315,9 @@ final class PeerInfoHeaderBinding<Context: AccountContextProtocol>: PeerInfoHead
         (item.scrollHost?.profileOwner as? PeerInfoView<Context>)?.refreshProfileIdentity(for: item)
     }
 
-    func hostedLayer(_ element: Element) -> LoomHostedLayer? {
-        if let topicIcon, element.style.image == topicIcon.source { return LoomAnimatedEmoji(topicIcon.sticker, respectsLiteMode: false) }
-        if element.style.image == Self.patternSource, emojiSpawn != nil { return patternSlot }
+    func hostedLayer(_ element: any LoomMediaSlot) -> LoomHostedLayer? {
+        if let topicIcon, element.image == topicIcon.source { return LoomAnimatedEmoji(topicIcon.sticker, respectsLiteMode: false) }
+        if element.image == Self.patternSource, emojiSpawn != nil { return patternSlot }
         return nil
     }
 
@@ -390,7 +389,7 @@ final class PeerInfoHeaderBinding<Context: AccountContextProtocol>: PeerInfoHead
         return CGRect(x: v[0], y: v[1], width: v[2], height: v[3])
     }
     private func media(_ name: String) -> CGRect { if case let .record(frames)? = geometry["frames"] { return frame(frames[name]) }; return .zero }
-    private func structure(_ handler: String, _ args: [Value]) -> Value? { guard let rt = structureRuntime, rt.handle(handler, args) else { return nil }; return rt.value(of: "result") }
+    private func structure(_ handler: String, _ args: [Value]) -> Value? { structureRuntime?.run(handler, args, reading: "result") }
     private func structureRecord(_ handler: String, _ facts: LoomRecord) -> LoomRecord { PeerInfoHeaderInk.record(structure(handler, [.record(facts)])) }
     private func coversProfile(_ item: PeerInfoProfileHeader<Context>) -> Bool { plan["patternHosted"]?.isTruthy == true && item.scrollHost?.profileOwner is PeerInfoView<Context> }
 
@@ -458,7 +457,7 @@ final class PeerInfoHeaderBinding<Context: AccountContextProtocol>: PeerInfoHead
         updateTopicIcon(item)
         var avatarPeers = [item.effectivePeer].compactMap { $0 }
         if let monoforum, binding["monoforum"]?.isTruthy == true { avatarPeers.append(monoforum) }
-        item.scrollHost?.setHeaderAvatarPeers(item, peers: avatarPeers)
+        item.scrollHost?.setHeaderAvatarPeers(item, peers: avatarPeers.map(EnginePeer.init))
         plan = PeerInfoHeaderInk.record(item.model["decor"])
         if plan["emoji"]?.isTruthy == true, let emoji = item.peer?.profileBackgroundEmojiId {
             let current = emojiSpawn ?? {

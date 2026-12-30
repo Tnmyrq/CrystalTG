@@ -1,6 +1,7 @@
 title "Telegram.AppearanceViewController"
-meta titleState = "heading"
+meta accountInfoTitle = "AccountSettings.ChatSettings"
 meta analytics = "settings.appearance"
+meta ready = "ready"
 meta rightButton = "more"
 meta priority = "medium"
 meta confirmLayout = "fullHeader"
@@ -18,19 +19,20 @@ import "./settings.scale.shared.loom"
 import shades from "telegram:colors"
 import chatPreview from "./appearance.chatpreview.shared.loom"
 
-state heading = accountInfoLayout == 1 ? "AccountSettings.ChatSettings" : ""
-state data = ["ready": false, "bubbled": false, "dark": false, "nameColors": nil] from themes.catalog()
+state data = nil from themes.catalog()
 state monochromeFirst = nil
 state focus = ""
+state ready = nil
+state didAppear = false
 state me = nil from account.me()
 state manualScale = "100"
 state previewScale = 0
-state chosenScale = "100" from settings.get("app.interface_scale")
+state chosenScale = nil from settings.get("app.interface_scale")
 state more = ["image": "icon.chatActions", "label": "VoiceOver.Common.More", "hidden": true]
 state pendingRemove = nil
 state busy = ""
 state accentPreparation = nil
-state skinCatalog = ["selected": "builtin", "items": [], "busy": false, "refused": nil, "skipped": 0] from app.skinCatalog()
+state skinCatalog = nil from app.skinCatalog()
 state skinPending = ""
 state skinProgress = false
 state skinDelay = nil
@@ -42,13 +44,14 @@ func isMonochrome(parent) = parent == "monochrome" || parent == "monochromeDark"
 func monochromePending() = !data.triedMonochrome && !isMonochrome(data.parent)
 func rgba(argb) = "#" + padStart(hex((argb % 16777216) * 256 + floor(argb / 16777216)), 8, "0")
 func previewBorder() = data.background.kind == "plain" || (data.background.kind == "color" ? data.background.color == data.background.palette : !data.bubbled)
+func hasThemeSettings(t) = t.settings != nil || t.hasSettings == true
 func extraTheme() {
     let current = data.presentationTheme
     return current == nil ? nil : count(filterEq(data.cloudThemes, "id", current.id)) == 0 ? current : nil
 }
 func standaloneThemeSelection(id) {
     let matches = filterEq(data.cloudThemes, "id", id)
-    return count(matches) == 0 || any(matches, t => !t.hasSettings) ? id : ""
+    return count(matches) == 0 || any(matches, t => !hasThemeSettings(t)) ? id : ""
 }
 func featuredThemes() {
     let item = first(skinCatalog.items, t => t.id == skinCatalog.selected)
@@ -58,14 +61,14 @@ func featuredThemes() {
 }
 func themeSelection() {
     let current = data.presentationTheme
-    return any(skinCatalog.featured ?? [], t => t.id == data.paletteName) ? data.paletteName : current != nil && !current.hasSettings
+    return any(skinCatalog.featured ?? [], t => t.id == data.paletteName) ? data.paletteName : current != nil && !hasThemeSettings(current)
         ? standaloneThemeSelection(current.id)
         : data.localThemes[data.parent].id ?? ""
 }
 func themeCreator(id) {
     let extra = extraTheme()
-    let cloud = first(data.cloudThemes, t => t.id == id && !t.hasSettings)
-    return extra.id == id && !extra.hasSettings ? extra.creator : cloud.creator ?? data.localThemes[id].creator
+    let cloud = first(data.cloudThemes, t => t.id == id && !hasThemeSettings(t))
+    return extra.id == id && !hasThemeSettings(extra) ? extra.creator : cloud.creator ?? data.localThemes[id].creator
 }
 func localThemes() {
     let monochrome = data.dark ? "monochromeDark" : "monochrome"
@@ -78,6 +81,7 @@ func cloudThemes() {
     let extra = extraTheme()
     return extra == nil ? saved : saved + [extra]
 }
+func standaloneThemes() = filter(cloudThemes(), t => !hasThemeSettings(t))
 func localThemeCard(t) = ["id": t.id, "title": l10n("AppearanceSettings.ColorTheme." + t.id),
                           "isNew": isMonochrome(t.parent) && monochromePending()]
 func basePalette(base) = ["dayClassic", "day", "nightAccent", "nightAccent"][base]
@@ -87,11 +91,11 @@ func cloudAccent(t) {
     return index >= 0 ? ["color": settings.color, "messages": settings.messages, "cloud": t.id, "title": t.title, "settingIndex": index] : nil
 }
 func accents() {
-    let current = data.presentationSettings
-    let extra = current == nil ? nil : extraTheme() == nil ? nil : current
-    let saved = reverse(data.cloudSettings)
-    let settings = extra == nil ? saved : saved + [extra]
-    return data.presentationTheme != nil && current == nil ? []
+    let current = data.presentationTheme
+    let extra = extraTheme() == nil ? nil : data.presentationSettings ?? current
+    let saved = reverse(data.cloudSettings ?? filter(data.cloudThemes ?? [], t => t.settings != nil))
+    let settings = extra.settings == nil ? saved : saved + [extra]
+    return current != nil && !hasThemeSettings(current) && data.presentationSettings == nil ? []
         : count(settings) == 0 ? data.paletteAccents
         : data.paletteAccents + filter(map(settings, t => cloudAccent(t)), a => a != nil)
 }
@@ -112,7 +116,11 @@ func fontTitle(family) = family == "system" ? l10n("Appearance.Settings.Font.Sys
     : family == "serif" ? l10n("Appearance.Settings.Font.Serif")
     : family == "monospaced" ? l10n("Appearance.Settings.Font.Monospaced")
     : family == "helveticaNeue" ? "Helvetica Neue" : family == "avenirNext" ? "Avenir Next" : ""
-func fontChoices() = filter(data.families ?? [], f => fontTitle(f) != "")
+func fontChoices() {
+    let available = data.fontFamilies == nil ? data.families ?? [] : map(filter(data.fontFamilies, f => f.available), "id")
+    return filter(available, f => fontTitle(f) != "")
+}
+func fixedFontSize() = data.skinFontSize != nil || data.fixedFontSize == true
 func shownFontFamily() = any(fontChoices(), f => f == data.fontFamily) ? data.fontFamily : "system"
 func fontMenu() {
     let shown = shownFontFamily()
@@ -133,7 +141,7 @@ on scalePreview(index) { previewScale = scalePercent(index) }
 on scaleCancel() { previewScale = 0 }
 on scaleCommit(index) {
     let percent = scalePercent(index)
-    setScale(percent > 0 ? str(percent) : chosenScale)
+    setScale(percent > 0 ? str(percent) : (chosenScale ?? "100"))
 }
 
 func fontSizes() = [11, 12, 13, 14, 15, 16, 17, 18]
@@ -149,7 +157,7 @@ func dockLabel(fileName) {
 func skinsShown() = data.skins == true
 func ownSkins() = data.ownSkins == true
 func skinTitle(item) = item.official == true && startsWith(item.name, "Telegram ") ? substring(item.name, 9) : item.name
-func builtinThumbnail() = data.presentationTheme != nil && !data.presentationTheme.hasSettings ? data.presentationTheme.id : data.localThemes[data.parent].id ?? ""
+func builtinThumbnail() = data.presentationTheme != nil && !hasThemeSettings(data.presentationTheme) ? data.presentationTheme.id : data.localThemes[data.parent].id ?? ""
 func skinCards() = [["id": "skin.builtin", "title": l10n("Appearance.Skin.Default"), "kind": "builtin"]]
     + map(skinCatalog.items, item => ["id": "skin." + item.id, "title": skinTitle(item), "kind": "skin", "preview": item.preview])
     + (ownSkins() ? [["id": "createSkin", "title": l10n("Modal.Create"), "kind": "add"],
@@ -215,6 +223,15 @@ func dockIcon(d, i) {
             "selected": dockSelected(d.fileName, locked), "label": dockLabel(d.fileName), "x": 20 + (i % 4) * 60, "y": 20 + floor(i / 4) * 70]
 }
 
+func loaded() = data.ready == true && me != nil && chosenScale != nil && skinCatalog != nil
+
+func revealFocus() {
+    if didAppear && focus != "" && (ready == true || data.ready == true) {
+        ui.reveal(focus)
+        focus = ""
+    }
+}
+
 on change(slot) {
     if slot == "skinCatalog" {
         skinDelay.cancel()
@@ -231,6 +248,8 @@ on change(slot) {
             ui.publish(candidates)
         }
     }
+    if ready == nil && loaded() { ready = true }
+    revealFocus()
 }
 
 func resolveMenuTarget(target) = target.cloud != nil
@@ -243,7 +262,10 @@ func cloudMenu(target, canEdit) = (canEdit ? [cloudMenuItem(target, "edit", l10n
        ["title": l10n("Appearance.Theme.Remove"), "id": ["action": "remove", "target": target], "destructive": true, "icon": "menu_delete"]]
 func themeActions() = [["title": l10n("Appearance.NewTheme"), "id": "new", "icon": "menu_change_colors"], ["title": l10n("Appearance.ExportTheme"), "id": "export", "icon": "menu_save_as"]] + (data.activeCloud != nil ? [["title": l10n("Appearance.Theme.Share"), "id": "share", "icon": "menu_share"]] : []) + (data.activeCloud != nil || data.customAccent ? [["title": l10n("Appearance.Reset"), "id": "reset", "icon": "menu_reset"]] : [])
 
-on appear() { if focus != "" { ui.reveal(focus) } }
+on appeared() {
+    didAppear = true
+    revealFocus()
+}
 
 on open(id) {
     if id == "createSkin" || id == "importSkin" {
@@ -373,8 +395,9 @@ on shareTheme(slug) {
     if (slug ?? "") != "" { ui.share(data.linkPrefix + "addtheme/" + slug) }
 }
 on moreMenu(action) {
-    if action == "new" { ui.open("settings.newtheme", nil, "modal") } else if action == "export" { app.exportTheme() } else if action == "share" { emit("shareTheme", data.activeSlug) } else if action == "reset" { themes.reset() }
+    if action == "new" { ui.open("settings.newtheme", nil, "modal") } else if action == "export" { app.exportTheme() } else if action == "share" { emit("shareTheme", data.activeSlug) } else if action == "reset" { ui.confirm("resetConfirmed", l10n("Appearance.Reset"), l10n("Chat.Confirm.ActionUndonable"), l10n("NetworkUsage.ResetConfirm.Ok"), true) }
 }
+on resetConfirmed() { if data.activeCloud != nil || data.customAccent { themes.reset() } }
 
 func themeLoading(t) = t.hasFile == false ? t.installed != true : t.cached == false
 
@@ -401,19 +424,19 @@ component SkinPreview(card, thumbnail) {
     }
 }
 
-func darkModeRow() = ["kind": "switch", "id": "theme_night_mode", "title": l10n("Appearance.Settings.DarkMode"), "on": data.dark, "enabled": data.ready, "controlled": true]
+func darkModeRow() = ["kind": "switch", "id": "theme_night_mode", "title": l10n("Appearance.Settings.DarkMode"), "on": data.dark == true, "enabled": data.ready == true, "controlled": true]
 
 SettingsPage(sections: [
     ["id": "preview", "header": l10n("AppearanceSettings.ColorTheme.Header")],
     ["footer": isMonochrome(data.parent) ? l10n("Appearance.Settings.MonochromeInfo") : nil, "rows": [
         darkModeRow(),
-        ["kind": "switch", "id": "theme_chat_mode", "title": l10n("Appearance.Settings.BubblesMode"), "on": data.bubbled, "enabled": data.ready],
-        ["kind": "link", "id": "theme_wallpaper", "title": l10n("GeneralSettings.ChatBackground"), "hidden": !data.bubbled],
+        ["kind": "switch", "id": "theme_chat_mode", "title": l10n("Appearance.Settings.BubblesMode"), "on": data.bubbled == true, "enabled": data.ready == true],
+        ["kind": "link", "id": "theme_wallpaper", "title": l10n("GeneralSettings.ChatBackground"), "hidden": data.bubbled != true],
         ["kind": "nameColor", "id": "name_color"],
-        ["kind": "switch", "id": "theme_monochrome_content", "title": l10n("Appearance.Settings.Monochrome"), "on": monochromeContent(), "enabled": data.ready, "hidden": !isMonochrome(data.parent)]]],
+        ["kind": "switch", "id": "theme_monochrome_content", "title": l10n("Appearance.Settings.Monochrome"), "on": monochromeContent(), "enabled": data.ready == true, "hidden": !isMonochrome(data.parent)]]],
     ["id": "skins", "hidden": !skinsShown(), "header": l10n("Appearance.Skin.Header"), "error": skinError(), "footer": skinFooter() == "" ? nil : skinFooter()],
     ["id": "scale", "header": l10n("Appearance.Settings.InterfaceScale")],
-    ["id": "text", "header": data.fixedFontSize ? nil : l10n("AppearanceSettings.TextSize.Header")],
+    ["id": "text", "header": fixedFontSize() ? nil : l10n("AppearanceSettings.TextSize.Header")],
     ["hidden": !(groupedStickers ?? (accountInfoLayout == 1)), "rows": [["kind": "link", "id": "stickers", "title": l10n("AccountSettings.StickersAndEmoji")]]],
     ["header": l10n("Appearance.Settings.AutoNightHeader"), "rows": [["kind": "autoNight", "id": "theme_auto_night"]]],
     ["id": "dock", "hidden": !data.ready || count(data.dock) == 0, "header": l10n("AppearanceSettings.DockIcon")]
@@ -471,9 +494,9 @@ SettingsPage(sections: [
                     let availableAccents = accents()
                     ZStack(alignment: .bottomLeading) {
                         let selectedTheme = themeSelection()
-                        ThemeStrip(themes: featuredThemes() + map(localThemes(), t => localThemeCard(t)) + filterEq(cloudThemes(), "hasSettings", nil), selected: selectedTheme) {
+                        ThemeStrip(themes: featuredThemes() + map(localThemes(), t => localThemeCard(t)) + standaloneThemes(), selected: selectedTheme) {
                             slot card(t) {
-                                ZStack(alignment: .topLeading) {
+                                ZStack(alignment: .top) {
                                     ThemeCard(id: t.id, title: t.title, image: "theme:" + t.id, selected: t.id == selectedTheme, loading: themeLoading(t), platform: t.hasFile == false, isNew: t.isNew == true) {
                                         slot preview {
                                             if t.look != nil { SkinThumbnail(look: t.look, radius: t.radius) }
@@ -524,7 +547,7 @@ SettingsPage(sections: [
             Card(trailing: 0) {
                 ThemeStrip(themes: skinCards(), selected: selectedSkin) {
                     slot card(s) {
-                        ZStack(alignment: .topLeading) {
+                        ZStack(alignment: .top) {
                             ThemeCard(id: s.id, title: s.title, image: "", selected: s.id == selectedSkin, platform: s.kind == "add") {
                                 slot preview { SkinPreview(card: s, thumbnail: thumbnail) }
                             }
@@ -535,8 +558,8 @@ SettingsPage(sections: [
             }.id("skin_list")
         } else if sec.id == "scale" {
             CardStack(clip: false) {
-                InterfaceScaleRows(chosen: chosenScale, manual: manualScale, preview: previewScale, avatar: me.avatar ?? "")
-            }.fillWidth().margin(h: pageInset)
+                InterfaceScaleRows(chosen: chosenScale ?? "100", manual: manualScale, preview: previewScale, avatar: me.avatar ?? "")
+            }.fillWidth().margin(h: pageInset).id("scale")
         } else if sec.id == "text" {
             CardStack(clip: false) {
                 SettingsSectionRowFrame {
@@ -547,7 +570,7 @@ SettingsPage(sections: [
                     RowNext()
                 }.tapOnPress().onTap { if data.ready { emit("select", "theme_font_family") } }.disabled(!data.ready).id("theme_font_family")
                     .accessibility(l10n("Appearance.Settings.Font"), role: "button", value: data.ready ? fontTitle(shownFontFamily()) : "")
-                if !data.fixedFontSize {
+                if !fixedFontSize() {
                     HStack(spacing: 0) {
                         StepControl(value: sizeIndex(), steps: map(fontSizes(), s => ["label": str(s)]), markers: [11, 15], variant: .accessible, id: "theme_text_size").frame(height: 22).fillWidth().grow().id("theme_text_size")
                             .accessibility(l10n("AppearanceSettings.TextSize.Header"), role: "slider", value: str(fontSizes()[sizeIndex()]))

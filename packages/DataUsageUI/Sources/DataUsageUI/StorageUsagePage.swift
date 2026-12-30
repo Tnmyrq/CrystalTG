@@ -10,7 +10,7 @@ import MessageTypes
 import Postbox
 import SwiftSignalKit
 import TelegramContext
-import TelegramCore
+import TelegramCore; import TelegramRust
 import TelegramMedia
 import TelegramMediaImages
 import TelegramTheme
@@ -18,8 +18,12 @@ import TelegramUtils
 
 extension TelegramEngine {
     func keepingUnsentFiles<T>(_ work: Signal<T, NoError>) -> Signal<T, NoError> {
-        messages.unsentAndFailedMessageResources() |> mapToSignal { [index = account.postbox.mediaBox.storageBox] resources in
-            index.remove(ids: resources.filter { !($0._asResource() is TelegramMultipartFetchableResource) }.map { Data($0.id.stringRepresentation.utf8) })
+        let stories = account.postbox.transaction { ($0.getLocalStoryState()?.get(Stories.LocalState.self)?.items ?? []).flatMap { story -> [MediaResource] in
+            let files = [story.media as? TelegramMediaFile, story.music].compactMap { $0 }, photo = story.media as? TelegramMediaImage
+            return files.map(\.resource) + (files.flatMap(\.previewRepresentations) + (photo?.representations ?? [])).map(\.resource)
+        } }
+        return combineLatest(messages.unsentAndFailedMessageResources(), stories) |> mapToSignal { [index = account.postbox.mediaBox.storageBox] messages, stories in
+            index.remove(ids: (messages.map { $0._asResource() } + stories).filter { !($0 is TelegramMultipartFetchableResource) }.map { Data($0.id.stringRepresentation.utf8) })
             return work
         }
     }
@@ -96,8 +100,8 @@ final class StorageUsagePage: LoomAppDataHost, LoomBoundLibrary {
         screen.images = avatars
     }
 
-    private func media(_ element: Element) -> LoomNativeControl? {
-        guard let outer, let tab = StorageUsageTabRoute.tab(from: element.style.image) else { return nil }
+    private func media(_ element: any LoomMediaSlot) -> LoomNativeControl? {
+        guard let outer, let tab = StorageUsageTabRoute.tab(from: element.image) else { return nil }
         if pages[tab] == nil {
             guard let page = LoomScreens.controller(tab == "peers" ? "storage.chats" : "storage.medialist", context: context, native: ["host": StorageUsageTab(self, tab), "tab": tab]) as? LoomScreenController else { return nil }
             page.isEmbeddedPage = true; page.scrollElasticity = .none
@@ -178,8 +182,11 @@ final class StorageUsagePage: LoomAppDataHost, LoomBoundLibrary {
 
     func observeMedia(_ tag: String, _ update: @escaping ([StorageUsageTab.Item], Bool) -> Void) -> () -> Void {
         (states.get() |> map { [context] s in
-            let sized = s.messageList(for: tag).compactMap { message in s.msgSizes[message.id].map { (message, $0) } }
-            return (sized.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.id > $1.0.id }.map { message, bytes in
+            let sized: [(Message, Int64)] = s.cleared ? [] : s.messages.values.map { $0._asMessage() }.filter { StorageUsageSnapshot.collection(of: $0.media.first) == tag }.compactMap { message in s.msgSizes[message.id].map { (message, $0) } }
+            var keys = [UInt64](); keys.reserveCapacity(sized.count * 3); var indices = [UInt32](repeating: 0, count: sized.count)
+            for (message, bytes) in sized { let id = message.id; keys.append(UInt64(bitPattern: bytes)); keys.append(UInt64(UInt32(bitPattern: id.namespace)) << 32 | UInt64(UInt32(bitPattern: id.id))); keys.append(UInt64(id.peerId.namespace._internalGetInt32Value()) << 57 | UInt64(id.peerId.id._internalGetInt64Value() + (1 << 55))) }
+            let ordered = !keys.isEmpty && telegram_storage_rows_order(0, keys, keys.count * 8, &indices, indices.count * 4) == TELEGRAM_RUST_DONE ? indices.map { sized[Int($0)] } : sized.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.id > $1.0.id }
+            return (ordered.map { message, bytes in
                 StorageUsageTab.Item(message, bytes: bytes, tag: tag, picked: s.selectedMessages.contains(message.id), context: context)
             }, s.editing)
         } |> deliverOnMainQueue).start(next: update).dispose
@@ -283,8 +290,8 @@ final class StorageUsageTab: LoomAppDataHost, LoomScreenLibrary {
         screen.images = avatars
     }
 
-    private func layer(for element: Element) -> (any LoomHostedLayer)? {
-        guard let message = StorageUsageTabRoute.videoKey(from: element.style.image).flatMap({ messages[$0] }),
+    private func layer(for element: any LoomMediaSlot) -> (any LoomHostedLayer)? {
+        guard let message = StorageUsageTabRoute.videoKey(from: element.image).flatMap({ messages[$0] }),
               let file = message.anyMedia as? TelegramMediaFile, file.isInstantVideo else { return nil }
         return StorageUsageInstantVideo(account: context.account, message: message, file: file)
     }
@@ -311,26 +318,19 @@ final class StorageUsageTab: LoomAppDataHost, LoomScreenLibrary {
         let account = context.account, message = item.message
         guard tag == "media" else { return .messageThumbnail(account: account, message: message, isCovered: context.coversMedia(of: message), fileName: item.name ?? "", autoFetchFullSize: false) }
         let layout = MediaGridItem(message: message, context: context)
+        let still = (layout.fileMedia?.media).map { layout.makeImageReference(TelegramMediaImage(imageId: $0.fileId, representations: $0.previewRepresentations, immediateThumbnailData: $0.immediateThumbnailData, reference: nil, partialReference: nil, flags: [])) }
         if layout.isSpoiler {
-            let reference: ImageMediaReference
-            if let image = layout.imageMedia { reference = image }
-            else if let file = layout.fileMedia?.media { reference = layout.makeImageReference(TelegramMediaImage(imageId: file.fileId, representations: file.previewRepresentations, immediateThumbnailData: file.immediateThumbnailData, reference: nil, partialReference: nil, flags: [])) }
-            else { return nil }
+            guard let reference = layout.imageMedia ?? still else { return nil }
             return .init(media: reference.media, dimensions: nil, usesSharedCache: false, signal: { chatSecretPhoto(account: account, imageReference: reference, scale: $0, synchronousLoad: false) })
         }
         if let reference = layout.imageMedia, let dims = largestImageRepresentation(reference.media.representations)?.dimensions.size {
             return .init(media: reference.media, dimensions: dims, signal: { layout.isSecret ? chatSecretPhoto(account: account, imageReference: reference, scale: $0) : mediaGridMessagePhoto(account: account, imageReference: reference, scale: $0) })
         }
-        if let reference = layout.fileMedia {
-            let file = reference.media, dims = file.previewRepresentations.last?.dimensions.size ?? file.imageSize
-            if layout.isSecret { return .init(media: file, dimensions: dims, signal: { chatSecretMessageVideo(account: account, fileReference: reference, scale: $0) }) }
-            if file.previewRepresentations.isEmpty {
-                let blur = TelegramMediaImage(imageId: file.fileId, representations: [], immediateThumbnailData: file.immediateThumbnailData, reference: nil, partialReference: nil, flags: [])
-                return .init(media: blur, dimensions: dims, signal: { mediaGridMessagePhoto(account: account, imageReference: layout.makeImageReference(blur), scale: $0) })
-            }
-            return .init(media: file, dimensions: dims, signal: { chatMessageVideo(account: account, fileReference: reference, scale: $0) })
-        }
-        return nil
+        guard let reference = layout.fileMedia, let still else { return nil }
+        let file = reference.media, dims = file.previewRepresentations.last?.dimensions.size ?? file.imageSize
+        if layout.isSecret { return .init(media: file, dimensions: dims, signal: { chatSecretMessageVideo(account: account, fileReference: reference, scale: $0) }) }
+        if file.previewRepresentations.isEmpty { return .init(media: still.media, dimensions: dims, signal: { mediaGridMessagePhoto(account: account, imageReference: still, scale: $0) }) }
+        return .init(media: file, dimensions: dims, signal: { chatMessageVideo(account: account, fileReference: reference, scale: $0) })
     }
 
     func perform(_ request: LoomActionRequest, call: LoomCall) {

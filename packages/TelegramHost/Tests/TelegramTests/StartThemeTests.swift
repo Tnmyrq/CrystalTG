@@ -6,7 +6,6 @@ import LoomCore
 import LoomSignalBridge
 import LoomUI
 import PlatformServices
-import Postbox
 import SceneEffects
 import SwiftSignalKit
 import TelegramCore
@@ -75,14 +74,27 @@ final class StartThemeTests: XCTestCase {
         XCTAssertEqual(window.root.background, nightAccentPalette.background.cgColor)
         XCTAssertEqual(theme.scaleFactor, 2)
         XCTAssertEqual([nil, true, nil, false, nil, true].map { LaunchThemeSettings.read(manager, systemIsDark: $0).settings.palette.isDark }, [true, true, true, false, false, true])
-        _ = updateAutoNightSettingsInteractively(accountManager: manager) { $0.withUpdatedSystemBased(false) }.start()
+        _ = updateAutoNightSettingsInteractively(accountManager: manager) { $0.with(\.systemBased, false) }.start()
         XCTAssertTrue(LaunchThemeSettings.read(manager, systemIsDark: false).settings.palette.isDark)
+    }
+
+    func testPicturesTurnGreyWithTheMonochromeSwitch() throws {
+        StartTheme.install()
+        defer { ContentFilter.current = .none }
+        var red = LoomPictureDrawing(size: CGSize(width: 1, height: 1), space: LoomRasterSpace.sRGB), shown: [[UInt8]] = []
+        red.fill(red.bounds, PlatformColor(0xff0000).cgColor)
+        for filter in [ContentFilter.none, .monochrome] {
+            ContentFilter.current = filter
+            var copy = LoomPictureDrawing(size: red.bounds.size, space: LoomRasterSpace.sRGB)
+            copy.draw(try XCTUnwrap(red.render()?.displayImage(content: true)), in: copy.bounds)
+            _ = copy.image { pixels, _, _, _ in shown.append(Array(pixels.prefix(4))) }
+        }
+        XCTAssertEqual(shown, [[0, 0, 255, 255], [76, 76, 76, 255]])
     }
 
     func testTheSignInPageDissolvesOnceTheAccountIsShown() throws {
         guard ProcessInfo.processInfo.environment["TELEGRAM_TEST_ALONE"] != nil else { return try runAlone("testTheSignInPageDissolvesOnceTheAccountIsShown") }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("telegram-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let folder = try newFolder()
         Platform.install(Platform.headless())
         LoomView.makeSurface = { EmptySurface($0) }
         LoomPictureBackends.current = BlankInkBackend()

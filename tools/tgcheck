@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import functools
 import glob
 import gzip
 import hashlib
@@ -35,11 +36,11 @@ DICTATOR = "tools/agent-harness"
 DICTATOR_PACKAGES = DICTATOR + "/Packages"
 FLAVOURS = {"debug": ["DEBUG"], "beta": ["BETA"], "stable": ["STABLE"], "appstore": ["APP_STORE"], "alpha": ["ALPHA"], "harness": ["BETA", "HARNESS"]}
 FLAVOUR_GROUPS = {"release": ["beta", "stable", "appstore"], "all": ["debug", "beta", "stable", "appstore", "alpha", "harness"]}
-DIAGNOSTIC = re.compile(r"^(?:[^\s|`][^:]*:\d+:\d+: |<unknown>:\d+: )?(error|warning): ")
+DIAGNOSTIC = re.compile(r"^(?:[^\s|`][^:]*:\d+:\d+: |<unknown>:(?:\d+:)? )?(error|warning): ")
 CHANNEL_DEFINES = {"DEBUG", "BETA", "STABLE", "APP_STORE", "ALPHA", "HARNESS", "PRODUCTION"}
 APP_DROPPED_WITH_VALUE = {"-output-file-map", "-emit-module-path", "-index-store-path", "-emit-objc-header-path", "-ivfsstatcache",
                           "-dependency-scan-serialize-diagnostics-path", "-const-gather-protocols-list", "-clang-scanner-module-cache-path",
-                          "-sdk-module-cache-path", "-clang-build-session-file", "-working-directory"}
+                          "-sdk-module-cache-path", "-clang-build-session-file", "-working-directory", "-j"}
 APP_DROPPED = {"-c", "-incremental", "-enable-batch-mode", "-save-temps", "-explicit-module-build", "-emit-dependencies", "-emit-module",
                "-serialize-diagnostics", "-emit-const-values", "-emit-objc-header", "-validate-clang-modules-once", "-g",
                "-no-color-diagnostics", "-parseable-output", "-use-frontend-parseable-output", "-experimental-emit-module-separately"}
@@ -147,44 +148,99 @@ def target_chunks(text):
     return chunks
 
 
+def manifest_options(text):
+    from lint_deps_manifest import Call, ManifestError, SList, evaluate
+    try:
+        package = evaluate(text).get("package")
+    except ManifestError:
+        return {}
+    targets = package.arg("targets") if isinstance(package, Call) else None
+    if not isinstance(targets, SList):
+        return {}
+    result = {}
+    for item in targets.values():
+        if not isinstance(item, Call):
+            continue
+        options = result.setdefault(item.arg("name"), {})
+        settings = item.arg("swiftSettings")
+        if settings is None or isinstance(settings, SList):
+            options["swiftSettings"] = settings.values() if settings is not None else []
+        for key in ("sources", "exclude"):
+            paths = item.arg(key)
+            if not isinstance(paths, SList):
+                continue
+            values = paths.values()
+            if all(isinstance(v, str) for v in values):
+                options[key] = values
+    return result
+
+
+def applies_to_mac(condition, configuration):
+    from lint_deps_manifest import Call, SList
+    if not isinstance(condition, Call):
+        return True
+    platforms = condition.arg("platforms")
+    if isinstance(platforms, SList) and platforms.elems:
+        if not any(isinstance(p, Call) and p.name == "macOS" for p in platforms.values()):
+            return False
+    config = condition.arg("configuration")
+    return not isinstance(config, Call) or config.name == configuration
+
+
+def swift_arguments(target, flavour):
+    from lint_deps_manifest import Call, SList
+    if "swiftSettings" not in target:
+        return target.get("flags", [])
+    configuration = "debug" if flavour == "debug" else "release"
+    arguments = []
+    for setting in target["swiftSettings"]:
+        if not isinstance(setting, Call) or setting.name not in ("define", "unsafeFlags"):
+            continue
+        args = setting.positional()
+        if not args or len(args) > 1 and not applies_to_mac(args[1], configuration):
+            continue
+        if setting.name == "define" and isinstance(args[0], str):
+            arguments += ["-D", args[0]]
+        elif setting.name == "unsafeFlags" and isinstance(args[0], SList):
+            flags = args[0].values()
+            if all(isinstance(flag, str) for flag in flags):
+                arguments += flags
+    return arguments
+
+
+def literal_swift_arguments(chunk):
+    swift = re.sub(r"\b(?:linkerSettings|cSettings|cxxSettings)\s*:.*?(?=\bswiftSettings\s*:|\Z)", "", chunk, flags=re.S)
+    arguments = []
+    for define in re.findall(r'\.define\("([A-Za-z0-9_]+)"\)', swift):
+        arguments += ["-D", define]
+    for block in re.findall(r"\.unsafeFlags\(\[([^\]]*)\]", swift):
+        arguments.extend(re.findall(r'"([^"]+)"', block))
+    return arguments
+
+
 def targets_of(package_dir):
     import tgdocs_modules as tm
-    from lint_deps_manifest import Call, ManifestError, SList, evaluate, mac_graph
+    from lint_deps_manifest import ManifestError, mac_graph
     manifest = os.path.join(package_dir, "Package.swift")
     text = read(manifest)
     try:
         text = mac_graph(text)
     except ManifestError:
         pass
-    source_lists = {}
-    try:
-        package = evaluate(text).get("package")
-        targets = package.arg("targets") if isinstance(package, Call) else None
-        if isinstance(targets, SList):
-            for item in targets.values():
-                if isinstance(item, Call) and isinstance(item.arg("sources"), SList):
-                    values = item.arg("sources").values()
-                    if all(isinstance(v, str) for v in values):
-                        source_lists[item.arg("name")] = values
-    except ManifestError:
-        pass
+    options = manifest_options(text)
     info = tm.parse_manifest(ROOT, manifest, text)
     chunks = target_chunks(text)
     for target in info["targets"]:
-        if target["name"] in source_lists:
-            target["sources"] = source_lists[target["name"]]
+        target.update(options.get(target["name"], {}))
         chunk = chunks.get(target["name"], "")
         target["package_identity"] = re.sub(r"\W", "_", os.path.basename(package_dir).lower())
-        exclude = re.search(r"exclude:\s*\[([^\]]*)\]", chunk)
-        target["exclude"] = re.findall(r'"([^"]+)"', exclude.group(1)) if exclude else []
+        if "exclude" not in target:
+            exclude = re.search(r"exclude:\s*\[([^\]]*)\]", chunk)
+            target["exclude"] = re.findall(r'"([^"]+)"', exclude.group(1)) if exclude else []
         if os.path.normpath(os.path.join(ROOT, target["path"])) == os.path.normpath(package_dir):
             target["exclude"].append("Package.swift")
-        swift = re.sub(r"\b(?:linkerSettings|cSettings|cxxSettings)\s*:.*?(?=\bswiftSettings\s*:|\Z)", "", chunk, flags=re.S)
-        target["defines"] = re.findall(r'\.define\("([A-Za-z0-9_]+)"\)', swift)
-        flags = []
-        for block in re.findall(r"\.unsafeFlags\(\[([^\]]*)\]", swift):
-            flags.extend(re.findall(r'"([^"]+)"', block))
-        target["flags"] = flags
+        if "swiftSettings" not in target:
+            target["flags"] = literal_swift_arguments(chunk)
     return [t for t in info["targets"] if t["type"] in ("target", "executableTarget")]
 
 
@@ -194,7 +250,7 @@ def nearest_existing(path):
     return path
 
 
-def resolve(argument):
+def resolve(argument, get_targets=targets_of):
     path = os.path.join(ROOT, argument) if not os.path.isabs(argument) else argument
     if not os.path.exists(path) and argument.endswith(".swift") and os.path.dirname(argument):
         existing = nearest_existing(path)
@@ -205,7 +261,7 @@ def resolve(argument):
         if package is None:
             return None, "%s is not inside a Swift package (the app target can't be typechecked alone; build it)" % argument
         relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
-        targets = targets_of(package)
+        targets = get_targets(package)
         owning = [t for t in targets if relative == t["path"] or relative.startswith(t["path"].rstrip("/") + "/")]
         if not owning and os.path.isdir(path):
             owning = targets
@@ -214,11 +270,11 @@ def resolve(argument):
         return owning, None
     for package in (os.path.join(ROOT, "packages", argument), os.path.join(ROOT, DICTATOR_PACKAGES, argument)):
         if os.path.isfile(os.path.join(package, "Package.swift")):
-            targets = targets_of(package)
+            targets = get_targets(package)
             named = [t for t in targets if t["name"] == argument]
             return named or targets[:1], None
     for manifest in package_manifests():
-        for target in targets_of(os.path.dirname(manifest)):
+        for target in get_targets(os.path.dirname(manifest)):
             if target["name"] == argument:
                 return [target], None
     return None, "no package, target or file named %r" % argument
@@ -248,9 +304,6 @@ def dictator_changed_files(base):
 
 
 def changed_files(base):
-    if base != "HEAD":
-        fork = subprocess.run(["git", "-C", ROOT, "merge-base", base, "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
-        base = fork or base
     names = set(git_swift_paths(ROOT, base))
     names.update(dictator_changed_files(base))
     return sorted(names)
@@ -270,6 +323,22 @@ def sources(target):
             if name.endswith(".swift") and full not in excluded and any(full == r or full.startswith(r + os.sep) for r in roots):
                 files.append(full)
     return sorted(files)
+
+
+def add_linked_targets(targets, changes, get_targets):
+    packages = {}
+    find_package = functools.cache(package_dir_of)
+    for change in changes:
+        path = os.path.normpath(os.path.join(ROOT, change))
+        package = find_package(os.path.dirname(path))
+        if package:
+            packages.setdefault(package, set()).add(path)
+    for package, paths in packages.items():
+        for target in get_targets(package):
+            if target["path"] in targets:
+                continue
+            if any(os.path.islink(f) and os.path.realpath(f) in paths for f in sources(target)):
+                targets[target["path"]] = target
 
 
 def module_map_flags(build):
@@ -412,6 +481,9 @@ def app_arguments(recorded, flavour, scratch):
         if argument in APP_DROPPED or argument.startswith("-j") or argument.startswith("-fmodules-prune"):
             index += 1
             continue
+        if argument == "-D" and index + 1 < len(recorded) and recorded[index + 1] in CHANNEL_DEFINES:
+            index += 2
+            continue
         if argument.startswith("-D") and argument[2:] in CHANNEL_DEFINES:
             index += 1
             continue
@@ -540,9 +612,7 @@ def typecheck(target, explicit_dd, warnings, verbose, scratch, flavour="debug"):
     command += flavour_defines(flavour)
     if not any(os.path.basename(f) == "main.swift" for f in files):
         command.append("-parse-as-library")
-    for define in target.get("defines", []):
-        command += ["-D", define]
-    command += target.get("flags", [])
+    command += swift_arguments(target, flavour)
     command += module_map_flags(build) + files + extra
     if verbose:
         print(" ".join(command[:40]) + " …")
@@ -560,8 +630,9 @@ def typecheck(target, explicit_dd, warnings, verbose, scratch, flavour="debug"):
 
 def check_1013(arguments, scratch):
     chosen = {}
+    get_targets = functools.cache(targets_of)
     for argument in arguments:
-        owning, problem = resolve(argument)
+        owning, problem = resolve(argument, get_targets)
         if problem:
             print(problem)
             return 2
@@ -648,11 +719,15 @@ def main(argv):
         print(problem)
         return 2
     if changed:
+        if base != "HEAD":
+            fork = subprocess.run(["git", "-C", ROOT, "merge-base", base, "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
+            base = fork or base
         layout = subprocess.run([sys.executable, "-B", os.path.join(HERE, "loom", "layout_gate.py"), "--budgets", "--base", base], cwd=ROOT)
         if layout.returncode:
             return layout.returncode
         try:
-            arguments += changed_files(base)
+            changes = changed_files(base)
+            arguments += changes
         except subprocess.CalledProcessError as error:
             print("tgcheck: cannot list changed Swift files: %s" % error, file=sys.stderr)
             return 1
@@ -661,6 +736,7 @@ def main(argv):
             return 0
     targets = {}
     status = 0
+    get_targets = functools.cache(targets_of)
     for argument in arguments:
         path = argument if os.path.isabs(argument) else os.path.join(ROOT, argument)
         try:
@@ -672,7 +748,7 @@ def main(argv):
         if relative.startswith("Telegram-Mac" + os.sep) and package_dir_of(nearest_existing(path)) is None:
             app = True
             continue
-        owning, problem = resolve(argument)
+        owning, problem = resolve(argument, get_targets)
         if problem:
             if not changed:
                 print(problem)
@@ -680,6 +756,8 @@ def main(argv):
             continue
         for target in owning:
             targets[target["path"]] = target
+    if changed:
+        add_linked_targets(targets, changes, get_targets)
     for target in targets.values():
         for flavour in package_flavours:
             code, lines = typecheck(target, explicit, warnings, verbose, scratch, flavour)

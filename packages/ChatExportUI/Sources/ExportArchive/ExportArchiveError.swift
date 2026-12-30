@@ -3,7 +3,6 @@ import Foundation
 public enum ExportArchiveError: Error, Equatable {
     case cancelled
     case randomUnavailable(Int32)
-    case crypto(Int32)
     case io(operation: String, path: String, code: Int32)
     case sizeChanged(String)
     case invalidName(String)
@@ -40,15 +39,15 @@ public enum ExportArchiveError: Error, Equatable {
     }
 }
 
-package enum ExportWire {
-    package static func appendU32(_ value: UInt32, to out: inout [UInt8]) {
+enum ExportWire {
+    static func appendU32(_ value: UInt32, to out: inout [UInt8]) {
         out.append(UInt8(truncatingIfNeeded: value))
         out.append(UInt8(truncatingIfNeeded: value >> 8))
         out.append(UInt8(truncatingIfNeeded: value >> 16))
         out.append(UInt8(truncatingIfNeeded: value >> 24))
     }
 
-    package static func appendU64(_ value: UInt64, to out: inout [UInt8]) {
+    static func appendU64(_ value: UInt64, to out: inout [UInt8]) {
         for shift in stride(from: 0, to: 64, by: 8) {
             out.append(UInt8(truncatingIfNeeded: value >> shift))
         }
@@ -59,9 +58,8 @@ package enum ExportWire {
         out.append(contentsOf: bytes)
     }
 
-    package static func appendString(_ string: String, to out: inout [UInt8]) {
-        appendU32(UInt32(string.utf8.count), to: &out)
-        out.append(contentsOf: string.utf8)
+    static func appendString(_ string: String, to out: inout [UInt8]) {
+        appendBytes(Array(string.utf8), to: &out)
     }
 
     static func readU32(_ bytes: [UInt8], at offset: inout Int) -> UInt32 {

@@ -56,14 +56,8 @@ pub fn open(_: u64, input: &[u8]) -> LoomBridgeAnswer {
             let opacity = f64::from_bits(opacity);
             let (mode, output_len) = match mode {
                 0 => (Mode::Pixels, layout.pixels_output_len()?),
-                1 => (
-                    Mode::Dim(opacity),
-                    layout.black_overlay_output_len(opacity, false)?,
-                ),
-                2 => (
-                    Mode::Mask(opacity),
-                    layout.black_overlay_output_len(opacity, true)?,
-                ),
+                1 => (Mode::Dim(opacity), layout.black_overlay_output_len(opacity, false)?),
+                2 => (Mode::Mask(opacity), layout.black_overlay_output_len(opacity, true)?),
                 _ => return None,
             };
             Some(Plan {
@@ -106,6 +100,10 @@ pub fn rows(id: u64, input: &[u8], output: &mut [u8]) -> bool {
     }
 }
 
+pub fn mirror(layout: u64, input: &[u8], output: &mut [u8]) -> bool {
+    telegram_pixel_buffer::mirror_frame_rows(input, output, layout as u32 as usize, (layout >> 32) as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,8 +113,9 @@ mod tests {
     }
 
     fn opened(words: [u64; 7]) -> Option<(u64, usize)> {
-        let text = format!("{:?}", open(0, &pack(words)));
-        if !text.ends_with("state: 0 }") {
+        let answer = open(0, &pack(words));
+        let text = format!("{answer:?}");
+        if answer.state != 0 {
             return None;
         }
         let mut parts = text.split(['{', ':', ',']);
@@ -135,7 +134,16 @@ mod tests {
         assert!(opened([1, 1, 4, 0, 0, 3, 0]).is_none());
         assert!(opened([1, 1, 4, 0, 0, 1, f64::NAN.to_bits()]).is_none());
         assert!(opened([4097, 4096, 4097 * 4, 0, 0, 1, 0.5f64.to_bits()]).is_none());
-        assert!(!format!("{:?}", open(0, &[0; 55])).ends_with("state: 0 }"));
+        assert!(open(0, &[0; 55]).state != 0);
+    }
+
+    #[test]
+    fn mirror_uses_the_stride_in_the_high_word() {
+        let row = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let mut out = [0; 9];
+        assert!(mirror(9 << 32 | 2, &row, &mut out));
+        assert_eq!(out, [5, 6, 7, 8, 1, 2, 3, 4, 9]);
+        assert!(!mirror(2 << 32 | 9, &row, &mut out));
     }
 
     #[test]

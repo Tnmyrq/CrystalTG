@@ -5,7 +5,6 @@ import LoomCore
 import Colors
 import LoomUI
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -34,16 +33,6 @@ private extension CGRect {
     var loomValue: Value {
         .record(["x": .double(minX), "y": .double(minY), "w": .double(width), "h": .double(height)])
     }
-}
-
-private final class ProfileGiftHostedLayer: LoomLayerProvider {
-    let nativeContent: LoomHostLayer
-
-    init(_ content: LoomHostLayer) {
-        nativeContent = content
-    }
-
-    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {}
 }
 
 final class ProfileGiftSprite {
@@ -83,7 +72,7 @@ final class ProfileGiftSprite {
         let kind = look.record(plainSticker ? "plain" : isGlass ? "glass" : "bubble") ?? [:]
         self.sticker = InlineStickerItemLayer(account: context.account, file: model, size: CGSize(width: kind.number("picture"), height: kind.number("picture")), playPolicy: .playCount(1), fitContents: !plainSticker)
         self.globe = ProfileGiftSparkles(count: Int(kind.number("sparkles")), seed: UInt64(bitPattern: unique.id))
-        layer = ProfileGiftHostedLayer(sticker)
+        layer = LoomHostedArtwork(sticker, playsMedia: false)
         guard isGlass else { return }
         if let pattern {
             let patternSize = kind.number("pattern")
@@ -157,8 +146,8 @@ final class ProfileGiftOrbitPlanes {
         avatarLight = AvatarLight()
     }
 
-    func layer(_ element: Element) -> LoomHostedLayer? {
-        switch element.style.image {
+    func layer(_ element: any LoomMediaSlot) -> LoomHostedLayer? {
+        switch element.image {
         case "peerHeader:giftOrbit:front": return front
         case "peerHeader:giftOrbit:back": return back
         case "peerHeader:giftOrbit:sprites": return sprites
@@ -196,7 +185,7 @@ final class ProfileGiftOrbitDriver {
     private var refreshScheduled = false
     private let music = ProfileGiftMusic()
     private let musicSubscription = MetaDisposable()
-    private var musicPeerId: PeerId?
+    private var musicPeerId: EnginePeer.Id?
     private var giftsDisposable: Disposable?
     private var giftsContext: ProfileGiftsContext?
     private var context: (any AccountContextProtocol)?
@@ -267,8 +256,8 @@ final class ProfileGiftOrbitDriver {
         }
     }
 
-    private func hostedLayer(_ element: Element) -> LoomHostedLayer? {
-        let parts = element.style.image.split(separator: ":", maxSplits: 2).map(String.init)
+    private func hostedLayer(_ element: any LoomMediaSlot) -> LoomHostedLayer? {
+        let parts = element.image.split(separator: ":", maxSplits: 2).map(String.init)
         guard parts.count == 3, parts[0] == "giftOrbit" else { return nil }
         return sprites[parts[2]]?.layer
     }
@@ -536,7 +525,7 @@ final class ProfileGiftOrbitDriver {
             guard let self, let sprite, self.sprites[id] === sprite, let loom = self.loom else { return nil }
             loom.handle("land", [.string(id)])
             loom.updateNow()
-            return loom.element(id: "giftOrbit:" + id)?.renderObject as? LoomHostLayer
+            return loom.attachmentLayer(id: "giftOrbit:" + id)
         })
         openGift?(context, peer, unique, sprite.gift, giftsContext, morph)
     }

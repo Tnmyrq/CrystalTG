@@ -12,10 +12,6 @@ import RichTextEditorViews
 import InstantPageRendering
 import TelegramTheme
 
-enum ChatRichDraftPreviewDefaults {
-    static let maximumHeight: CGFloat = 180
-}
-
 final class ChatReadOnlyRichDraftMount: ChatInputRichDraftPreview {
     private static let source = LoomScreenSource.bundled(id: "chat.input.rich-draft.readonly", bundle: .module)
     let screen: LoomEmbeddedScreen
@@ -25,8 +21,8 @@ final class ChatReadOnlyRichDraftMount: ChatInputRichDraftPreview {
     private weak var chatInteraction: ChatInteraction?
     private var publishedViewport: Value = .null
 
-    var maxContentHeight: CGFloat = ChatRichDraftPreviewDefaults.maximumHeight
-    var richDraftVInset: CGFloat { CGFloat(screen.view.runtime.value(of: "verticalInset")?.asDouble ?? 0) }
+    var maxContentHeight: () -> CGFloat = { 180 }
+    var richDraftVInset: CGFloat { CGFloat(screen.view.value(of: "verticalInset")?.asDouble ?? 0) }
     var onSend: (() -> Void)?
     var onEditorHeightChange: (() -> Void)?
     var onEditorContentChange: (() -> Void)?
@@ -51,7 +47,7 @@ final class ChatReadOnlyRichDraftMount: ChatInputRichDraftPreview {
     }
 
     func currentOutgoing() -> [RichTextOutgoingBlock]? { nil }
-    func currentMedia() -> [String: Media] { [:] }
+    func currentMedia() -> [String: EngineMedia] { [:] }
     func reseedEditorOnNextUpdate() {}
     func undoInline() {}
     func redoInline() {}
@@ -61,7 +57,7 @@ final class ChatReadOnlyRichDraftMount: ChatInputRichDraftPreview {
         return update(instantPage: page, width: width, chatInteraction: chatInteraction, theme: presentationTheme)
     }
 
-    private func makeMediaConfig(_ chatInteraction: ChatInteraction, _ presentationTheme: TelegramPresentationTheme) -> (Media, CGSize, Int, Bool) -> (parent: Message, parameters: ChatMediaLayoutParameters)? {
+    private func makeMediaConfig(_ chatInteraction: ChatInteraction, _ presentationTheme: TelegramPresentationTheme) -> ArticleSlides.Configuration {
         return { [weak chatInteraction] media, size, _, _ in
             guard let interaction = chatInteraction else { return nil }
             let context = interaction.interactionContext
@@ -69,16 +65,16 @@ final class ChatReadOnlyRichDraftMount: ChatInputRichDraftPreview {
                                  id: MessageId(peerId: interaction.peerId, namespace: Namespaces.Message.Local, id: 0),
                                  globallyUniqueId: 0, groupingKey: 0, groupInfo: nil, threadId: nil,
                                  timestamp: 0, flags: [], tags: [], globalTags: [], localTags: [], customTags: [],
-                                 forwardInfo: nil, author: nil, text: "", attributes: [], media: [media],
+                                 forwardInfo: nil, author: nil, text: "", attributes: [], media: [media._asMedia()],
                                  peers: SimpleDictionary(), associatedMessages: SimpleDictionary(),
                                  associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
             let presentation = ChatMediaPresentation.make(for: parent, account: context.account, renderType: .bubble, theme: presentationTheme)
-            if let map = media as? TelegramMediaMap {
+            if case let .geo(map) = media {
                 let resource = ChatLoomDrawnRichText.mapSnapshot(map, size: size)
                 let parameters = ChatMediaMapLayoutParameters(map: map, resource: resource, presentation: presentation, automaticDownload: true, execute: {}, imageSize: size.width > 0 && size.height > 0 ? size : nil, cornerRadius: 8)
-                return (parent, parameters)
+                return (EngineMessage(parent), parameters)
             }
-            return (parent, ChatMediaLayoutParameters(presentation: presentation, media: media))
+            return (EngineMessage(parent), ChatMediaLayoutParameters(presentation: presentation, media: media._asMedia()))
         }
     }
 
@@ -89,18 +85,17 @@ final class ChatReadOnlyRichDraftMount: ChatInputRichDraftPreview {
         screen.presentationOverride = presentationTheme
         pageView.context = chatInteraction?.interactionContext
         pageView.mediaContentConfig = chatInteraction.map { self.makeMediaConfig($0, presentationTheme) }
-        let runtime = screen.view.runtime
-        guard runtime.handle("measureDraft", [.double(width)]),
-              let widths = runtime.value(of: "widths")?.asList, widths.count == 2,
+        guard screen.view.dispatch("measureDraft", [.double(width)]),
+              let widths = screen.view.value(of: "widths")?.asList, widths.count == 2,
               let fullWidth = widths[0].asFiniteDouble, let reservedWidth = widths[1].asFiniteDouble else { return 0 }
         let webpage = TelegramMediaWebpage(page: instantPage)
         let ipTheme = ChatInstantPageTheme.buildInstantPageTheme(for: presentationTheme, isIncoming: true, isBubbled: false)
         func measure(_ pageWidth: CGFloat, reservesScroller: Bool) -> (InstantPageV2Layout, Value)? {
             let layout = layoutInstantPageV2(webpage: webpage, instantPage: instantPage, boundingWidth: pageWidth, horizontalInset: 0, theme: ipTheme)
             let bottom = layout.items.map { $0.frame.maxY }.max() ?? layout.contentSize.height
-            guard runtime.handle("fitDraft", [.double(width), .double(pageWidth), .double(layout.contentSize.height), .double(bottom),
-                                              .double(maxContentHeight), .bool(reservesScroller)]),
-                  let viewport = runtime.value(of: "viewport") else { return nil }
+            guard screen.view.dispatch("fitDraft", [.double(width), .double(pageWidth), .double(layout.contentSize.height), .double(bottom),
+                                              .double(maxContentHeight()), .bool(reservesScroller)]),
+                  let viewport = screen.view.value(of: "viewport") else { return nil }
             return (layout, viewport)
         }
         guard var (layout, viewport) = measure(fullWidth, reservesScroller: false),

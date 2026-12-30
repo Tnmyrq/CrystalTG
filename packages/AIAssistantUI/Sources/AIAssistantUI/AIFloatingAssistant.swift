@@ -166,7 +166,13 @@ public final class AIFloatingAssistant {
         return true
     }
 
-    public static func messageShortcuts(context: any AccountContextProtocol, peer: Peer, quote: AIAssistantRecord.Quote) -> [ChatCustomActionChip] {
+    static func messageShortcuts(context: any AccountContextProtocol, message: Message) -> [ChatCustomActionChip]? {
+        guard AIAssistantService.shared.currentConnection.isOnline, let peer = message.peers[message.id.peerId], !AIAssistantProtectedChat.isProtected(message.id.peerId) else { return nil }
+        var text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !message.media.isEmpty {
+            text = text.isEmpty ? "[media]" : "\(text) [with media]"
+        }
+        let quote = AIAssistantRecord.Quote(peer: message.id.peerId.toInt64(), namespace: message.id.namespace, id: message.id.id, chat: peer.displayTitle, author: message.author?.displayTitle ?? peer.displayTitle, text: text)
         let shortcuts = AIAssistantChats.shared(context: context).shortcuts
         let scope = AIShortcutStore.scope(peer: peer.id.toInt64(), conversation: 0)
         let chips = shortcuts.store.chips(in: scope, hasChat: true).filter { $0.kind == .pinned }.prefix(AIAssistantShortcuts.messageChipLimit).map { chip in
@@ -185,7 +191,7 @@ public final class AIFloatingAssistant {
         } else {
             contents = chats.contents(chats.store.chatConversation(peer: peer.id.toInt64(), title: peer.displayTitle).id)
             contents.companion = peer
-            AIAssistantChats.open?(context, contents, true)
+            AIAssistantChats.open?(context, contents, true, nil)
         }
         chats.shortcuts.run(shortcut, contents: contents, focus: quote)
     }
@@ -376,7 +382,7 @@ public final class AIFloatingAssistant {
         let unreadObservation = (AIAssistantChats.shared(context: context).changes |> deliverOnMainQueue).start(next: { [weak self] in
             self?.refreshState()
         })
-        let peerObservation = (context.globalPeerHandler.get() |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] _ in
+        let peerObservation = (context.openChatLocations |> deliverOnMainQueue).start(next: { [weak self] _ in
             self?.refreshState()
             DispatchQueue.main.async {
                 self?.refreshState()
@@ -777,7 +783,7 @@ public final class AIFloatingAssistant {
         let renderer = AIDuckChatBubbleRenderer()
         var theme = content.theme
         theme.images = { [weak self] name in AIDuckChatBubbleRenderer.imageOwner(name).flatMap { self?.avatarCache[$0] } }
-        let slot = LoomView(document: content.runtime.document, theme: theme,
+        let slot = LoomView(document: content.pageDocument, theme: theme,
                             initialState: ["chatSurface": .bool(true)], frame: fullSpace,
                             layers: { element in element.style.image == "bubble.core" ? AIAssistantActivityLayer() : nil },
                             trust: content.trust, startsSources: false)
@@ -871,7 +877,7 @@ public final class AIFloatingAssistant {
     }
 
     private var duckBubbleOpacity: Double? {
-        (duckSlot?.content.element(id: "chat")?.renderObject as? LoomHostLayer)?.appKitLayer?.presentation().map { Double($0.opacity) }
+        duckSlot?.content.attachmentLayer(id: "chat")?.presentation().map { Double($0.opacity) }
     }
 
     private func startDuckBubble() {

@@ -2,7 +2,6 @@ import Foundation
 import TelegramCore
 import HostedRows
 import InAppSettings
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramUtils
@@ -15,11 +14,9 @@ func topicShareLink(prefix: String, publicAddress: String?, groupId: Int64, thre
 final class TopicInfoArguments<Context: AccountContextProtocol>: PeerInfoArguments<Context> {
     fileprivate(set) var threadData: MessageHistoryThreadData?
 
-    override func updateEditable(_ editable: Bool, peerView: PeerView, controller: PeerInfoSession<Context>) -> Bool {
-        if let data = threadData, let state = state as? TopicInfoState {
-            pushLoomScreen("forum.topic", state: ["peer": .string(String(peerId.toInt64())), "threadId": .string(String(state.threadId)),
-                "name": .string(data.info.title), "originalIcon": .string(data.info.icon.map(String.init) ?? ""),
-                "originalColor": .int(Int(data.info.iconColor)), "hidden": .bool(data.isHidden)])
+    override func updateEditable(_ editable: Bool, mainPeer: EngineRawPeer?, cachedData: EngineCachedPeerData?, controller: PeerInfoSession<Context>) -> Bool {
+        if let data = threadData, let state = state as? TopicInfoState, let navigation = pullNavigation() {
+            context.openEditForumTopic(peerId, data: data, threadId: state.threadId, navigation: navigation)
         }
         return false
     }
@@ -34,11 +31,6 @@ final class TopicInfoArguments<Context: AccountContextProtocol>: PeerInfoArgumen
             LoomScreens.present("share.modal", context: context, state: ["link": .string(link)])
         })
     }
-
-    override func toggleNotifications(_ currentlyMuted: Bool) {
-        toggleNotificationsDisposable.set(PeerMuteRules.toggle(context.engine, peerId: peerId, threadId: (state as! TopicInfoState).threadId).start())
-        notice("muted", [.bool(!currentlyMuted)])
-    }
 }
 
 struct TopicInfoState: PeerInfoState {
@@ -46,7 +38,7 @@ struct TopicInfoState: PeerInfoState {
 }
 
 func topicInfoEntries<Context: AccountContextProtocol>(
-    view: PeerView, threadData: MessageHistoryThreadData, threadPeer: EnginePeer?,
+    view: EngineRawPeerView, threadData: MessageHistoryThreadData, threadPeer: EnginePeer?,
     arguments: PeerInfoArguments<Context>, mediaTabsData: PeerMediaTabsData
 ) -> [PeerInfoEntry] {
     guard let group = peerViewMainPeer(view), let arguments = arguments as? TopicInfoArguments<Context>,

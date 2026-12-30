@@ -1,3 +1,9 @@
+test "the window that only sets the timer is not named after clearing the history" {
+    scenario("onlydelete")
+    handle("appear")
+    expect(barTitle == "AutoremoveMessages.Title.DeleteOnly")
+}
+
 test "arrow keys adjust the timer without touching the window underneath or saving" {
     handle("key", args: ["left"])
     expect(selectedTimeout() == 0)
@@ -25,10 +31,22 @@ test "Done keeps the spinner in the button and closes once when the timer is sav
     expectCall("ui.done", count: 1)
 }
 
+test "leaving while Done waits asks before cancelling the timer change" {
+    scenario("saving")
+    handle("key", args: ["right"])
+    expectCall("ui.unsaved", args: [true], count: 0)
+    handle("primary")
+    expectCall("ui.unsaved", args: [true], count: 1)
+    expectCall("ui.done", count: 0)
+    advance(500)
+    expectCall("ui.done", count: 1)
+}
+
 test "a failed save gives Done back with the error" {
     scenario("saveFails")
     handle("select", args: ["timeout", 2])
     handle("primary")
+    advance(1)
     expect(state("button").loading == false)
     expect(pendingTimeout == nil)
     expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
@@ -99,4 +117,38 @@ test "ten days stand between one week and one month under their own name" {
 
 test "A person known only by a number is not a deleted account" {
     expect(userTitle(["deleted": true, "title": "", "phone": "+1555"]) == "+1555")
+}
+
+test "the row that clears the history keeps its distance from the header" {
+    expect(element("clear").frame.y > 0)
+}
+
+test "the arrow keys move the slider the way they point, also in a right-to-left interface" {
+    handle("key", args: ["right"])
+    expect(selectedTimeout() > currentTimeout())
+    handle("key", args: ["left"])
+    expect(selectedTimeout() == currentTimeout())
+    expect(keyForward("right", false) && !keyForward("left", false))
+    expect(keyForward("left", true) && !keyForward("right", true))
+}
+
+
+test "the auto-delete timer recovers at the save deadline" {
+    scenario("saveDeadline")
+    handle("select", args: ["timeout", 2])
+    handle("primary")
+    advance(29999)
+    expect(pendingTimeout == 604800 && button.loading)
+    expectCall("ui.info", count: 0)
+    advance(1)
+    expect(pendingTimeout == nil && !button.loading && selectedTimeout() == 604800)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 0)
+    handle("primary")
+    advance(0)
+    expectCall("chats.setAutoremove", args: ["1001", 604800], count: 2)
+    expectCall("ui.done", count: 1)
+    advance(15000)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 1)
 }

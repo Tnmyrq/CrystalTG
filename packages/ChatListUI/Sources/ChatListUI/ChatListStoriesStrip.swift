@@ -2,7 +2,6 @@ import PlatformServices; import Foundation
 import InputDataUI
 import LoomCore
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -32,7 +31,7 @@ final class ChatListStoriesStrip {
         images = StoryStripImages(context: context)
         guard let screen = LoomEmbeddedScreen(.bundled(id: "chatlist.stories-strip", bundle: .module), environment: environment, account: context, frame: frame, images: images) else { return nil }
         self.screen = screen
-        view.runtime.set("composeShader", .bool(LoomShaders.isAvailable))
+        view.set("composeShader", .bool(LoomShaders.isAvailable))
         view.layer?.masksToBounds = false
         view.horizontalScrollClaim = { [weak self] point in
             guard let self, let item = self.item, item.progress > 0 else { return false }
@@ -67,23 +66,23 @@ final class ChatListStoriesStrip {
             lastTheme = theme
             themeVersion &+= 1
             let badge = images.liveBadge(for: theme).size
-            view.runtime.set("themeVersion", .int(themeVersion))
-            view.runtime.set("liveBadge", .list([.double(Double(badge.width)), .double(Double(badge.height))]))
+            view.set("themeVersion", .int(themeVersion))
+            view.set("liveBadge", .list([.double(Double(badge.width)), .double(Double(badge.height))]))
         }
-        view.runtime.set("backingScale", .double(Double(view.window?.backingScaleFactor ?? System.backingScale)))
-        view.runtime.set("systemScale", .double(Double(System.backingScale)))
-        view.runtime.set("composes", .bool(item.showsAddStory))
+        view.set("backingScale", .double(Double(view.window?.backingScaleFactor ?? System.backingScale)))
+        view.set("systemScale", .double(Double(System.backingScale)))
+        view.set("composes", .bool(item.showsAddStory))
         let size = CGSize(width: max(300, size?.width ?? view.frame.width), height: size?.height ?? item.height)
         if view.frame.size != size { view.setFrameSize(size) }
         screen.handle("resize", [.double(Double(size.width)), .double(Double(size.height)), .double(Double(item.progress)), .bool(animated && changed)])
         if changed {
-            entries = StoryStripEntry.all(item.state, account: item.displayedAccountItem, showsAddStory: item.showsAddStory, accountTitle: title, title: { $0.compactDisplayTitle })
+            entries = StoryStripEntry.all(item.state, account: item.displayedAccountItem, showsAddStory: item.showsAddStory, accountTitle: title, title: { $0._asPeer().compactDisplayTitle })
             images.avatars.replacePeers(entries.map { $0.story.peer._asPeer() })
             screen.handle("show", [.list(entries.map(\.record)), .bool(item.state.hasMoreToken != nil)])
         }
         if item.progress < 1 || opening.map({ id in !entries.contains { $0.id == id } }) == true {
             opening = nil
-            view.runtime.set("loadingId", .null)
+            view.set("loadingId", .null)
         }
         if view.hasPendingUpdate { view.updateNow() }
         if previous == nil, !item.isArchive { followUpload() }
@@ -96,9 +95,9 @@ final class ChatListStoriesStrip {
             |> distinctUntilChanged
             |> deliverOnMainQueue).start(next: { [weak self] value in
                 guard let self else { return }
-                if self.isUploading, value == nil { self.view.runtime.set("uploadDoneAt", .double(PlatformClock.now)) }
+                if self.isUploading, value == nil { self.view.set("uploadDoneAt", .double(PlatformClock.now)) }
                 self.isUploading = value != nil
-                self.view.runtime.set("upload", value.map { .double(Double($0)) } ?? .null)
+                self.view.set("upload", value.map { .double(Double($0)) } ?? .null)
             }))
     }
 
@@ -108,15 +107,15 @@ final class ChatListStoriesStrip {
             self?.sourceView(peerId).map(ObjectIdentifier.init)
         }, setProgress: { [weak self] signal in
             self?.opening = entry.id
-            self?.view.runtime.set("loadingId", .null)
+            self?.view.set("loadingId", .null)
             trackStoryOpening(signal) { [weak self] loading in
                 guard let self, self.opening == entry.id else { return }
-                self.view.runtime.set("loadingId", loading ? .string(entry.id) : .null)
+                self.view.set("loadingId", loading ? .string(entry.id) : .null)
             }
         }), false, item.isArchive)
     }
 
-    private func sourceView(_ peerId: PeerId) -> PlatformHost? {
+    private func sourceView(_ peerId: EnginePeer.Id) -> PlatformHost? {
         guard let entry = entries.first(where: { $0.story.peer.id == peerId }) else { return nil }
         screen.handle("bringIntoView", [.string(entry.id)])
         view.updateNow()
@@ -175,6 +174,6 @@ private final class StoryStripImages: LoomImageSource {
         let fields = name.split(separator: ":")
         guard fields.count == 3, fields[0] == "story-strip-avatar", let side = Int(fields[1]), let id = Int64(fields[2]) else { return nil }
         let size = CGSize(width: side, height: side)
-        return avatars.loadImage(LoomPeerAvatars.name(PeerId(id)), size: size, scale: scale, update: update)
+        return avatars.loadImage(LoomPeerAvatars.name(EnginePeer.Id(id)), size: size, scale: scale, update: update)
     }
 }

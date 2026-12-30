@@ -3,7 +3,7 @@ import Foundation
 final class HeadlessPlatform: PlatformServicing, PlatformVideoSamples {
     let workspace: PlatformWorkspace
     let mapSnapshots: PlatformMapSnapshots
-    let accessibility: PlatformAccessibility = HeadlessWorkspace()
+    let accessibility: PlatformAccessibility
     let pasteboard: PlatformPasteboard
     let screens: PlatformScreens
     let fonts: PlatformFonts
@@ -60,7 +60,8 @@ final class HeadlessPlatform: PlatformServicing, PlatformVideoSamples {
          geocoder: PlatformGeocoder? = nil, sharing: PlatformSharing? = nil,
          captureProtection: PlatformCaptureProtection? = nil, callSound: PlatformCallSound? = nil, codeSigning: PlatformCodeSigning? = nil,
          modelPreview: PlatformModelPreview? = nil, screenSharing: PlatformScreenSharing? = nil, films: PlatformFilms? = nil,
-         systemProxy: PlatformSystemProxy? = nil) {
+         systemProxy: PlatformSystemProxy? = nil, accessibility: PlatformAccessibility? = nil) {
+        self.accessibility = accessibility ?? HeadlessWorkspace()
         self.workspace = workspace ?? HeadlessWorkspace()
         self.pasteboard = pasteboard ?? MemoryPasteboard()
         self.screens = screens ?? HeadlessScreens()
@@ -168,6 +169,7 @@ private final class HeadlessWorkspace: PlatformWorkspace, PlatformAccessibility 
     func audit(_ root: AnyObject) -> [String] { [] }
     var reduceMotion: Bool { return false }
     var reduceTransparency: Bool { return false }
+    let caretBlinkInterval: TimeInterval? = nil
     func announce(_ text: String) {}
     var voiceOverEnabled: Bool { return false }
     var switchControlEnabled: Bool { return false }
@@ -281,27 +283,29 @@ private final class HeadlessNotifications: PlatformNotifications {
     func removePending(identifiers: [String]) {}
 }
 
-private final class HeadlessPanel: PlatformPanel {
-    func cancel() {}
-}
+public final class HeadlessFilePanels: PlatformFilePanels, PlatformSharing, PlatformPanel {
+    public var onOpen: (() -> Void)?
+    public var onSave: (() -> Void)?
+    public init() {}
+    public func cancel() {}
+    public let isAvailable = false
 
-private final class HeadlessFilePanels: PlatformFilePanels, PlatformSharing {
-    let isAvailable = false
-
-    func open(_ request: PlatformOpenPanelRequest, host: PlatformPanelHost, willPresent: ((PlatformPanel) -> Void)?,
-              completion: @escaping (PlatformPanelResult<[URL]>) -> Void) -> PlatformPanel {
+    public func open(_ request: PlatformOpenPanelRequest, host: PlatformPanelHost, willPresent: ((PlatformPanel) -> Void)?,
+                     completion: @escaping (PlatformPanelResult<[URL]>) -> Void) -> PlatformPanel {
+        onOpen?()
         completion(.failed)
-        return HeadlessPanel()
+        return self
     }
 
-    func save(_ request: PlatformSavePanelRequest, host: PlatformPanelHost, willPresent: ((PlatformPanel) -> Void)?,
-              completion: @escaping (PlatformPanelResult<URL>) -> Void) -> PlatformPanel {
+    public func save(_ request: PlatformSavePanelRequest, host: PlatformPanelHost, willPresent: ((PlatformPanel) -> Void)?,
+                     completion: @escaping (PlatformPanelResult<URL>) -> Void) -> PlatformPanel {
+        onSave?()
         completion(.failed)
-        return HeadlessPanel()
+        return self
     }
 
-    func showPicker(items: [PlatformShareItem], relativeTo rectInWindow: CGRect, in window: AnyObject, preferredEdge: PlatformRectEdge,
-                    completion: ((Bool) -> Void)?) {
+    public func showPicker(items: [PlatformShareItem], relativeTo rectInWindow: CGRect, in window: AnyObject, preferredEdge: PlatformRectEdge,
+                           completion: ((Bool) -> Void)?) {
         completion?(false)
     }
 }

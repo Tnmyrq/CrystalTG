@@ -30,6 +30,7 @@ public final class LoomPluginRuntime {
     var cancelWriteConfirmation: ((UUID) -> Void)?
     public var confirmAction: ((LoomPluginRecord, String, String, String, Bool, @escaping (Bool) -> Void) -> Void)?
     public var confirmLocalWrite: ((LoomPluginRecord, [TelegramWritePreviewField], @escaping (Bool) -> Void) -> Void)?
+    public var confirmLocalWriteWithReview: ((LoomPluginRecord, [TelegramWritePreviewField], LoomStoreReview?, @escaping (Bool) -> Void) -> Void)?
     public var openChatAction: ((LoomPluginPeer, LoomPluginMessage?) -> Bool)?
     public var openURLAction: ((LoomPluginRecord, URL, @escaping (Bool) -> Void) -> Void)?
     public var openApprovedURL: ((URL, LoomCall) -> Void)?
@@ -41,6 +42,8 @@ public final class LoomPluginRuntime {
     public var showNotification: ((String, String) -> Void)? { didSet { refreshReminder() } }
     public var showPanel: ((LoomPluginContribution, LoomPluginContext) -> Void)?
     public var showSurface: ((LoomPluginContribution, LoomPluginContext, LoomPluginGesture) -> Void)?
+    public var panelWindowAction: ((LoomPluginSession, String, [Value]) -> Void)?
+    public var panelWindowState: ((LoomPluginSession) -> Value)?
     public var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     public weak var hostImageProvider: LoomPluginHostImageProvider?
     public var composerBackend: (() -> LoomPluginComposerBackend?)?
@@ -74,6 +77,7 @@ public final class LoomPluginRuntime {
     private weak var modalSession: LoomPluginSession?
     private struct LocalWrite {
         let fields: [TelegramWritePreviewField]
+        let review: LoomStoreReview?
         let complete: (Bool) -> Void
     }
     private weak var localWriteSession: LoomPluginSession?
@@ -514,7 +518,7 @@ public final class LoomPluginRuntime {
 
     fileprivate func composeTo(_ session: LoomPluginSession, peerId: String, focus requested: Bool) {
         let grant = LoomPluginManifest.composePermission
-        let direct = session.liveView?.runtime.isHandlingDirectInput == true
+        let direct = session.liveView?.isHandlingDirectInput == true
         guard available, direct, !session.context.point.background, session.active, let composer = session.composer,
               session.checkCallBudget() else {
             registry.access(session.id, permission: grant, operation: "composer.target", allowed: false)
@@ -619,9 +623,10 @@ public final class LoomPluginRuntime {
     }
 
     fileprivate func confirmMutation(_ session: LoomPluginSession, fields: [TelegramWritePreviewField],
-                                     complete: @escaping (Bool) -> Void) {
+                                     review: LoomStoreReview? = nil, complete: @escaping (Bool) -> Void) {
         guard available, !session.context.point.background, session.active, pendingPrompt == nil,
-              confirmLocalWrite != nil, localWrites.isEmpty || localWriteSession === session,
+              confirmLocalWriteWithReview != nil || confirmLocalWrite != nil,
+              localWrites.isEmpty || localWriteSession === session,
               localWrites.count < 8,
               (localWrites.flatMap(\.fields) + fields).reduce(0, { $0 + $1.label.utf8.count + $1.value.utf8.count }) <= 24 * 1024
         else { complete(false); return }
@@ -630,7 +635,7 @@ public final class LoomPluginRuntime {
             let generation = privacyGeneration
             DispatchQueue.main.async { [weak self] in self?.presentLocalWrites(generation: generation) }
         }
-        localWrites.append(LocalWrite(fields: fields, complete: complete))
+        localWrites.append(LocalWrite(fields: fields, review: review, complete: complete))
     }
 
     private func presentLocalWrites(generation: Int) {
@@ -639,8 +644,23 @@ public final class LoomPluginRuntime {
         let session = localWriteSession
         localWriteSession = nil
         guard let session, session.active, available, privacyGeneration == generation,
-              let plugin = registry.record(session.id), let confirmLocalWrite,
-              runPrompt({ confirmLocalWrite(plugin, writes.flatMap(\.fields), $0) }, then: { [weak session] runtime, allowed in
+              let plugin = registry.record(session.id),
+              runPrompt({ [weak self] done in
+                  var review: LoomStoreReview?
+                  if let first = writes.first?.review,
+                     writes.allSatisfy({ $0.review?.title == first.title && $0.review?.action == first.action }) {
+                      let previews = writes.compactMap { $0.review?.preview }
+                      review = LoomStoreReview(title: first.title, action: first.action,
+                                               preview: previews.isEmpty ? nil : previews.joined(separator: "\n"))
+                  }
+                  if let confirmLocalWriteWithReview = self?.confirmLocalWriteWithReview {
+                      confirmLocalWriteWithReview(plugin, writes.flatMap(\.fields), review, done)
+                  } else if let confirmLocalWrite = self?.confirmLocalWrite {
+                      confirmLocalWrite(plugin, writes.flatMap(\.fields), done)
+                  } else {
+                      done(false)
+                  }
+              }, then: { [weak session] runtime, allowed in
                   let apply = allowed && session?.active == true && runtime.available && runtime.privacyGeneration == generation
                   for write in writes { write.complete(apply) }
               }) else {
@@ -700,7 +720,7 @@ public final class LoomPluginRuntime {
 
     fileprivate func openChat(_ session: LoomPluginSession, peerId: String, messageId: String?, call: LoomCall) {
         guard !session.context.point.background, session.active,
-              session.context.point != .overlay || session.liveView?.runtime.isHandlingDirectInput == true else {
+              session.context.point != .overlay || session.liveView?.isHandlingDirectInput == true else {
             call.reply(.bool(false))
             return
         }
@@ -774,7 +794,7 @@ public final class LoomPluginRuntime {
     }
 
     fileprivate func copyText(_ session: LoomPluginSession, text: String) {
-        guard !session.context.point.background, session.active, session.liveView?.runtime.isHandlingDirectInput == true,
+        guard !session.context.point.background, session.active, session.liveView?.isHandlingDirectInput == true,
               session.context.peer.map({ session.canSeePeer($0.id) }) ?? true, !text.isEmpty, text.utf8.count <= 16 * 1024 else { return }
         guard session.authorize("clipboard", "plugin.copyText.destination") else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -834,9 +854,9 @@ public final class LoomPluginRuntime {
         guard available, !session.context.point.background, session.context.point != .overlay, session.active,
               let view = session.liveView, let record = registry.record(session.id), let shareAction,
               session.authorize(grant, "plugin.share.content") else { call.reply(.bool(false)); return }
-        let now = uptime(), pluginID = session.id, digest = session.digest, actions = view.runtime.userActions, snapshots = self.snapshots
+        let now = uptime(), pluginID = session.id, digest = session.digest, actions = view.userActions, snapshots = self.snapshots
         guard actions > 0, actions != session.lastShareAction,
-              ProcessInfo.processInfo.systemUptime - view.runtime.userActionUptime <= LoomPluginLimits.shareActionWindow,
+              ProcessInfo.processInfo.systemUptime - view.userActionUptime <= LoomPluginLimits.shareActionWindow,
               now - (lastShareCancel[pluginID] ?? -.infinity) >= LoomPluginLimits.shareCancelCooldown,
               pendingPrompt == nil,
               let request = LoomPluginShareRequest(content, snapshot: {
@@ -863,9 +883,9 @@ public final class LoomPluginRuntime {
         guard available, allowsNetwork, !session.context.point.background, session.context.point != .overlay, session.active,
               let view = session.liveView, let record = registry.record(session.id), let bot = record.manifest.bot,
               let paymentBackend, session.authorize(grant, "plugin.pay") else { call.reply(failed); return }
-        let pluginID = session.id, digest = session.digest, actions = view.runtime.userActions
+        let pluginID = session.id, digest = session.digest, actions = view.userActions
         guard actions > 0, actions != session.lastPayAction,
-              ProcessInfo.processInfo.systemUptime - view.runtime.userActionUptime <= LoomPluginPayments.actionWindow,
+              ProcessInfo.processInfo.systemUptime - view.userActionUptime <= LoomPluginPayments.actionWindow,
               uptime() - (lastPaymentCancel[pluginID] ?? -.infinity) >= LoomPluginPayments.cancelCooldown,
               let slug = link?.asString.flatMap(LoomPluginPayments.slug),
               let prompt = acquirePrompt() else {
@@ -1109,9 +1129,9 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
     private let registry: LoomPluginRegistry
     private let package: LoomPluginPackage
     private let document: Document
-    private weak var runtime: LoomRuntime?
+    private weak var runtime: (any LoomStateSession)?
     private weak var view: LoomView?
-    private var headless: LoomRuntime?
+    private var headless: LoomRustSession?
     private var completion: (() -> Void)?
     private var watchdog: DispatchWorkItem?
     private var cadence = ProcessInfo.processInfo.systemUptime
@@ -1132,6 +1152,7 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
     weak var hostChrome: LoomPluginFloatingChrome?
     private(set) var chromeInsets = LoomPluginChromeInsets.none
     private var chromeInsetEmitters: [UUID: (Value) -> Void] = [:]
+    private var windowStateEmitters: [UUID: (Value) -> Void] = [:]
 
     init(owner: LoomPluginRuntime, package: LoomPluginPackage, document: Document, context: LoomPluginContext) {
         self.owner = owner
@@ -1179,6 +1200,14 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
         let value = insets.value
         for emit in chromeInsetEmitters.values { emit(value) }
         composerLayoutChanged()
+    }
+
+    func windowStateChanged(_ state: Value) {
+        for emit in windowStateEmitters.values { emit(state) }
+    }
+
+    func windowStateValue() -> Value {
+        owner?.panelWindowState?(self) ?? .null
     }
 
     private func forwardComposerEvent(_ name: String, _ args: [Value] = [], directInput: Bool = false) {
@@ -1303,7 +1332,7 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
 
     func uiContext(theme: LoomTheme) -> LoomUIContext {
         Self.makeUIContext(theme: sessionTheme(theme), texts: package.texts(locale: activeLocale), locale: activeLocale,
-                           libraries: view?.runtime.libraries ?? libraries())
+                           libraries: view?.pageLibraries ?? libraries())
     }
 
     public func makeView(theme: LoomTheme, locale requested: Locale? = nil, frame: CGRect) -> LoomView? {
@@ -1336,8 +1365,8 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
             self?.allows(LoomPluginManifest.audioPermission) == true
         }
         self.view = view
-        runtime = view.runtime
-        view.runtime.defaultAwaitTimeout = 45
+        runtime = view.pageSession
+        view.defaultAwaitTimeout = 45
         view.onUpdate = { [weak self] metrics in
             self?.check(milliseconds: metrics.lastFlush + metrics.lastLayout + metrics.lastRender)
         }
@@ -1371,15 +1400,15 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
         let started = ProcessInfo.processInfo.systemUptime
         let locale = owner?.appLocale() ?? .current
         let environment = PluginBackgroundEnvironment(texts: package.texts(locale: locale), locale: locale)
-        let runtime = LoomRuntime(document: document, environment: environment, initialState: ["context": context.value(allows)],
-                                  lazy: false, libraries: libraries(), trust: package.trust)
+        let input = context.value(allows)
+        guard let runtime = LoomHeadlessPage.open(document: document, environment: environment, initialState: ["context": input],
+                                                  lazy: false, libraries: libraries(), trust: package.trust, defaultAwaitTimeout: 2) else { return cancel() }
         headless = runtime
         self.runtime = runtime
-        runtime.defaultAwaitTimeout = 2
         runtime.delegate = self
         recordContext()
         runtime.activateSources()
-        runtime.handle("invoke", [context.value(allows)])
+        runtime.handle("invoke", [input])
         _ = runtime.flush()
         check(milliseconds: (ProcessInfo.processInfo.systemUptime - started) * 1000, strict: true)
         if pendingReads.isEmpty, runtime.pendingAwaitCount == 0 { cancel() }
@@ -1408,7 +1437,7 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
         runtime?.stopSources()
         runtime?.cancelScheduledActions()
         runtime?.cancelPendingAwaits()
-        runtime?.delegate = nil
+        runtime?.detachDelegate()
         view?.removeFromSuperview()
         headless = nil
         pendingReads.removeAll()
@@ -1420,17 +1449,15 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
         done?()
     }
 
-    public func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {
-        recordEvent(name, args)
-    }
+    public func loomRuntime(_ runtime: LoomRustSession, emitted name: String, args: [Value]) { recordEvent(name, args) }
 
     private func recordEvent(_ name: String, _ args: [Value]) {
         recentEvents.append(LoomPluginEvent(time: Date(), name: name, args: args))
         if recentEvents.count > 40 { recentEvents.removeFirst(recentEvents.count - 40) }
     }
-    public func loomRuntimeWillScheduleActions(_: LoomRuntime) {}
+    public func loomRuntimeWillScheduleActions(_: LoomRustSession) {}
 
-    public func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {
+    public func loomRuntimeNeedsFlush(_ runtime: LoomRustSession) {
         guard !queued else { return }
         queued = true
         DispatchQueue.main.async { [weak self] in
@@ -1463,7 +1490,7 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
             fault("Extension exceeded its memory budget: more than \(elementLimit) elements on screen at once; use List in a ScrollView or show fewer rows")
             return
         }
-        if !LoomRuntimeLimits.fitsValueBudget(runtime.slots, maximum: LoomPluginLimits.stateBytes) {
+        if !runtime.fitsStateBudget(LoomPluginLimits.stateBytes) {
             fault("Extension exceeded its memory budget: more than \(LoomPluginLimits.stateBytes / (1024 * 1024)) MB kept in state; keep fewer items")
             return
         }
@@ -1548,6 +1575,7 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
         }
         installSource("plugin.currentChat", in: result, emitters: \.currentChatEmitters) { $0.currentChatValue() }
         installSource("plugin.chromeInsets", in: result, emitters: \.chromeInsetEmitters) { $0.chromeInsets.value }
+        installSource("plugin.windowState", in: result, emitters: \.windowStateEmitters) { $0.windowStateValue() }
         installSource("plugin.grants", in: result, emitters: \.grantEmitters) { $0.currentGrantsValue() }
         installSource("plugin.scheduledNotifications", in: result, emitters: \.scheduledNotificationEmitters) { $0.currentScheduledNotificationsValue() }
         result.implementAction("plugin.remember") { [weak self] args, _ in
@@ -1584,10 +1612,24 @@ public final class LoomPluginSession: LoomRuntimeDelegate {
                 if let session { owner?.panel(session, entryID: entry, payload: payload) }
             }
         }
+        for name in ["closeWindow", "minimizeWindow", "maximizeWindow", "restoreWindow"] {
+            ownerAction("plugin." + name) { owner, session, args in
+                guard session.context.point == .floatingPanel,
+                      session.liveView?.runtime.isHandlingDirectInput == true,
+                      session.checkCallBudget() else { return }
+                owner.panelWindowAction?(session, name, args)
+            }
+        }
+        ownerAction("plugin.resizeWindow") { owner, session, args in
+            guard session.context.point == .floatingPanel,
+                  session.liveView?.runtime.isHandlingDirectInput == true,
+                  session.checkCallBudget(), args.count >= 2 else { return }
+            owner.panelWindowAction?(session, "resizeWindow", Array(args.prefix(2)))
+        }
         for (name, point) in [("plugin.openPage", LoomPluginPoint.page), ("plugin.openModal", .modal)] {
             ownerAction(name) { owner, session, args in
                 guard let entry = args.first?.asString else { return }
-                let direct = !session.context.point.background && session.liveView?.runtime.isHandlingDirectInput == true
+                let direct = !session.context.point.background && session.liveView?.isHandlingDirectInput == true
                 let gesture = direct ? owner.userGesture(plugin: session.id) : nil
                 let payload = args.count > 1 ? args[1] : nil
                 DispatchQueue.main.async { [weak session, weak owner] in
@@ -1908,6 +1950,10 @@ private final class PluginStoreSpace: LoomStoreSpace {
     func usage() -> LoomStoreUsage { authorized("store.usage", fallback: Self.emptyUsage) { space.usage() } }
 
     func apply(_ ops: [LoomStoreOp], failed: @escaping (LoomStoreError, String?) -> Void) {
+        apply(ops, review: nil, failed: failed)
+    }
+
+    func apply(_ ops: [LoomStoreOp], review: LoomStoreReview?, failed: @escaping (LoomStoreError, String?) -> Void) {
         guard let session, let owner = session.owner, session.authorize("store", "store.write") else {
             failed(.unavailable, nil)
             return
@@ -1920,7 +1966,7 @@ private final class PluginStoreSpace: LoomStoreSpace {
             space.apply(ops, failed: failed)
             return
         }
-        owner.confirmMutation(session, fields: fields) { [weak self] allowed in
+        owner.confirmMutation(session, fields: fields, review: review) { [weak self] allowed in
             guard allowed, let self, self.allowed else { failed(.unavailable, nil); return }
             self.space.apply(ops, failed: failed)
         }

@@ -95,6 +95,7 @@ test "a failed save gives the button back and shows the alert" {
 test "boostRequired opens shared navigate.boost reactions info" {
     scenario("boostRequired")
     handle("primary")
+    advance(1)
     expectCall("navigate.boost", args: ["100", "reactions"], count: 1)
     expect(state("button").loading == false)
     expect(state("canSave") == true)
@@ -133,4 +134,70 @@ test "a channel with only paid reactions does not select the other reactions" {
     handle("change", args: ["available"])
     expect(!state("enabled"))
     expect(selected() == ["10"])
+}
+
+test "saving tells what the page had when it was opened" {
+    set(allowed: [["builtin": "👍"], ["builtin": "👎"]], maximum: 7, paid: true, paidId: "90", available: [
+        ["reaction": ["builtin": "👍"], "fileId": "10", "isEnabled": true],
+        ["reaction": ["builtin": "👎"], "fileId": "20", "isEnabled": true]
+    ])
+    handle("change", args: ["available"])
+    handle("primary")
+    expectCall("ui.request", args: [["opened", [["builtin": "👍"], ["builtin": "👎"]], 7, true]], count: 1)
+    handle("toggleFallback", args: ["emojies", "20", "👎", false])
+    handle("select", args: ["max_limit", 1])
+    handle("primary")
+    expectCall("ui.request", args: [["opened", [["builtin": "👍"], ["builtin": "👎"]], nil, true]], count: 1)
+    expectCall("peers.setReactions", args: ["100", ["allowed": [["builtin": "👍"]], "maxReactionCount": 2, "starsAllowed": true]], count: 1)
+}
+
+test "changed reactions count as unsaved, also while they are being saved" {
+    scenario("saveFails")
+    expect(!hasDraft())
+    set(allowed: [["builtin": "👍"]], maximum: 7, paid: false, paidId: "90", available: [
+        ["reaction": ["builtin": "👍"], "fileId": "10", "isEnabled": true],
+        ["reaction": ["builtin": "👎"], "fileId": "20", "isEnabled": true]
+    ])
+    handle("change", args: ["available"])
+    expect(!hasDraft())
+    handle("toggleFallback", args: ["emojies", "20", "👎", false])
+    expect(hasDraft())
+    expectCall("ui.unsaved", args: [true])
+    handle("toggleFallback", args: ["emojies", "20", "👎", false])
+    expect(!hasDraft())
+    handle("select", args: ["max_limit", 1])
+    expect(hasDraft())
+    handle("select", args: ["max_limit", 6])
+    expect(!hasDraft())
+    handle("toggleFallback", args: ["emojies", "90", "⭐", true])
+    expect(hasDraft())
+    handle("toggleFallback", args: ["emojies", "90", "⭐", true])
+    tap("enabled")
+    expect(hasDraft())
+    set(canSave: false)
+    expect(hasDraft())
+    set(canSave: true)
+    handle("primary")
+    expect(hasDraft())
+}
+
+
+test "channel reactions recovers at the save deadline" {
+    scenario("saveDeadline")
+    handle("toggle", args: ["enabled"])
+    handle("primary")
+    advance(29999)
+    expect(!canSave && button.loading)
+    expectCall("ui.info", count: 0)
+    advance(1)
+    expect(canSave && !button.loading && !enabled)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 0)
+    handle("primary")
+    advance(0)
+    expectCall("peers.setReactions", args: [peerId, ["allowed": "empty", "maxReactionCount": reactionLimit(), "starsAllowed": paidSetting([])]], count: 2)
+    expectCall("ui.done", count: 1)
+    advance(15000)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 1)
 }

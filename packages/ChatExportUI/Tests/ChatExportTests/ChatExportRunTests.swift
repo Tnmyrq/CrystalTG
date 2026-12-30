@@ -14,23 +14,21 @@ private let PATH_MAX = MAX_PATH
 final class ChatExportRunTests: XCTestCase {
     private let own = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(1)), ada = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2))
     private var folder = URL(fileURLWithPath: "/")
-    private var storage: Postbox?
+    private var offline: OfflineAccount?
 
     override func setUpWithError() throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-export-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)
-        storage = try OfflineAccount.database(at: folder.appendingPathComponent("postbox").path)
         let people = [user(own, "Alex", "Sample"), user(ada, "Ada", "Park")]
-        _ = try read(postbox.transaction { $0.updatePeersInternal(people) { $1 } })
+        offline = try OfflineAccount.open(at: folder.appendingPathComponent("postbox").path) { $0.updatePeersInternal(people) { $1 } }
     }
 
     override func tearDown() {
-        if let box = storage?.mediaBox { for storage in [box.storageBox, box.cacheStorageBox] { _ = try? read(storage.totalSize()) } }
-        storage = nil
-        Postbox.sharedQueue.sync { try? FileManager.default.removeItem(at: folder) }
+        offline = nil
+        OfflineAccount.removeAccountDirectory(folder)
     }
 
-    private var postbox: Postbox { storage! }
+    private var postbox: Postbox { offline!.account.postbox }
     private var saved: URL { folder.appendingPathComponent("saved") }
     private var staging: URL { folder.appendingPathComponent("staging") }
 
@@ -59,9 +57,9 @@ final class ChatExportRunTests: XCTestCase {
 
     private func context(keepsCancelled: Bool = false, stagingRoot: URL? = nil, history: ((PeerId, MessageHistoryAnchorIndex, Int) -> Signal<MessageHistoryView, NoError>)? = nil) -> ChatExportContext {
         let postbox = postbox
-        return ChatExportContext(peerId: own, postbox: postbox, stagingRoot: stagingRoot ?? staging, keepsCancelled: keepsCancelled,
+        return ChatExportContext(peerId: own, engine: TelegramEngine(account: offline!.account), stagingRoot: stagingRoot ?? staging, keepsCancelled: keepsCancelled,
                                  colors: { ExportThemeColors(background: "#fff", text: "#000", secondaryText: "#888", accent: "#00f", link: "#00f", surface: "#eee", border: "#ddd") },
-                                 title: { ($0 as? TelegramUser).map { [$0.firstName, $0.lastName].compactMap { $0 }.joined(separator: " ") } ?? "" }, fileExtension: { $0 == "image/jpeg" ? "jpg" : nil }, serviceText: { _ in ("Service", []) },
+                                 title: { ($0._asPeer() as? TelegramUser).map { [$0.firstName, $0.lastName].compactMap { $0 }.joined(separator: " ") } ?? "" }, fileExtension: { $0 == "image/jpeg" ? "jpg" : nil }, serviceText: { _ in ("Service", []) },
                                  refresh: { _ in .single(true) }, find: { peer, time in postbox.transaction { $0.findClosestMessageIdByTimestamp(peerId: peer, timestamp: time) } }, history: history ?? { peer, anchor, count in
             let start: HistoryViewInputAnchor
             switch anchor {
@@ -159,9 +157,13 @@ final class ChatExportRunTests: XCTestCase {
 
     func testOnlyTheChosenDaysAreSavedAcrossPages() throws {
         for id in 1 ... 230 { try add(Int32(id), "note \(id).", at: 1_000_000 + Int32(id) * 100) }
-        _ = try export(context(), settings(from: 1_000_000 + 50 * 100, until: 1_000_000 + 220 * 100))
+        var range = settings(from: 1_000_000 + 50 * 100, until: 1_000_000 + 220 * 100)
+        _ = try export(context(), range)
         let page = try page()
         for (id, isSaved) in [(49, false), (50, true), (151, true), (219, true), (220, false)] { XCTAssertEqual(page.contains("note \(id)."), isSaved, "\(id)") }
+        range.lastMessages = 120
+        let ids = try messages(context(), range).map { $0["id"] as? Int }
+        XCTAssertEqual(ids, Array(100 ..< 220))
     }
 
     func testASecondExportTakesAnotherNameAndACancelledOneRemovesOnlyItself() throws {
@@ -249,7 +251,11 @@ final class ChatExportRunTests: XCTestCase {
         for (text, count) in [("\u{1F44D}", 3), ("&lt;\u{1F98A}&gt;", 2), ("\u{1F44B}", 1), ("\u{2B50}", 50)] {
             XCTAssertTrue(page.contains("<span class=\"emoji\">\(text)</span><span class=\"count\">\(count)</span>"), text)
         }
-        let saved = try messages(context(), settings())[0]["reactions"] as? NSArray
+        let message = try messages(context(), settings())[0]
+        for key in ["forwarded_from", "via_bot", "signature", "reply_to_message_id", "reply_to_peer_id", "edited"] {
+            XCTAssertNil(message[key], key)
+        }
+        let saved = message["reactions"] as? NSArray
         XCTAssertEqual(saved, [["type": "emoji", "emoji": "\u{1F44D}", "count": 3], ["type": "custom_emoji", "document_id": 77, "count": 2], ["type": "custom_emoji", "document_id": 78, "count": 1], ["type": "paid", "count": 50]])
     }
 
@@ -384,7 +390,7 @@ final class ChatExportRunTests: XCTestCase {
     func testOnlyAFileThatCannotBeWrittenIsAnError() throws {
         let source = folder.appendingPathComponent("source"), content = Data(repeating: 4, count: 3_000)
         try content.write(to: source)
-        func data(_ url: URL) -> MediaResourceData { MediaResourceData(path: url.path, offset: 0, size: 3_000, complete: true) }
+        func data(_ url: URL) -> EngineMediaResource.ResourceData { .init(path: url.path, availableSize: 3_000, isComplete: true) }
         let files = ExportFileSaver()
         XCTAssertTrue(files.save(data(source), to: saved.appendingPathComponent("a")))
         XCTAssertEqual(try Data(contentsOf: saved.appendingPathComponent("a")), content)
@@ -398,7 +404,7 @@ final class ChatExportRunTests: XCTestCase {
     func testASavedFileCreatesItsFolderAndAMissingOneDoesNot() throws {
         let source = saved.appendingPathComponent("source"), files = ExportFileSaver()
         try Data([1]).write(to: source)
-        func data(_ url: URL) -> MediaResourceData { MediaResourceData(path: url.path, offset: 0, size: 1, complete: true) }
+        func data(_ url: URL) -> EngineMediaResource.ResourceData { .init(path: url.path, availableSize: 1, isComplete: true) }
         XCTAssertEqual(files.save(data(source), as: "photo.jpg", in: "a/b", of: saved), "a/b/photo.jpg")
         XCTAssertNil(files.save(data(folder.appendingPathComponent("gone")), as: "photo.jpg", in: "c", of: saved))
         XCTAssertEqual(Set(names), ["a", "source"])

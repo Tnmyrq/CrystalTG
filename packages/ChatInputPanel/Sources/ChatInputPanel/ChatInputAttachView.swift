@@ -8,7 +8,6 @@ import InputView
 import FoundationUtils
 import TelegramCore
 import OnDeviceSpeech
-import Postbox
 import TelegramContext
 import TelegramTheme
 import TelegramUtils
@@ -23,7 +22,7 @@ enum ChatInputAttachMenu {
     static let buttonSize: CGFloat = 40
     static let collapsedHeight: CGFloat = buttonSize
 
-    static func pollFacts(peer: Peer, mainPeer: Peer?, accountPeerId: PeerId, cachedData: CachedPeerData?) -> LoomRecord {
+    static func pollFacts(peer: EngineRawPeer, mainPeer: EngineRawPeer?, accountPeerId: EnginePeer.Id, cachedData: EngineCachedPeerData?) -> LoomRecord {
         LoomRecord([
             "saved": .bool(peer.id == accountPeerId), "group": .bool(peer.isGroup),
             "supergroup": .bool(peer.isSupergroup), "monoforum": .bool(peer.isMonoForum),
@@ -109,10 +108,7 @@ enum ChatInputAttachMenu {
 
         func guarded(_ kind: ChatAttachmentPicker, _ action: @escaping () -> Void) -> () -> Void {
             {
-                if let text = chatInteraction.presentation.attachRestrictionText(kind) {
-                    LoomAppUI.toast(text, for: context.window)
-                    return
-                }
+                guard chatInteraction.checkAttachmentPermission(kind, in: context.window) else { return }
                 action()
             }
         }
@@ -125,7 +121,7 @@ enum ChatInputAttachMenu {
             case "editMedia": action = { chatInteraction.updateEditingMessageMedia(nil, true) }
             case "editFile": action = { chatInteraction.updateEditingMessageMedia(nil, false) }
             case "editGalleryMedia": action = { chatInteraction.updateEditingMessageMedia(FeatureFilePanelsHooks.mediaExts, true) }
-            case "editAudio": action = { chatInteraction.updateEditingMessageMedia(FeatureFilePanelsHooks.audioExts, false) }
+            case "editAudio": action = { chatInteraction.updateEditingMessageMedia(MediaFileKinds.soundExtensions, false) }
             case "editCurrentPhoto":
                 guard let image = editState?.originalMedia as? TelegramMediaImage else { return nil }
                 action = { chatInteraction.editEditingMessagePhoto(image) }
@@ -145,7 +141,9 @@ enum ChatInputAttachMenu {
                 }
             case "money":
                 guard #available(macOS 10.15, *), let user = peer as? TelegramUser else { return nil }
-                action = { AppActions.perform(.chatInputPresentWalletSend, context, (chatInteraction, .peer(user), true, morphRegion)) }
+                action = {
+                    ChatHistoryUIHooks.walletHooks.walletContext(context)?.presentSend(context: context, chat: chatInteraction, recipient: .peer(user), flyIntoChat: true, region: morphRegion)
+                }
             case "bot":
                 guard let index = row["index"]?.asInt, bots.indices.contains(index) else { return nil }
                 let bot = bots[index]
@@ -163,7 +161,7 @@ enum ChatInputAttachMenu {
                 action = guarded(.polls) {
                     chatInteraction.showPoll(.new, morphRegion: morphRegion)
                 }
-            case "audio": action = { chatInteraction.attachAudio(morphRegion) }
+            case "audio": action = guarded(.music) { LoomScreens.present(LoomScreens.modal("peermedia.sendaudio", context: context, native: ["chatInteraction": chatInteraction]), for: context.window, morphRegion: morphRegion) }
             case "checklist":
                 action = guarded(.polls) {
                     let picked = ChatInputRootPlanner.shared.resolve("attachmentChecklistPick", [.bool(context.isPremium)], document: nil)
@@ -175,7 +173,7 @@ enum ChatInputAttachMenu {
                     default: break
                     }
                 }
-            case "location": action = guarded(.location) { chatInteraction.attachLocation(morphRegion) }
+            case "location": action = guarded(.location) { chatInteraction.showLocationPicker(morphRegion: morphRegion) }
             case "article":
                 guard #available(macOS 12, *) else { return nil }
                 action = { ChatInputPanelHooks.showRichTextEditor(chatInteraction, .empty, morphRegion) }
@@ -211,10 +209,7 @@ extension ChatInteraction {
             defer { presentation.end() }
             let input = current.isExcluded || current.scope?.isValid != true ? translated.excludingAnalytics : translated
             let end = input.inputText.utf16.count
-            self.applyAIEditorDraft(ChatTextInputState(inputText: input.inputText, selectionRange: end ..< end, attributes: input.attributes))
-            if send {
-                if let sendAIEditorResult = self.sendAIEditorResult { sendAIEditorResult() } else { self.sendMessage(true, nil, nil) }
-            }
+            self.applyAIEditorDraft(ChatTextInputState(inputText: input.inputText, selectionRange: end ..< end, attributes: input.attributes), send: send)
         }
         ChatInputAppActions.presentTranslation(context, Translate.detectLanguage(for: text), appAppearance.languageCode, draft, alwaysUsePeerId: editMessageId == nil ? alwaysUseAIEditorPeerId : nil, analyticsContext: analyticsContext, onUse: { apply($0, false) }, onSend: { apply($0, true) }, source: morphRegion.map { .region($0) } ?? .automatic)
     }
@@ -237,7 +232,7 @@ final class ChatInputAttachModel {
         icon.onEvent = { [weak self] name, args in
             guard let self else { return }
             switch name {
-            case "partTap": showMenu(acceptsCurrentClick: self.icon.menuView?.runtime.isHandlingDirectInput == true)
+            case "partTap": showMenu(acceptsCurrentClick: self.icon.menuView?.isHandlingDirectInput == true)
             case "partLong", "partMenu": showMenu()
             case "partDrag":
                 let delta = ChatInputButtonsLoomForward.drag(Array(args.dropFirst()))
@@ -256,9 +251,7 @@ final class ChatInputAttachModel {
         ai.attach(to: document, role: "ai")
     }
 
-    var morphRegion: ModalMorphRegion? {
-        icon.buttonMorphRegion(circular: true, onHold: { [weak self] in self?.morphHoldDidChange($0) })
-    }
+    var morphRegion: ModalMorphRegion? { icon.buttonMorphRegion(circular: true, onHold: { [weak self] in self?.morphHoldDidChange($0) }) }
 
     private func morphHoldDidChange(_ isHeld: Bool) {
         icon.handle("update", [["role": "attach", "held": .bool(isHeld)]])
@@ -266,10 +259,7 @@ final class ChatInputAttachModel {
     }
 
     var contextMenu: () -> LoomMenuHost? {
-        { [weak self] in
-            guard let self else { return nil }
-            return ChatInputAttachMenu.make(chatInteraction: self.chatInteraction, document: self.icon.documentHost, morphRegion: { [weak self] in self?.morphRegion })
-        }
+        { [weak self] in self.flatMap { ChatInputAttachMenu.make(chatInteraction: $0.chatInteraction, document: $0.icon.documentHost, morphRegion: { [weak self] in self?.morphRegion }) } }
     }
 
     private func showMenu(acceptsCurrentClick: Bool = true) {
@@ -277,6 +267,10 @@ final class ChatInputAttachModel {
         let region = morphRegion
         guard let anchor = region?.view ?? icon.menuView,
               let event = icon.pressEvent(rect: region?.rect ?? anchor.bounds, acceptsClick: acceptsCurrentClick) else { return }
+        if Platform.current.glass.enabled, icon.menuView?.element(id: "glass.attach") != nil {
+            menu.options.glassAnchor = "glass.attach"
+            menu.options.bottomAnchor = true
+        }
         LoomMenuHost.present(menu, event: event, for: anchor)
     }
 

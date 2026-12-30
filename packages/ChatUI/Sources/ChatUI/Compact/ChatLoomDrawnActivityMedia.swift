@@ -5,7 +5,7 @@ import InputDataUI
 import LoomCore
 import LoomUI
 import NeuralActivityViews
-import Postbox
+import TelegramCore
 import SwiftSignalKit
 
 enum ChatLoomDrawnActivityMedia {
@@ -19,17 +19,17 @@ enum ChatLoomDrawnActivityMedia {
         return ChatLoomDrawnActivityBlackHole(item: item, size: size)
     }
 
-    fileprivate static func mount(_ part: ChatLoomDrawnActivityMotion.Part, id: MessageId) -> Bool {
+    fileprivate static func mount(_ part: ChatLoomDrawnActivityMotion.Part, id: EngineMessage.Id) -> Bool {
         ChatLoomDrawnActivityMotion.add(part, id)
         return ChatLoomDrawnActivityMotion.consumeFade(part, id)
     }
 }
 
-private final class ChatLoomDrawnActivitySpinner: LoomHostedArtwork {
+private final class ChatLoomDrawnActivitySpinner: LoomSlotArtwork {
     private let item: () -> HostedRowItem?
     private var spinner: ChatNeuralActivitySurface?
     private var morphing: ChatNeuralActivitySurface?
-    private var id: MessageId?
+    private var id: EngineMessage.Id?
 
     init(item: @escaping () -> HostedRowItem?) {
         self.item = item
@@ -43,7 +43,7 @@ private final class ChatLoomDrawnActivitySpinner: LoomHostedArtwork {
     override func hostChanged() { updatePlayback() }
     override func playbackChanged() { updatePlayback() }
 
-    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
+    override func arrangeSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, theme: LoomTheme) {
         guard let item = item() as? ChatCompactActivityItem else { return }
         let id = item.message.id
         if let previous = self.id, previous != id {
@@ -65,7 +65,7 @@ private final class ChatLoomDrawnActivitySpinner: LoomHostedArtwork {
         }
     }
 
-    private func make(_ id: MessageId) -> ChatNeuralActivitySurface {
+    private func make(_ id: EngineMessage.Id) -> ChatNeuralActivitySurface {
         let side = ChatActivityMetrics.iconSize + ChatActivityMetrics.spinnerOverflow * 2
         let surface = ChatNeuralActivitySurface(cloudSide: side)
         layer.addSublayer(surface.layer)
@@ -82,7 +82,7 @@ private final class ChatLoomDrawnActivitySpinner: LoomHostedArtwork {
         morphing?.setPlaying(isPlayable, in: host?.window)
     }
 
-    private func finish(_ surface: ChatNeuralActivitySurface, item: ChatCompactActivityItem, id: MessageId) {
+    private func finish(_ surface: ChatNeuralActivitySurface, item: ChatCompactActivityItem, id: EngineMessage.Id) {
         let symbol = ChatLoomDrawnCard.activityBadgeSymbol(item.activity.state)
         guard host?.window != nil, !ChatCompactActivityItem.reducesMotion,
               let mark = Hosts.current.symbol(symbol, color: item.presentation.colors.background, size: 9, weight: .bold) else {
@@ -101,7 +101,7 @@ private final class ChatLoomDrawnActivitySpinner: LoomHostedArtwork {
     }
 }
 
-private final class ChatLoomDrawnActivityBlackHole: LoomHostedControl {
+private final class ChatLoomDrawnActivityBlackHole: LoomSlotView {
     private static let document = try? LoomScreenSource.bundled(id: "chat.activity.black-hole", bundle: .module).bundledDocument()
 
     private let currentItem: () -> HostedRowItem?
@@ -109,7 +109,7 @@ private final class ChatLoomDrawnActivityBlackHole: LoomHostedControl {
     private let clock = MetaDisposable()
     private var parts = Set<ChatLoomDrawnActivityMotion.Part>()
     private weak var item: ChatCompactActivityItem?
-    private var id: MessageId?
+    private var id: EngineMessage.Id?
     private var shown: ObjectIdentifier?
     private var shownSize = CGSize.zero
 
@@ -133,9 +133,9 @@ private final class ChatLoomDrawnActivityBlackHole: LoomHostedControl {
         if let id { parts.forEach { ChatLoomDrawnActivityMotion.remove($0, id) } }
     }
 
-    override func update(_ element: Element, theme: LoomTheme, animated: Bool) {
+    override func updateSlot(_ slot: any LoomMediaSlot, theme: LoomTheme, animated: Bool) {
         guard let item = currentItem() as? ChatCompactActivityItem else { return }
-        let size = element.frame.size
+        let size = slot.frame.size
         guard shown != ObjectIdentifier(item) || shownSize != size else { return }
         (shown, shownSize) = (ObjectIdentifier(item), size)
         if id != item.message.id { hole.handle("remove") }

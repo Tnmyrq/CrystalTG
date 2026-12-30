@@ -1,14 +1,15 @@
 import ChatHistoryModel
 import PlatformServices
+import SwiftSignalKit
 import ColorPalette
 import Foundation; import FoundationUtils
-import Postbox
 import TelegramCore
 import TelegramContext
 import TelegramMedia
 import TelegramTheme
 import TelegramUtils
 import InputDataUI
+import Localization
 import LoomCore
 import LoomUI
 
@@ -23,7 +24,7 @@ struct PeerListActions {
     let navigationBarLeftPosition:()->CGFloat
     let contextMenu:()->ChatListRowMenu
     let selectSearchTag:(PeerListState.SelectedSearchTag)->Void
-    let setPeerAsTag:(Peer?)->Void
+    let setPeerAsTag:(EnginePeer?)->Void
 }
 
 public final class PeerListPane: LoomScreenLibrary {
@@ -68,19 +69,11 @@ public final class PeerListPane: LoomScreenLibrary {
     func releaseSearch(_ key: String) { search.removeValue(forKey: key) }
 
     var folderSidebarWindowControlsInset: CGFloat? {
-        didSet {
-            if oldValue != folderSidebarWindowControlsInset {
-                updateLayout(frame.size)
-            }
-        }
+        didSet { if oldValue != folderSidebarWindowControlsInset { updateLayout(frame.size) } }
     }
 
     var windowButtonsInset: CGFloat = 0 {
-        didSet {
-            if oldValue != windowButtonsInset {
-                updateLayout(frame.size)
-            }
-        }
+        didSet { if oldValue != windowButtonsInset { updateLayout(frame.size) } }
     }
 
     let shell = ChatListShell()
@@ -90,12 +83,7 @@ public final class PeerListPane: LoomScreenLibrary {
     public var layoutBottomOverlay: ((CGFloat) -> NSRect?)?
 
     public var contentBottomInset: CGFloat = 0 {
-        didSet {
-            guard contentBottomInset != oldValue else {
-                return
-            }
-            updateBottomControls(size: frame.size)
-        }
+        didSet { if contentBottomInset != oldValue { updateBottomControls(size: frame.size) } }
     }
 
     private var header: LoomEmbeddedScreen?
@@ -107,7 +95,7 @@ public final class PeerListPane: LoomScreenLibrary {
     private var downloads: DownloadsControl?
     private var visibleRemovalUndo: PendingChatRemovalToast?
     private var dockScreen: LoomEmbeddedScreen?
-    private var forum: (peerId: PeerId, caption: Value)?
+    private var forum: (peerId: EnginePeer.Id, caption: Value)?
 
     var scrolledAway: Bool = false {
         didSet {
@@ -124,7 +112,7 @@ public final class PeerListPane: LoomScreenLibrary {
     var listOverlay: LoomHostedControl? {
         didSet {
             if let oldValue, let root = page?.loomView, oldValue.view.superview !== root,
-               let key = root.runtime.value(of: "list")?.asString {
+               let key = root.value(of: "list")?.asString {
                 root.releaseNativeControl(id: "list." + key)
                 oldValue.view.layer?.opacity = 1
             }
@@ -177,7 +165,7 @@ public final class PeerListPane: LoomScreenLibrary {
     private var loomFolders: ChatListLoomFolders?
 
     public var openProxy: (() -> Void)?
-    public var openCurrentProfile:((PeerId)->Void)? = nil
+    public var openCurrentProfile:((EnginePeer.Id)->Void)? = nil
     public var openStatus: ((LoomView, String) -> Void)?
 
     private static var skinNotifications: [Notification.Name] {
@@ -206,12 +194,12 @@ public final class PeerListPane: LoomScreenLibrary {
         screen.view.pausesWhenInactive = true
         screen.view.claimsUnhandledHit = { [weak self, weak screen] point in
             guard let pane = self?.page?.loomView, let view = screen?.view,
-                  let region = pane.element(id: "drag-region") else { return false }
-            return view.handlerWindow?.claimsDrag(view, at: point, within: view.convert(pane.rect(of: region), from: pane)) == true
+                  let region = pane.frame(ofElement: "drag-region") else { return false }
+            return view.handlerWindow?.claimsDrag(view, at: point, within: view.convert(region, from: pane)) == true
         }
         title.statusPlacement = { [weak screen] in
-            guard let view = screen?.view, let window = view.hostWindow, let element = view.element(id: "header-status") else { return nil }
-            return (window, view.convert(view.rect(of: element), to: nil))
+            guard let view = screen?.view, let window = view.hostWindow, let frame = view.frame(ofElement: "header-status") else { return nil }
+            return (window, view.convert(frame, to: nil))
         }
         screen.externalScroll = { [forwardListScroll] event in
             forwardListScroll(event)
@@ -271,7 +259,7 @@ public final class PeerListPane: LoomScreenLibrary {
         case ("profile", _):
             if let forum { openCurrentProfile?(forum.peerId) }
         case ("status", _):
-            if let view = header?.view, view.element(id: "header-status") != nil { openStatus?(view, "header-status") }
+            if let view = header?.view, view.frame(ofElement: "header-status") != nil { openStatus?(view, "header-status") }
         case ("composeMenuSelection", _):
             if let id = values.first { menus.pick(id) }
         default:
@@ -314,7 +302,7 @@ public final class PeerListPane: LoomScreenLibrary {
 
         if panels["forumTitle"], let forumData = state.forumPeer {
             forum = (forumData.peer.id, .record(["title": .string(forumData.peer.displayTitle),
-                                                 "status": .string(stringStatus(for: forumData.peerView, context: arguments.context).status),
+                                                 "status": .string(stringStatus(peer: .channel(forumData.peer), memberCount: forumData.memberCount, timeDifference: arguments.context.timeDifference).status),
                                                  "controlsInset": .double(Double(Hosts.current.controlsInset))]))
         } else {
             forum = nil
@@ -340,7 +328,7 @@ public final class PeerListPane: LoomScreenLibrary {
             self.loomFolders = nil
         }
 
-        title.updateStatus(panels["premium"] ? state.peer?.peer : nil, context: arguments.context, animated: animated)
+        title.updateStatus(panels["premium"] ? state.peer : nil, context: arguments.context, animated: animated)
 
         if resized { delta = nil }
         updateLayout(frame.size, move: !animated ? "" : previous?.appear != state.appear ? "appear" : "settle")
@@ -376,7 +364,7 @@ public final class PeerListPane: LoomScreenLibrary {
         guard !changed.isEmpty else { return }
         for (key, value) in changed {
             presented[key] = value
-            header.view.runtime.set(key, value)
+            header.view.set(key, value)
         }
         header.view.updateNow()
     }
@@ -467,14 +455,36 @@ public final class PeerListPane: LoomScreenLibrary {
         shell.dock(size, inset: contentBottomInset, downloads: pendingDownloads?.state.isEmpty == false, undo: pendingRemovalUndo != nil)
     }
 
-    private var pendingRemovalUndo: (toast: PendingChatRemovalToast, context: any AccountContextProtocol, undo: () -> Void)?
+    private var pendingRemovalUndo: (toast: PendingChatRemovalToast, context: any AccountContextProtocol, window: ObjectIdentifier, undo: () -> Void)?
     private var pendingDownloads: (state: DownloadsSummary.State, context: any AccountContextProtocol, open: () -> Void)?
     private var downloadsChanged = false
+    private var closeRemovalNotice: (() -> Void)?
+    private static var removalPanes: [() -> PeerListPane?] = []
+    private var matchingPanes: [PeerListPane] {
+        guard let pending = pendingRemovalUndo else { return [] }
+        return Self.removalPanes.compactMap { $0() }.filter {
+            $0.pendingRemovalUndo?.window == pending.window && $0.pendingRemovalUndo?.context.account.id == pending.context.account.id
+        }
+    }
     private var undoChanged = false
 
+    private var inSight: Bool { page?.loomView?.hostWindow != nil }
+
+    func cameIntoSight() { matchingPanes.forEach { $0.dismissRemovalNotice() } }
+    private func dismissRemovalNotice() { closeRemovalNotice?(); closeRemovalNotice = nil }
+
     public func updateRemovalUndo(_ toast: PendingChatRemovalToast?, context: any AccountContextProtocol, undo: @escaping () -> Void, animated: Bool) {
-        pendingRemovalUndo = toast.map { ($0, context, undo) }
+        dismissRemovalNotice()
+        Self.removalPanes.removeAll { $0() == nil || $0() === self }
+        let window = context.window
+        pendingRemovalUndo = toast.map { ($0, context, ObjectIdentifier(window), undo) }
+        if toast != nil { Self.removalPanes.append { [weak self] in self } }
         undoChanged = true
+        if inSight { cameIntoSight() }
+        Queue.mainQueue().justDispatch { [weak self] in
+            guard let self, let toast, self.pendingRemovalUndo?.toast == toast, !self.matchingPanes.contains(where: { $0.inSight || $0.closeRemovalNotice != nil }) else { return }
+            self.closeRemovalNotice = LoomAppUI.toast(toast.text, button: translate(key: "Chat.UndoManager.Undo", []), seconds: toast.duration, for: window) { _ in undo() }
+        }
         updateBottomControls(size: frame.size, move: animated ? "dock" : "")
     }
 
@@ -506,8 +516,7 @@ public final class PeerListPane: LoomScreenLibrary {
             page?.set("dock", .bool(true))
         }
         guard let screen = dockScreen else { return }
-        let runtime = screen.view.runtime
-        guard downloadsChanged || undoChanged || runtime.value(of: "dock") != dock.value || screen.view.frame.size != size else { return }
+        guard downloadsChanged || undoChanged || screen.view.value(of: "dock") != dock.value || screen.view.frame.size != size else { return }
         if dock["showDownloads"], let pending = pendingDownloads {
             if downloads == nil || downloadsChanged {
                 let source = downloads ?? DownloadsControl()
@@ -522,7 +531,7 @@ public final class PeerListPane: LoomScreenLibrary {
             visibleRemovalUndo = toast
             if let toast {
                 let accent = darkAppearance.colors.accent.loomSRGBHex(uppercase: false)
-                runtime.handle("toast", [
+                screen.view.dispatch("toast", [
                     .string(toast.text), .string(accent), .double(toast.deadline), .double(toast.duration), .double(PlatformClock.now)
                 ])
             }

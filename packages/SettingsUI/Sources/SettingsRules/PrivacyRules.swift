@@ -1,6 +1,4 @@
 import LoomCore
-import Postbox
-import SwiftSignalKit
 import TelegramCore
 
 public enum SelectivePrivacySettingsKind: String, CaseIterable {
@@ -49,8 +47,8 @@ public struct PrivacyRule {
     }
 
     public let mode: Mode
-    public fileprivate(set) var allowed: [PeerId: SelectivePrivacyPeer] = [:]
-    public fileprivate(set) var denied: [PeerId: SelectivePrivacyPeer] = [:]
+    public fileprivate(set) var allowed: [EnginePeer.Id: SelectivePrivacyPeer] = [:]
+    public fileprivate(set) var denied: [EnginePeer.Id: SelectivePrivacyPeer] = [:]
     public fileprivate(set) var premium = false
     public fileprivate(set) var bots = false
     private var closeFriends = false
@@ -99,9 +97,9 @@ public struct PrivacyRule {
     fileprivate var record: Value {
         let allowed = selectivePrivacyPeerUsers(allowed), denied = selectivePrivacyPeerUsers(denied)
         switch mode {
-        case .nobody: return ["mode": .string(mode.rawValue), "allowed": allowed, "premium": .bool(premium)]
+        case .nobody: return ["mode": .string(mode.rawValue), "allowed": allowed, "premium": .bool(premium), "bots": .bool(bots)]
         case .everybody: return ["mode": .string(mode.rawValue), "denied": denied]
-        case .contacts: return ["mode": .string(mode.rawValue), "allowed": allowed, "denied": denied, "premium": .bool(premium)]
+        case .contacts: return ["mode": .string(mode.rawValue), "allowed": allowed, "denied": denied, "premium": .bool(premium), "bots": .bool(bots)]
         }
     }
 }
@@ -128,7 +126,7 @@ public struct PrivacyRuleEdit {
         calls = input.calls.map { PrivacyRule($0, p2p: true) }
     }
 
-    public func peers(_ list: String) -> [PeerId: SelectivePrivacyPeer]? {
+    public func peers(_ list: String) -> [EnginePeer.Id: SelectivePrivacyPeer]? {
         switch list {
         case "enable": return rule.allowed
         case "disable": return rule.denied
@@ -141,7 +139,7 @@ public struct PrivacyRuleEdit {
     public func premium(_ list: String) -> Bool? { list == "enable" && input.kind == .groupInvitations ? rule.premium : nil }
     public func bots(_ list: String) -> Bool? { list == "enable" && input.kind == .gifts ? rule.bots : nil }
 
-    public mutating func set(_ list: String, _ peers: [PeerId: SelectivePrivacyPeer], chosen: Bool = false) {
+    public mutating func set(_ list: String, _ peers: [EnginePeer.Id: SelectivePrivacyPeer], chosen: Bool = false) {
         let isMain = !list.hasPrefix("p2p."), enable = list.hasSuffix("enable")
         guard var target = isMain ? rule : calls else { return }
         let others = (enable ? target.denied : target.allowed).filter { peers[$0.key] == nil }
@@ -187,7 +185,7 @@ public struct PrivacyRuleEdit {
         if input.kind == .presence, let hide = flag("hideReadTime"), hide != saved.hideReadTime { global.hideReadTime = hide }
         if input.kind == .gifts, case let .record(fields)? = selection["gifts"] {
             let refused = TelegramDisallowedGifts(Self.gifts.filter { fields[$0.0]?.isTruthy == true }.map(\.1)), button = flag("showGiftButton") == true
-            if refused != saved.disallowedGifts { global.disallowedGifts = refused }
+            global.disallowedGifts = current.disallowedGifts.union(refused.subtracting(saved.disallowedGifts)).subtracting(saved.disallowedGifts.subtracting(refused))
             if button != saved.displayGiftButton { global.displayGiftButton = button }
         }
         if global != current { changes.global = global }
@@ -196,18 +194,20 @@ public struct PrivacyRuleEdit {
 }
 
 public struct PrivacyFeeExceptions {
-    private let initial: [PeerId: SelectivePrivacyPeer]
-    public var peers: [PeerId: SelectivePrivacyPeer]
-    public var changed: Bool { peers != initial }
-    public var settings: SelectivePrivacySettings? { changed ? .enableContacts(enableFor: peers, disableFor: [:], enableForPremium: false, enableForBots: false) : nil }
+    private let opened: PrivacyRule
+    private var rule: PrivacyRule
+    public var peers: [EnginePeer.Id: SelectivePrivacyPeer] { get { rule.allowed } set { rule.allowed = newValue } }
+    public var changed: Bool { peers != opened.allowed }
 
-    public init(_ original: SelectivePrivacySettings) {
-        if case let .enableContacts(peers, _, _, _) = original { initial = peers } else { initial = [:] }
-        peers = initial
+    public init(_ original: SelectivePrivacySettings) { (opened, rule) = (PrivacyRule(original), PrivacyRule(original)) }
+
+    public func settings(over now: SelectivePrivacySettings) -> SelectivePrivacySettings? {
+        let current = PrivacyRule(now), laid = rule.laid(over: current, since: opened)
+        return laid.allowed == current.allowed ? nil : laid.settings(.contacts)
     }
 }
 
-public func selectivePrivacyPeerUsers(_ peers: [PeerId: SelectivePrivacyPeer]) -> Value {
+public func selectivePrivacyPeerUsers(_ peers: [EnginePeer.Id: SelectivePrivacyPeer]) -> Value {
     .list(peers.values.map { .int($0.userCount) })
 }
 

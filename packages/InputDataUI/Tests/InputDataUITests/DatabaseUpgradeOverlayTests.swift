@@ -27,9 +27,7 @@ final class DatabaseUpgradeOverlayTests: XCTestCase {
 
     private func texts(_ view: LoomView) -> [String] {
         view.updateNow()
-        var texts: [String] = []
-        view.runtime.root.forEachDescendant { if $0.kind == .text, !$0.style.text.isEmpty { texts.append($0.style.text) } }
-        return texts
+        return view.elements(where: { $0.kind == .text && !$0.style.text.isEmpty }).map(\.style.text)
     }
 
     func testTheProgressIsShownInOneOverlayUntilTheUpgradeIsDone() throws {
@@ -43,8 +41,7 @@ final class DatabaseUpgradeOverlayTests: XCTestCase {
         XCTAssertTrue(texts(view).contains("40%"), "\(texts(view))")
 
         DatabaseUpgradeOverlay.existing(in: window)?.dismiss()
-        let limit = Date(timeIntervalSinceNow: 5)
-        while view.window != nil, Date() < limit { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        wait { view.window == nil }
         XCTAssertNil(view.window)
         XCTAssertNil(DatabaseUpgradeOverlay.existing(in: window))
     }

@@ -2,7 +2,6 @@ import InputDataUI
 import Foundation
 import PlatformServices; import FoundationUtils
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import TelegramTheme
 import Localization
@@ -74,7 +73,7 @@ public final class GiftCardsLoom: LoomPageBackend {
     public func reset() {
         cards = [:]
         records.removeAll()
-        senders?.replacePeers([Peer]())
+        senders?.replacePeers([EnginePeer]().map { $0._asPeer() })
     }
 
     public func record<Input: Equatable>(key: String, input: Input, build: () -> Value) -> Value {
@@ -246,7 +245,7 @@ final class GiftLoomImages<Owner: AnyObject>: LoomLayeredImageSource {
     }
 }
 
-public final class GiftStickerHost: LoomHostedPlaybackLayer, LoomLayerProvider {
+public final class GiftStickerHost: LoomHostedPlaybackLayer, LoomSlotLayer {
     static func layers(_ context: (any AccountContextProtocol)?, file: @escaping (String) -> TelegramMediaFile?) -> LoomHostedLayerFactory {
         { [weak context] element in
             let name = element.style.image
@@ -284,7 +283,7 @@ public final class GiftStickerHost: LoomHostedPlaybackLayer, LoomLayerProvider {
         self.reportsLoaded = reportsLoaded
     }
 
-    public func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
+    public func updateSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
         let file = model == nil ? self.file : model?()
         let sameFile = self.file?.fileId == file?.fileId
         self.file = file

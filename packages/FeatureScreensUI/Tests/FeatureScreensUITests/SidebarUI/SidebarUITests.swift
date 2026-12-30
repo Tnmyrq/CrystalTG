@@ -13,19 +13,20 @@ import XCTest
 
 private final class SidebarTestEnvironment: SidebarUIEnvironment {
     var opened: [Int32] = []
+    var picker: (shown: Set<EnginePeer.Id>, done: ([EnginePeer.Id]) -> Signal<Never, NoError>)?
     var filterPredicates: Signal<(ChatListFilter?) -> ChatListFilterPredicate?, NoError> { .never() }
     func navigateToFilter(_ id: Int32) { opened.append(id) }
-    func showComposeMenu() {}; func openPeerInfo(_ id: PeerId) {}; func shareFolder(_ filter: ChatListFilter) {}; func deleteSharedFolder(_ filter: ChatListFilter) {}; func showFolderTagsPremium() {}
+    func showComposeMenu() {}; func openPeerInfo(_ id: EnginePeer.Id) {}; func shareFolder(_ filter: ChatListFilter) {}; func deleteSharedFolder(_ filter: ChatListFilter) {}; func showFolderTagsPremium() {}
     func makeFolderDropTarget(view: LoomView, targets: @escaping () -> [(ChatListFilter, String, [String])], appearance: @escaping (String, () -> [LoomPixelImage?]) -> SidebarFolderDropAppearance?, selectionFrame: @escaping () -> (ChatListFilter, NSRect)?) -> any SidebarFolderDropTarget { fatalError() }
     func openSharedFolderLink(filter: ChatListFilter, link: ExportedChatFolderLink?, updated: @escaping (ExportedChatFolderLink, ExportedChatFolderLink?) -> Void) {}
     func peerCanBeSharedInFolder(_ peer: Peer) -> Bool { false }
-    func selectPeers(defaultSelectedIds: Set<PeerId>, categories: [Peer], limit: Int, limitReachedText: String, callback: @escaping ([PeerId]) -> Signal<Never, NoError>) {}
+    func selectPeers(defaultSelectedIds: Set<EnginePeer.Id>, categories: [Peer], limit: Int, limitReachedText: String, callback: @escaping ([EnginePeer.Id]) -> Signal<Never, NoError>) { picker = (defaultSelectedIds, callback) }
 }
 
 final class SidebarUITests: XCTestCase {
-    private func peer(_ v: Int64) -> PeerId { testPeerId(Namespaces.Peer.CloudUser, v) }
+    private func peer(_ v: Int64) -> EnginePeer.Id { testPeerId(Namespaces.Peer.CloudUser, v) }
 
-    private func filter(_ id: Int32 = 10, categories: ChatListFilterPeerCategories = [], include: [PeerId] = [], exclude: [PeerId] = [], shared: Bool = false, muted: Bool = false, read: Bool = false, archived: Bool = false) -> ChatListFilter {
+    private func filter(_ id: Int32 = 10, categories: ChatListFilterPeerCategories = [], include: [EnginePeer.Id] = [], exclude: [EnginePeer.Id] = [], shared: Bool = false, muted: Bool = false, read: Bool = false, archived: Bool = false) -> ChatListFilter {
         var included = ChatListFilterIncludePeers(); included.setPeers(include)
         return .filter(id: id, title: .init(text: "Folder", entities: [], enableAnimations: true), emoticon: nil, data: ChatListFilterData(isShared: shared, hasSharedLinks: false, categories: categories, excludeMuted: muted, excludeRead: read, excludeArchived: archived, includePeers: included, excludePeers: exclude, color: nil))
     }
@@ -36,10 +37,10 @@ final class SidebarUITests: XCTestCase {
 
         let entity = MessageTextEntity(range: 0 ..< 2, type: .CustomEmoji(stickerPack: nil, fileId: 77))
         let orig = ChatListFilter.filter(id: 42, title: .init(text: "🔥 Work", entities: [entity], enableAnimations: false), emoticon: "🔥", data: filter(42, categories: .groups).data!)
-        XCTAssertTrue(ChatListFilter.allChats.isAllChats && ChatListFilter.allChats.data == nil && ChatListFilter.allChats.customTitle == nil && !ChatListFilter.allChats.enableAnimations && ChatListFilter.allChats.sidebarId == -1)
+        XCTAssertTrue(ChatListFilter.allChats.isAllChats && ChatListFilter.allChats.data == nil && ChatListFilter.allChats.customTitle == nil && !ChatListFilter.allChats.enableAnimations && ChatListFilter.allChats.folderId == -1)
         XCTAssertTrue(ChatListFilter.allChats.withUpdatedTitle(string: "X", entities: [entity], enableAnimations: true) == .allChats && ChatListFilter.allChats.withUpdatedTitle(.init(text: "X", entities: [], enableAnimations: true)) == .allChats && ChatListFilter.allChats.withUpdatedData(orig.data!) == .allChats)
         let renamed = orig.withUpdatedTitle(string: "Team", entities: [], enableAnimations: true), newData = filter(42, categories: .bots).data!
-        XCTAssertTrue(!orig.isAllChats && orig.sidebarId == 42 && orig.title == "🔥 Work" && orig.entities == [entity] && !orig.enableAnimations && renamed.title == "Team" && renamed.entities.isEmpty && renamed.enableAnimations && renamed.sidebarId == 42 && orig.withUpdatedData(newData).data == newData)
+        XCTAssertTrue(!orig.isAllChats && orig.folderId == 42 && orig.title == "🔥 Work" && orig.entities == [entity] && !orig.enableAnimations && renamed.title == "Team" && renamed.entities.isEmpty && renamed.enableAnimations && renamed.folderId == 42 && orig.withUpdatedData(newData).data == newData)
 
         let ids = (1...105).map { peer(Int64($0)) }, added = sidebarMenuAddingPeers(filter(exclude: [peer(1), peer(105)]).data!, peerIds: [ids[0]] + ids, limit: 100)
         XCTAssertTrue(added.includePeers.peers == Array(ids.prefix(100)) && added.excludePeers == [peer(105)])
@@ -67,7 +68,7 @@ final class SidebarUITests: XCTestCase {
         XCTAssertTrue(emoji?.offset == 0 && emoji?.length == 2 && emoji?.fileId == "7")
 
         let session = LeftSidebarSession(); session.state = SidebarState(tabs: [.allChats, filter(15)], selectedFilterId: 15)
-        XCTAssertTrue(session.entry(-1) == .allChats && session.entry(15)?.sidebarId == 15 && session.entry(999) == nil)
+        XCTAssertTrue(session.entry(-1) == .allChats && session.entry(15)?.folderId == 15 && session.entry(999) == nil)
         XCTAssertEqual(["edit", "editFolders", "addChats", "markRead", "mute", "unmute", "share", "delete"].map(SidebarMenuAction.init(rawValue:)), [.edit, .editFolders, .addChats, .markRead, .mute, .unmute, .share, .delete])
         XCTAssertNil(SidebarMenuAction(rawValue: "rename"))
     }
@@ -83,18 +84,18 @@ final class SidebarUITests: XCTestCase {
         func check(_ tabs: [ChatListFilter], _ selected: String, _ expected: ChatListFilter?) throws {
             session.state = SidebarState(tabs: tabs, selectedFilterId: -1)
             let rows: [Value] = tabs.map { tab in
-                .record(["id": .string(String(tab.sidebarId)), "title": .string("Folder"), "icon": .string(""), "all": .bool(tab.isAllChats),
+                .record(["id": .string(String(tab.folderId)), "title": .string("Folder"), "icon": .string(""), "all": .bool(tab.isAllChats),
                          "shared": .bool(tab.data?.isShared == true), "iw": .int(36), "ih": .int(30), "unread": .int(0)])
             }
             XCTAssertTrue(view.handle("update", [["rows": .list(rows), "selectedId": .string(selected), "scale": .int(2), "premium": .bool(true)]]))
             let frame = session.selectedFolderFrame(in: view)
             XCTAssertEqual(frame?.0, expected)
             if let expected {
-                let row = try XCTUnwrap(view.element(id: "folder.\(expected.sidebarId)"))
+                let row = try XCTUnwrap(view.element(id: "folder.\(expected.folderId)"))
                 XCTAssertEqual(frame?.1, view.convert(view.renderedFrame(row), to: nil))
             }
             let targets = session.folderDropTargets(in: view)
-            XCTAssertEqual(targets.map { $0.1 }, tabs.map { "folder.\($0.sidebarId)" })
+            XCTAssertEqual(targets.map { $0.1 }, tabs.map { "folder.\($0.folderId)" })
             for (tab, id, parts) in targets {
                 let icon = try XCTUnwrap(view.renderedImage(ofElement: parts[0], scale: 2)?.image)
                 let title = try XCTUnwrap(view.renderedImage(ofElement: parts[2], scale: 2)?.image)
@@ -134,7 +135,7 @@ final class SidebarUITests: XCTestCase {
         let view = try XCTUnwrap(screen.loomView)
         func show(_ tabs: [ChatListFilter], selected: Int32) {
             session.state = SidebarState(tabs: tabs, selectedFilterId: selected)
-            let rows: [Value] = tabs.map { ["id": .string(String($0.sidebarId)), "title": "Folder", "icon": "", "all": .bool($0.isAllChats), "iw": 36, "ih": 30, "unread": 0] }
+            let rows: [Value] = tabs.map { ["id": .string(String($0.folderId)), "title": "Folder", "icon": "", "all": .bool($0.isAllChats), "iw": 36, "ih": 30, "unread": 0] }
             XCTAssertTrue(view.handle("update", [["rows": .list(rows), "selectedId": .string(String(selected)), "scale": 2, "premium": true]]))
         }
         func tap(_ id: Int32, alreadyOpen: Bool, line: UInt = #line) throws {
@@ -162,5 +163,31 @@ final class SidebarUITests: XCTestCase {
         try tap(-1, alreadyOpen: false); try tap(3, alreadyOpen: false)
         show([.allChats, shared], selected: 3)
         try tap(3, alreadyOpen: true)
+    }
+}
+
+final class SidebarFolderAddChatsTests: OfflinePageTestCase {
+    func testAddChatsKeepsWhatHappenedToTheFolderWhileTheListWasOpen() throws {
+        try open()
+        let chats = (1 ... 4).map { testPeerId(Namespaces.Peer.CloudUser, Int64($0)) }, (kept, removed, added, picked) = (chats[0], chats[1], chats[2], chats[3])
+        let environment = SidebarTestEnvironment(), shown = folder(2, "Work", include: [kept, removed])
+        var saved = false
+        _ = context.engine.peers.updateChatListFiltersInteractively { _ in [shown] }.start(completed: { saved = true })
+        try wait { saved }
+
+        performFilterMenuAction(.addChats, filter: shown, context: context, environment: environment)
+        let picker = try XCTUnwrap(environment.picker)
+        XCTAssertEqual(picker.shown, [kept, removed])
+
+        var changed = false, done = false
+        _ = context.engine.peers.updateChatListFiltersInteractively { _ in [folder(2, "Work", include: [added, kept])] }.start(completed: { changed = true })
+        try wait { changed }
+        _ = picker.done([kept, removed, picked]).start(completed: { done = true })
+        try wait { done }
+
+        var result: [ChatListFilter]?
+        _ = context.engine.peers.updateChatListFiltersInteractively { $0 }.start(next: { result = $0 })
+        try wait { result != nil }
+        XCTAssertEqual(result?.first?.data?.includePeers.peers, [picked, added, kept])
     }
 }

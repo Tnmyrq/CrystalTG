@@ -5,7 +5,6 @@ import LockdownMode
 import TelegramCore
 import TelegramEngineBackend
 import Localization
-import Postbox
 import SwiftSignalKit
 import InAppSettings
 import TelegramTheme
@@ -53,7 +52,7 @@ private func attachBotIcon(_ resource: EngineMediaResource.ResourceData) -> Sign
 struct SettingsRootSource {
     var user: TelegramUser?
     var story: EngineStorySubscriptions.Item?
-    var peer: Peer?
+    var peer: EnginePeer?
     var isPremium: Bool
     var twoStep: TwoStepVeriticationAccessConfiguration?
     var passwordSetupRequested: Bool
@@ -75,6 +74,7 @@ struct SettingsRootSource {
     var ton: StarsAmount?
     var hasTonTransactions = false
     var dictator: Value?
+    var folders = ChatListFolders(list: [], sidebar: false, showTags: false)
 
     var showsWallet: Bool { walletInstalled && walletAvailable }
     var showsPremium: Bool { !accountPicker.premiumBlocked }
@@ -95,58 +95,15 @@ struct SettingsRootSource {
     }
 }
 
-private func settingsRootSource<Context: AccountContextProtocol>(peerView:PeerView, context: Context, accounts: [AccountWithInfo], language: TelegramLocalization, privacySettings: AccountPrivacySettings?, proxySettings: (ProxySettings, ConnectionStatus), passportVisible: Bool, sessionsCount: Int, unAuthStatus: NotificationAuthorizationStatus, twoStepConfiguration: TwoStepVeriticationAccessConfiguration?, storyStats: EngineStorySubscriptions?, attachMenuBots: [AccountAttachBot], stars: StarsContext.State?, ton: StarsContext.State?, walletBalance: Int64?, dictator: Value?, hiddenChatsPrivate: Bool = false) -> SettingsRootSource {
-    let mainPeer = peerViewMainPeer(peerView)
-    let user = mainPeer as? TelegramUser
-
-    var walletInstalled = false
-    if #available(macOS 10.15, *) {
-        walletInstalled = AppActions.perform(.featureHasWallet, context) == true
-    }
-
-    return SettingsRootSource(
-        user: user,
-        story: user != nil ? storyStats?.accountItem : nil,
-        peer: mainPeer,
-        isPremium: context.isPremium,
-        twoStep: twoStepConfiguration,
-        passwordSetupRequested: context.appConfiguration.data?["SETUP_PASSWORD"] != nil,
-        accountPicker: SettingsRootAccountPicker(accounts: accounts, current: context.account.id, support: context.isSupport,
-                                                 hiddenChatsPrivate: hiddenChatsPrivate, premiumBlocked: context.premiumIsBlocked),
-        walletInstalled: walletInstalled,
-        walletAvailable: context.appConfiguration.getBoolValue("wallet_available", orElse: false),
-        walletBalance: walletBalance,
-        attachedBots: attachMenuBots,
-        testingEnvironment: context.account.testingEnvironment,
-        proxy: (proxySettings.0.servers.count, proxySettings.0.enabled, {
-            switch proxySettings.1 {
-            case .online: "online"
-            case .updating: "updating"
-            case .connecting: "connecting"
-            case .waitingForNetwork: "waitingForNetwork"
-            }
-        }()),
-        notifications: unAuthStatus,
-        privacy: privacySettings,
-        lockdown: LockdownMode.isEnabled,
-        sessions: sessionsCount,
-        language: language.localizedName,
-        hasPassport: passportVisible,
-        starsBlocked: context.appConfiguration.getBoolValue("stars_purchase_blocked", orElse: true),
-        stars: stars?.balance,
-        ton: ton?.balance,
-        hasTonTransactions: ton?.transactions.isEmpty == false,
-        dictator: dictator
-    )
-}
-
 public final class SettingsRootData<Context: AccountContextProtocol>: AccountPrivacyStore {
+    let searchRequest = MetaDisposable()
     var catalog: [SettingsSearchableItem<Context>] = []
     let pollNotificationStatus = ValuePromise(true, ignoreRepeated: true)
     private let context: Context
     private let settings: Promise<(AccountPrivacySettings?, (ProxySettings, ConnectionStatus), Bool)> = Promise()
     private let privacy = ValuePromise<AccountPrivacySettings?>(nil, ignoreRepeated: true)
     private let privacyRequest = MetaDisposable()
+    private var privacyChanges: LoomPrivacyChanges? { (context as? any LoomAppDataAccountProviding)?.loomAppData.privacyChanges }
     private let twoStepConfiguration = ValuePromise<TwoStepVeriticationAccessConfiguration?>(nil, ignoreRepeated: true)
     private let twoStepRequest = MetaDisposable()
     private let attachBots: ValuePromise<[AccountAttachBot]> = ValuePromise([], ignoreRepeated: true)
@@ -158,6 +115,7 @@ public final class SettingsRootData<Context: AccountContextProtocol>: AccountPri
     init(context: Context) { self.context = context }
 
     deinit {
+        searchRequest.dispose()
         privacyRequest.dispose()
         twoStepRequest.dispose()
         syncLocalizations.dispose()
@@ -175,6 +133,9 @@ public final class SettingsRootData<Context: AccountContextProtocol>: AccountPri
         _ = context.webSessions
         combineSettings()
         refreshPrivacy()
+        if let privacyChanges {
+            disposables.add((privacyChanges.updates |> filter { !$0.isEmpty } |> deliverOnMainQueue).start(next: { [weak self] _ in self?.refreshPrivacy() }))
+        }
         syncLocalizations.set(context.engine.localization.synchronizedLocalizationListState().start())
         requestTwoStep()
         startBots()
@@ -209,10 +170,46 @@ public final class SettingsRootData<Context: AccountContextProtocol>: AccountPri
             walletBalance = .single(nil)
         }
         let authorization = AppActions.perform(.notificationAuthorizationStatus, context) ?? .single(.authorized)
-        let notifications = pollNotificationStatus.get() |> mapToSignal { $0 ? authorization : .complete() } |> distinctUntilChanged
-        return combineLatest(queue: prepareQueue, context.account.viewTracker.peerView(context.account.peerId), context.sharedContext.activeAccountsWithInfo, appearanceSignal, settings.get(), sessionsCount, notifications, twoStepConfiguration.get(), storyStats, attachBots.get(), starsState, tonState, combineLatest(walletBalance, AppActions.perform(.settingsDictatorStatus, context) ?? .single(nil), lockdownState.get(), HiddenChatsContext.context(for: context.account).visibility |> map(\.isPrivate) |> distinctUntilChanged)) |> map { peerView, accounts, appearance, settings, sessionsCount, unAuthStatus, twoStepConfiguration, storyStats, attachMenuBots, stars, ton, walletAndAssistant -> SettingsRootSource in
-            let (walletBalance, dictator, _, hiddenChatsPrivate) = walletAndAssistant
-            return settingsRootSource(peerView: peerView, context: context, accounts: accounts.accounts, language: appearance.language, privacySettings: settings.0, proxySettings: settings.1, passportVisible: settings.2, sessionsCount: sessionsCount, unAuthStatus: unAuthStatus, twoStepConfiguration: twoStepConfiguration, storyStats: storyStats, attachMenuBots: attachMenuBots, stars: stars, ton: ton, walletBalance: walletBalance, dictator: dictator, hiddenChatsPrivate: hiddenChatsPrivate)
+        let notifications = Signal<NotificationAuthorizationStatus, NoError>.single(.authorized) |> then(pollNotificationStatus.get() |> mapToSignal { $0 ? authorization : .complete() }) |> distinctUntilChanged
+        return combineLatest(queue: prepareQueue, context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.peerId)), context.sharedContext.activeAccountsWithInfo, appearanceSignal, settings.get(), sessionsCount, notifications, twoStepConfiguration.get(), storyStats, attachBots.get(), starsState, tonState, combineLatest(walletBalance, AppActions.perform(.settingsDictatorStatus, context) ?? .single(nil), lockdownState.get(), HiddenChatsContext.context(for: context.account).visibility |> map(\.isPrivate) |> distinctUntilChanged, chatListFilterPreferences(engine: context.engine) |> distinctUntilChanged)) |> map { peer, accounts, appearance, settings, sessionsCount, unAuthStatus, twoStepConfiguration, storyStats, attachMenuBots, stars, ton, walletAndAssistant -> SettingsRootSource in
+            let (walletBalance, dictator, _, hiddenChatsPrivate, folders) = walletAndAssistant
+            let user: TelegramUser? = if case let .user(value)? = peer { value } else { nil }
+            var walletInstalled = false
+            if #available(macOS 10.15, *) { walletInstalled = AppActions.perform(.featureHasWallet, context) == true }
+            let status = switch settings.1.1 {
+            case .online: "online"
+            case .updating: "updating"
+            case .connecting: "connecting"
+            case .waitingForNetwork: "waitingForNetwork"
+            }
+            return SettingsRootSource(
+                user: user,
+                story: user != nil ? storyStats.accountItem : nil,
+                peer: peer,
+                isPremium: context.isPremium,
+                twoStep: twoStepConfiguration,
+                passwordSetupRequested: context.appConfiguration.data?["SETUP_PASSWORD"] != nil,
+                accountPicker: SettingsRootAccountPicker(accounts: accounts.accounts, current: context.account.id, support: context.isSupport,
+                                                         hiddenChatsPrivate: hiddenChatsPrivate, premiumBlocked: context.premiumIsBlocked),
+                walletInstalled: walletInstalled,
+                walletAvailable: context.appConfiguration.getBoolValue("wallet_available", orElse: false),
+                walletBalance: walletBalance,
+                attachedBots: attachMenuBots,
+                testingEnvironment: context.account.testingEnvironment,
+                proxy: (settings.1.0.servers.count, settings.1.0.enabled, status),
+                notifications: unAuthStatus,
+                privacy: settings.0,
+                lockdown: LockdownMode.isEnabled,
+                sessions: sessionsCount,
+                language: appearance.language.localizedName,
+                hasPassport: settings.2,
+                starsBlocked: context.appConfiguration.getBoolValue("stars_purchase_blocked", orElse: true),
+                stars: stars?.balance,
+                ton: ton?.balance,
+                hasTonTransactions: ton?.transactions.isEmpty == false,
+                dictator: dictator,
+                folders: folders
+            )
         } |> deliverOnMainQueue
     }
 
@@ -223,8 +220,10 @@ public final class SettingsRootData<Context: AccountContextProtocol>: AccountPri
     }
 
     public func refreshPrivacy() {
-        let settings = context.engine.privacy.requestAccountPrivacySettings(), sending = (context as? any LoomAppDataAccountProviding)?.loomAppData.privacyChanges.rows ?? .single([])
-        privacyRequest.set((sending |> mapToSignal { $0.isEmpty ? settings : .never() } |> take(1) |> deliverOnMainQueue).start(next: { [privacy] in privacy.set($0) }))
+        let settings = context.engine.privacy.requestAccountPrivacySettings(), changes = privacyChanges, sending = changes?.rows ?? .single([])
+        let first = combineLatest(sending, privacy.get()) |> take(1) |> mapToSignal { $0.isEmpty ? .complete() : $1.map(Signal.single) ?? settings }
+        let saved = sending |> filter(\.isEmpty) |> take(1) |> mapToSignal { _ in settings }
+        privacyRequest.set((first |> then(saved) |> deliverOnMainQueue).start(next: { [privacy] in privacy.set(changes?.laid(over: $0) ?? $0) }))
     }
 
     func combineSettings() {
@@ -249,16 +248,16 @@ public final class SettingsRootData<Context: AccountContextProtocol>: AccountPri
 
         let acceptBots = self.attachBots
 
-        var loading = Set<MediaResourceId>()
-        var decodedIcons: [MediaResourceId: LoomPixelImage] = [:]
+        var loading = Set<EngineMediaResource.Id>()
+        var decodedIcons: [EngineMediaResource.Id: LoomPixelImage] = [:]
         disposables.add((bots |> mapToSignal { bots -> Signal<[AccountAttachBot], NoError> in
-            let resources = Set(bots.compactMap { $0.icons[.macOSSettingsStatic]?.resource.id })
+            let resources = Set(bots.compactMap { $0.icons[.macOSSettingsStatic].map { EngineMediaResource.Id($0.resource.id) } })
             loading.formIntersection(resources)
             decodedIcons = decodedIcons.filter { resources.contains($0.key) }
             let decoded: [Signal<AccountAttachBot, NoError>] = bots.map { bot in
                 let placeholder = AccountAttachBot(bot: bot, icon: nil)
                 guard let file = bot.icons[.macOSSettingsStatic] else { return .single(placeholder) }
-                let resourceId = file.resource.id
+                let resourceId = EngineMediaResource.Id(file.resource.id)
                 if let icon = decodedIcons[resourceId] {
                     return .single(AccountAttachBot(bot: bot, icon: icon))
                 }

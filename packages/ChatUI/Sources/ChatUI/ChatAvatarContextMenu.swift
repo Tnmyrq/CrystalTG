@@ -1,6 +1,5 @@
 import LoomUI
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import InputView
 import InputDataUI
@@ -48,7 +47,7 @@ final class ChatAvatarMenuBinding {
 
 enum ChatAvatarContextMenu {
     struct ChatPeerMenuContext: Equatable {
-        let id: PeerId
+        let id: EnginePeer.Id
         let isGroup: Bool
         let isChannel: Bool
         let isMonoforum: Bool
@@ -58,12 +57,13 @@ enum ChatAvatarContextMenu {
         let canAddAdmins: Bool
         let canManageRanks: Bool
 
-        init(_ peer: Peer) {
-            let channel = peer as? TelegramChannel
+        init(_ peer: EnginePeer) {
+            let raw = peer._asPeer()
+            let channel = raw as? TelegramChannel
             self.id = peer.id
-            self.isGroup = peer.isGroup || peer.isSupergroup
-            self.isChannel = peer.isChannel
-            self.isMonoforum = peer.isMonoForum
+            self.isGroup = raw.isGroup || raw.isSupergroup
+            self.isChannel = raw.isChannel
+            self.isMonoforum = raw.isMonoForum
             self.participationStatus = channel?.participationStatus
             self.isCreator = channel?.flags.contains(.isCreator) == true
             self.canBanMembers = channel?.hasPermission(.banMembers) == true
@@ -75,12 +75,12 @@ enum ChatAvatarContextMenu {
     struct MenuContext: Equatable {
         let account: ObjectIdentifier
         let interaction: ObjectIdentifier
-        let chatPeerId: PeerId
+        let chatPeerId: EnginePeer.Id
         let threadId: Int64?
         let mode: ChatMode
         let rowId: AnyHashable
-        let messageId: MessageId?
-        let peer: Peer
+        let messageId: EngineMessage.Id?
+        let peer: EnginePeer
         let chatPeer: ChatPeerMenuContext?
         let hasStories: Bool
 
@@ -88,31 +88,32 @@ enum ChatAvatarContextMenu {
             return lhs.account == rhs.account && lhs.interaction == rhs.interaction
                 && lhs.chatPeerId == rhs.chatPeerId && lhs.threadId == rhs.threadId && lhs.mode == rhs.mode
                 && lhs.rowId == rhs.rowId && lhs.messageId == rhs.messageId
-                && lhs.peer.isEqual(rhs.peer) && lhs.chatPeer == rhs.chatPeer && lhs.hasStories == rhs.hasStories
+                && lhs.peer == rhs.peer && lhs.chatPeer == rhs.chatPeer && lhs.hasStories == rhs.hasStories
         }
     }
 
     private struct Facts: LoomEncodableRecord {
         struct Admin: Encodable {
-            let broadcast, isSelf, canEditRank, canManageRanks, canBan, canAddAdmins: Bool
+            let broadcast, isSelf, canEditRank, canManageRanks, canAddAdmins: Bool
         }
 
         let hasStories, hasMessage, peerIsChannel, peerHasUsername, chatIsGroup, chatIsSupergroup, chatMonoForum, log, historyMode: Bool
         var admin: Admin?
     }
 
-    static func menuContext(_ item: any ChatFloatingAvatarRow, peer: Peer) -> MenuContext {
+    static func menuContext(_ item: any ChatFloatingAvatarRow, peer: EnginePeer) -> MenuContext {
         let interaction = item.chatInteraction
-        return MenuContext(account: ObjectIdentifier(interaction.interactionContext.account), interaction: ObjectIdentifier(interaction), chatPeerId: interaction.peerId, threadId: interaction.chatLocation.threadId, mode: interaction.mode, rowId: item.stableId, messageId: item.message?.id, peer: peer, chatPeer: interaction.peer.map(ChatPeerMenuContext.init), hasStories: item.entry.additionalData.authorStoryStats != nil)
+        return MenuContext(account: ObjectIdentifier(interaction.interactionContext.account), interaction: ObjectIdentifier(interaction), chatPeerId: interaction.peerId, threadId: interaction.chatLocation.threadId, mode: interaction.mode, rowId: item.stableId, messageId: item.message?.id, peer: peer, chatPeer: interaction.peer.map { ChatPeerMenuContext(EnginePeer($0)) }, hasStories: item.entry.additionalData.authorStoryStats != nil)
     }
 
-    static func photoContextMenu(_ item: any ChatFloatingAvatarRow, peer: Peer, setOpenProgress: @escaping (Signal<Never, NoError>) -> Void) -> () -> LoomMenuHost? {
+    static func photoContextMenu(_ item: any ChatFloatingAvatarRow, peer: EnginePeer, setOpenProgress: @escaping (Signal<Never, NoError>) -> Void) -> () -> LoomMenuHost? {
         let chatInteraction = item.chatInteraction
         let authorStoryStats = item.entry.additionalData.authorStoryStats
         return { [weak chatInteraction] in
+            let raw = peer._asPeer()
             let chatPeer = chatInteraction?.peer
             let mode = chatInteraction?.mode
-            var facts = Facts(hasStories: authorStoryStats != nil, hasMessage: item.message != nil, peerIsChannel: peer.isChannel, peerHasUsername: peer.addressName != nil,
+            var facts = Facts(hasStories: authorStoryStats != nil, hasMessage: item.message != nil, peerIsChannel: raw.isChannel, peerHasUsername: raw.addressName != nil,
                               chatIsGroup: chatPeer?.isGroup == true, chatIsSupergroup: chatPeer?.isSupergroup == true, chatMonoForum: chatPeer?.isMonoForum == true,
                               log: chatInteraction?.isLogInteraction == true, historyMode: mode.map { $0 == .history || $0.isThreadMode || $0.isTopicMode } ?? false)
             var actions: [String: () -> Void] = [
@@ -124,17 +125,17 @@ enum ChatAvatarContextMenu {
                 },
                 "mention": {
                     let text: Updated_ChatTextInputState
-                    if let addressName = peer.addressName {
+                    if let addressName = raw.addressName {
                         text = Updated_ChatTextInputState(string: "@\(addressName) ")
                     } else {
-                        let title = peer.compactDisplayTitle
-                        let mention: [ChatTextInputAttribute] = peer.isUser ? [.uid(0 ..< title.utf16.count, peer.id.id._internalGetInt64Value())] : []
+                        let title = raw.compactDisplayTitle
+                        let mention: [ChatTextInputAttribute] = raw.isUser ? [.uid(0 ..< title.utf16.count, peer.id.id._internalGetInt64Value())] : []
                         text = Updated_ChatTextInputState(string: title + " ", attributes: mention)
                     }
                     _ = chatInteraction?.appendText(text)
                 },
                 "search": {
-                    chatInteraction?.searchPeerMessages(peer)
+                    chatInteraction?.searchPeerMessages(raw)
                 },
             ]
             if let messageId = item.message?.id {
@@ -147,7 +148,7 @@ enum ChatAvatarContextMenu {
             var custom: [String: () -> [ContextMenuItem]] = [:]
             if let channel = chatPeer as? TelegramChannel, let context = chatInteraction?.interactionContext, peer.id != context.peerId {
                 facts.admin = .init(broadcast: channel.isChannel, isSelf: peer.id == context.peerId, canEditRank: channel.hasPermission(.editRank), canManageRanks: channel.hasPermission(.manageRanks),
-                                    canBan: channel.hasPermission(.banMembers), canAddAdmins: channel.hasPermission(.addAdmins))
+                                    canAddAdmins: channel.hasPermission(.addAdmins))
                 let authorId = peer.id
                 let peerId = channel.id
 
@@ -168,36 +169,13 @@ enum ChatAvatarContextMenu {
                         }
                     })
                 }
+                let log = facts.log
                 custom["moderation"] = {
-                    AppActions.perform(.featureParticipantModerationMenuItems, context, (channel, peer, nil)) ?? []
+                    let items = AppActions.perform(.featureParticipantModerationMenuItems, context, (channel, peer, nil)) ?? []
+                    return log ? items : Array(items.prefix(1))
                 }
-                actions["restrict"] = {
-                    _ = fetchParticipant.start(next: { rendered in
-                        let updated: (TelegramChatBannedRights) -> Void = { updatedRights in
-                            _ = context.peerChannelMemberCategoriesContextsManager.updateMemberBannedRights(peerId: peerId, memberId: authorId, bannedRights: updatedRights).start()
-                        }
-                        if let rendered = rendered, let controller = LoomScreens.modal("peer.restricted", context: context, native: [
-                            "peerId": peerId,
-                            "memberId": authorId,
-                            "initialParticipant": rendered.participant,
-                            "updated": updated,
-                        ]) {
-                            LoomScreens.present(controller, for: context.window)
-                        }
-                    })
-                }
-                actions["promote"] = {
-                    _ = fetchParticipant.start(next: { rendered in
-                        if let rendered = rendered {
-                            if let controller = LoomScreens.modal("channel.admin", context: context, native: [
-                                "peerId": peerId,
-                                "adminId": authorId,
-                                "initialParticipant": rendered.participant,
-                            ]) {
-                                LoomScreens.present(controller, for: context.window)
-                            }
-                        }
-                    })
+                custom["promote"] = {
+                    AppActions.perform(.featureParticipantPromoteMenuItems, context, (channel, peer)) ?? []
                 }
             }
             let items = LoomMenuHost.items("chat.avatar.menu", bundle: .module, data: facts.loomValue, custom: { fields in

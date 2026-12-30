@@ -33552,7 +33552,7 @@ literal 0
 HcmV?d00001
 
 diff --git a/Devkit/gpui/fonts/README.md b/Devkit/gpui/fonts/README.md
-index 5b6f5d110..70e235a8c 100644
+index 262072eab..5b54e489e 100644
 --- a/Devkit/gpui/fonts/README.md
 +++ b/Devkit/gpui/fonts/README.md
 @@ -1,6 +1,6 @@
@@ -33687,7 +33687,7 @@ index 000000000..9b2ca37b3
 +FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 +OTHER DEALINGS IN THE FONT SOFTWARE.
 diff --git a/Devkit/gpui/src/desktop/frame.rs b/Devkit/gpui/src/desktop/frame.rs
-index 7a84891d7..96e9ea5c6 100644
+index 47eed9004..99cf8dc53 100644
 --- a/Devkit/gpui/src/desktop/frame.rs
 +++ b/Devkit/gpui/src/desktop/frame.rs
 @@ -1,4 +1,4 @@
@@ -33695,7 +33695,7 @@ index 7a84891d7..96e9ea5c6 100644
 +use super::{carry, panes, place, window, wm};
  use gpui::{
      App, BorderStyle, Bounds, CursorStyle, Decorations, Hsla, MouseButton, PathBuilder, Pixels, Point, ResizeEdge, Rgba, SharedString,
-     TextAlign, TextRun, Tiling, TruncateFrom, Window, WindowButton, WindowButtonLayout, fill, font, outline, point, px, rgba, size,
+     TextAlign, TextRun, Tiling, TruncateFrom, Window, WindowAppearance, WindowButton, WindowButtonLayout, fill, font, outline, point, px, rgba, size,
 @@ -14,12 +14,16 @@ const STEP: f32 = 36.;
  const MARGIN: f32 = 6.;
  const DRAG: f32 = 4.;
@@ -33713,7 +33713,7 @@ index 7a84891d7..96e9ea5c6 100644
  }
  
  #[derive(Clone, Copy, Debug, PartialEq)]
-@@ -68,17 +72,35 @@ pub fn swap(kept: &mut Kept) {
+@@ -75,14 +79,19 @@ pub fn swap(kept: &mut Kept) {
  fn shape(decorations: Decorations, maximized: bool, fullscreen: bool, bare: bool) -> Option<Shape> {
      match decorations {
          _ if fullscreen => None,
@@ -33736,31 +33736,11 @@ index 7a84891d7..96e9ea5c6 100644
      ASKED.set(false);
  }
  
-+/// The title bar of Windows 11 takes the colour of the page under it; Windows 10 keeps its own.
-+#[cfg(target_os = "windows")]
-+fn color_caption(id: u32, color: u32) {
-+    let handle = super::window_handle::loom_window_handle(id);
-+    if handle != 0 && color & 0xff != 0 {
-+        let (background, text) = ink(color);
-+        loom_win32_shell::color_caption(handle, u32::from(Rgba::from(background)) >> 8, u32::from(Rgba::from(text)) >> 8);
-+    }
-+}
-+
-+#[cfg(not(target_os = "windows"))]
-+fn color_caption(_: u32, _: u32) {}
-+
- #[ffi_export]
- pub fn loom_host_frame_inset(title: char_p::Ref<'_>, color: u32) -> f32 {
-     ASKED.set(true);
-@@ -87,12 +109,14 @@ pub fn loom_host_frame_inset(title: char_p::Ref<'_>, color: u32) -> f32 {
-             *shown = title.to_str().to_owned().into();
+@@ -95,11 +104,11 @@ pub fn loom_host_frame_inset(title: char_p::Ref<'_>, color: u32) -> f32 {
          }
      });
--    COLOR.set(color);
+     COLOR.set(color);
 -    SHAPE.get().filter(|shape| !shape.bare).map_or(0., |_| BAR)
-+    if COLOR.replace(color) != color {
-+        color_caption(panes::current(), color);
-+    }
 +    SHAPE.get().filter(|shape| !shape.bare && shape.lights.is_none()).map_or(0., |_| BAR)
  }
  
@@ -33770,7 +33750,7 @@ index 7a84891d7..96e9ea5c6 100644
  }
  
  fn edge(position: Point<Pixels>, extent: gpui::Size<Pixels>, shape: Shape) -> Option<ResizeEdge> {
-@@ -128,10 +152,22 @@ fn buttons(width: Pixels, layout: WindowButtonLayout) -> impl Iterator<Item = (W
+@@ -135,10 +144,22 @@ fn buttons(width: Pixels, layout: WindowButtonLayout) -> impl Iterator<Item = (W
      left.chain(right.into_iter().enumerate().map(move |(i, button)| place(button, start + STEP * i as f32)))
  }
  
@@ -33793,7 +33773,7 @@ index 7a84891d7..96e9ea5c6 100644
      if let Some((button, _)) = (position.y < px(BAR)).then(|| buttons(extent.width, layout).find(|(_, bounds)| bounds.contains(&position))).flatten() {
          return Some(Part::Button(button));
      }
-@@ -230,6 +266,52 @@ pub fn fill_below(content: Bounds<Pixels>, window: &mut Window, covered: Pixels)
+@@ -242,6 +263,52 @@ pub fn fill_below(content: Bounds<Pixels>, window: &mut Window) {
      }
  }
  
@@ -33843,10 +33823,10 @@ index 7a84891d7..96e9ea5c6 100644
 +    }
 +}
 +
- pub fn paint(window: &mut Window, cx: &mut App) {
-     let Some(shape) = shown() else { return };
-     if let Some(part) = HOVER.get() {
-@@ -238,6 +320,9 @@ pub fn paint(window: &mut Window, cx: &mut App) {
+ pub fn show_cursor(window: &mut Window) {
+     if shown().is_some() && let Some(part) = HOVER.get() {
+         window.set_window_cursor_style(if let Part::Edge(edge) = part { cursor(edge) } else { CursorStyle::Arrow });
+@@ -268,6 +335,9 @@ pub fn paint(window: &mut Window, cx: &mut App) {
      if shape.bare {
          return;
      }
@@ -33856,7 +33836,7 @@ index 7a84891d7..96e9ea5c6 100644
      let extent = window.viewport_size();
      let (background, text) = ink(COLOR.get());
      let faint = text.opacity(0.14);
-@@ -313,7 +398,7 @@ mod tests {
+@@ -346,7 +416,7 @@ mod tests {
      ];
  
      fn free() -> Shape {
@@ -33865,7 +33845,7 @@ index 7a84891d7..96e9ea5c6 100644
      }
  
      fn close_only() -> WindowButtonLayout {
-@@ -361,6 +446,20 @@ mod tests {
+@@ -455,6 +525,20 @@ mod tests {
          assert_eq!(at(894., 300., free()), None);
      }
  
@@ -33887,7 +33867,7 @@ index 7a84891d7..96e9ea5c6 100644
      fn a_maximized_window_keeps_its_bar_and_button_and_resizes_nowhere() {
          let shape = Shape { maximized: true, ..free() };
 diff --git a/Devkit/gpui/src/desktop/place.rs b/Devkit/gpui/src/desktop/place.rs
-index b18c17922..21ff8915d 100644
+index 30635dffd..0641cf420 100644
 --- a/Devkit/gpui/src/desktop/place.rs
 +++ b/Devkit/gpui/src/desktop/place.rs
 @@ -65,6 +65,7 @@ thread_local! {
@@ -33895,10 +33875,10 @@ index b18c17922..21ff8915d 100644
      static WORK_AREA: Cell<Option<extern "C" fn(u32, LoomWindowPlace)>> = const { Cell::new(None) };
      static STARTS: RefCell<HashMap<u32, Start>> = RefCell::default();
 +    static LIGHTS: RefCell<HashMap<u32, Point<Pixels>>> = RefCell::default();
-     static MOVES: RefCell<HashMap<u32, LoomWindowPlace>> = RefCell::default();
-     static SCALES: RefCell<HashMap<u32, f32>> = RefCell::default();
-     static AREAS: RefCell<HashMap<u32, Area>> = RefCell::default();
-@@ -203,6 +204,10 @@ fn offset(window: &Window, cx: &App) -> Point<Pixels> {
+     static FLOATS: RefCell<HashSet<u32>> = RefCell::default();
+     #[cfg(target_os = "windows")]
+     static CORNERED: RefCell<HashSet<u32>> = RefCell::default();
+@@ -213,6 +214,10 @@ fn offset(window: &Window, cx: &App) -> Point<Pixels> {
      })
  }
  
@@ -33909,15 +33889,15 @@ index b18c17922..21ff8915d 100644
  pub fn title_bar(id: u32, title: String) -> TitlebarOptions {
      let buttons = STARTS.with_borrow(|starts| starts.get(&id).and_then(|start| start.buttons));
      TitlebarOptions { title: Some(title.into()), appears_transparent: buttons.is_some(), traffic_light_position: buttons }
-@@ -304,6 +309,7 @@ pub fn closed(id: u32) {
+@@ -373,6 +378,7 @@ pub fn closed(id: u32) {
      AREAS.with_borrow_mut(|areas| areas.remove(&id));
      SCALES.with_borrow_mut(|scales| scales.remove(&id));
      STARTS.with_borrow_mut(|starts| starts.remove(&id));
 +    LIGHTS.with_borrow_mut(|lights| lights.remove(&id));
- }
- 
- #[cfg(target_os = "linux")]
-@@ -453,6 +459,9 @@ pub fn loom_host_scale_window(id: u32, scale: f32) {
+     FLOATS.with_borrow_mut(|floats| floats.remove(&id));
+     #[cfg(target_os = "windows")]
+     CORNERED.with_borrow_mut(|cornered| cornered.remove(&id));
+@@ -539,6 +545,9 @@ pub fn loom_host_scale_window(id: u32, scale: f32) {
  pub fn loom_host_cover_title_bar(id: u32, x: f32, y: f32) {
      if !panes::is_open(id) && x.is_finite() && y.is_finite() {
          STARTS.with_borrow_mut(|starts| starts.entry(id).or_default().buttons = Some(point(px(x), px(y))));
@@ -33979,10 +33959,10 @@ index 54d1b83a6..9c87042fc 100644
      fn a_damaged_file_is_no_font() {
          let whole = contents(FILE).unwrap();
 diff --git a/Devkit/gpui/src/desktop/window.rs b/Devkit/gpui/src/desktop/window.rs
-index dd161318d..7d3a64648 100644
+index 8f6a99a43..c9399588d 100644
 --- a/Devkit/gpui/src/desktop/window.rs
 +++ b/Devkit/gpui/src/desktop/window.rs
-@@ -1128,7 +1128,18 @@ pub(super) fn bundled_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
+@@ -1823,7 +1823,18 @@ pub(super) fn bundled_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
          include_bytes!("../../fonts/IBMPlexSans-SemiBoldItalic.ttf"),
      ];
      #[cfg(target_os = "windows")]
@@ -34002,23 +33982,20 @@ index dd161318d..7d3a64648 100644
      #[cfg(target_os = "macos")]
      let fonts: &[&'static [u8]] = &[];
      fonts.iter().copied().map(Into::into).collect()
-diff --git a/Devkit/gpui/windows_shell/src/lib.rs b/Devkit/gpui/windows_shell/src/lib.rs
-index c111f40df..f7260e43f 100644
---- a/Devkit/gpui/windows_shell/src/lib.rs
-+++ b/Devkit/gpui/windows_shell/src/lib.rs
-@@ -118,6 +118,15 @@ pub fn reveal(folder: &str, files: &[String]) -> bool {
- 
- static APARTMENT: LazyLock<bool> = LazyLock::new(|| unsafe { CoIncrementMTAUsage() }.is_ok());
- 
-+/// The colours are 0xRRGGBB. Windows before 11 refuses them and keeps its own title bar.
-+pub fn color_caption(window: u64, background: u32, text: u32) {
-+    use windows::Win32::{Foundation::HWND, Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute}};
-+    for (kind, color) in [(DWMWA_CAPTION_COLOR, background), (DWMWA_TEXT_COLOR, text)] {
-+        let reversed = color.swap_bytes() >> 8;
-+        let _ = unsafe { DwmSetWindowAttribute(HWND(window as usize as *mut _), kind, (&raw const reversed).cast(), 4) };
-+    }
-+}
-+
- pub fn audible() -> Result<bool> {
-     LazyLock::force(&APARTMENT);
-     unsafe {
+diff --git a/Sources/LoomUI/Renderer/StepSlider.swift b/Sources/LoomUI/Renderer/StepSlider.swift
+index c02bae59a..df495e3b1 100644
+--- a/Sources/LoomUI/Renderer/StepSlider.swift
++++ b/Sources/LoomUI/Renderer/StepSlider.swift
+@@ -155,7 +155,11 @@ extension Painter {
+                 write(block, frames.title, colors.secondary, on: c)
+             }
+         }
+-        func drawThumb(_ c: Canvas) { c.fill(place(knob), Radii(10), Ink(1, 1, 1), border: 0.5, borderInk: colors.border) }
++        func drawThumb(_ c: Canvas) {
++            // White on a white card: the shadow of the plain slider keeps the handle visible.
++            c.shadow(place(knob), radius: 10, dx: 0, dy: 1, blur: 3, Ink(0, 0, 0, 0.25))
++            c.fill(place(knob), Radii(10), Ink(1, 1, 1), border: 0.5, borderInk: colors.border)
++        }
+         guard let lens = stepThumbs[ObjectIdentifier(e)]?.lens.look(at: time) else { return drawThumb(c) }
+         drawThumb(c.opaque(c.alpha * lens.thumb))
+         if !drawsLens(lens, of: e, c, at: place(lens.glass.frame)) { drawThumb(c) }

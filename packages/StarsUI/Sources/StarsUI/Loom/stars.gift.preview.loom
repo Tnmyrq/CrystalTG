@@ -24,6 +24,7 @@ import gifts
 import format
 import text
 import amounts from "telegram:amounts"
+import counts from "telegram:counts"
 import "./stars.tail-badge.loom"
 import "telegram:timer"
 import "./stars.gift.message.loom"
@@ -50,6 +51,7 @@ state includeUpgrade = false
 state payWithStars = false
 state count = 1
 state messageText = ""
+state pendingWish = nil
 state messageEntities = []
 state unsaved = false from ui.unsaved(hasDraft())
 state auctionClosed = false
@@ -319,7 +321,7 @@ Screen {
                     .id("emojiButton")
                     .onTap { ui.insertEmoji("message", "emojiButton") }
                     .margin(top: -12, bottom: -12, trailing: -rowInset)
-            }
+            }.busy(sending || buyingPremium)
         }
     }
 
@@ -362,15 +364,15 @@ Screen {
             SectionGap()
             SplitProgressBar(
                 percent: total > 0 ? live.auction.giftsLeft * 1.0 / total : 0,
-                leftText: l10n("Star.Auction.SendPreview.Left_other", live.auction.giftsLeft),
-                rightText: sold > 0 ? l10n("Star.Auction.SendPreview.Sold_other", sold) : "",
+                leftText: counts.grouped(l10n("Star.Auction.SendPreview.Left_other", live.auction.giftsLeft), live.auction.giftsLeft),
+                rightText: sold > 0 ? counts.grouped(l10n("Star.Auction.SendPreview.Sold_other", sold), sold) : "",
                 width: width,
                 trackColor: live.barTrackColor,
-                label: l10n("Star.Auction.SendPreview.Left_other", live.auction.giftsLeft),
-                value: sold > 0 ? l10n("Star.Auction.SendPreview.Sold_other", sold) : ""
+                label: counts.grouped(l10n("Star.Auction.SendPreview.Left_other", live.auction.giftsLeft), live.auction.giftsLeft),
+                value: sold > 0 ? counts.grouped(l10n("Star.Auction.SendPreview.Sold_other", sold), sold) : ""
             ).id("auctionLimit")
-            let bidders = l10n("Star.Auction.Preview.TopBidders_other", live.auctionDropSize)
-            let dropped = l10n("Star.Auction.Preview.GiftsDroppedInfo_other", live.auction.giftsLeft, bidders)
+            let bidders = counts.grouped(l10n("Star.Auction.Preview.TopBidders_other", live.auctionDropSize), live.auctionDropSize)
+            let dropped = counts.grouped(l10n("Star.Auction.Preview.GiftsDroppedInfo_other", live.auction.giftsLeft, bidders), live.auction.giftsLeft)
             TintedRichLabel(spans: auctionInfoSpans(dropped, l10n("Star.Auction.PreviewSend.LearnMore")), font: 11.5, ink: "listGray")
                 .padding(leading: headerInset, top: 9, bottom: 2, trailing: infoInset)
                 .onLink { emit("link", url) }
@@ -453,6 +455,10 @@ on toggle(id) {
 
 on input(id, raw, list) {
     if id == "message" {
+        if sending || buyingPremium {
+            messageText = pendingWish ?? messageText
+            return
+        }
         let filtered = filteredMessage(raw, list)
         messageText = filtered.text
         messageEntities = filtered.entities
@@ -486,22 +492,26 @@ on primary() {
         if canComment(live) && utf16(messageText) > messageLimit(live) {
             ui.shake("message")
         } else if live.kind == "starGift" {
+            let withMessage = canComment(live)
+            let wishText = withMessage ? messageText : ""
+            let wishEntities = withMessage ? messageEntities : []
             if live.isAuction {
-                navigate.giftAuctionBid(hideName(), messageText, messageEntities)
+                navigate.giftAuctionBid(hideName(), wishText, wishEntities)
             } else {
                 let unit = unitStars(live, includeUpgrade)
                 let needed = unit * count
                 if starFunds.balance < needed {
                     navigate.buyStars(needed)
                 } else {
+                    pendingWish = messageText
                     sending = true
                     canClose = false
                     button = shownButton()
                     try {
-                        await gifts.send(hideName(), includeUpgrade, count, messageText, messageEntities)
+                        await gifts.send(hideName(), includeUpgrade, count, wishText, wishEntities)
                         ui.confetti(true)
                         canClose = true
-                        ui.closeModals()
+                        ui.closeModals(true)
                     } catch err {
                         sending = false
                         canClose = true
@@ -523,6 +533,7 @@ on primary() {
                     )
                 }
             } else {
+                pendingWish = messageText
                 buyingPremium = true
                 button = shownButton()
                 try {
@@ -549,6 +560,7 @@ on auctionBidOpened(opened) {
 
 on confirmPremStars() {
     if !sending && !buyingPremium {
+        pendingWish = messageText
         sending = true
         canClose = false
         button = shownButton()
@@ -569,7 +581,7 @@ on confirmPremStars() {
 
 on premStarsBought(code, message) {
     if code == "done" {
-        ui.closeModals()
+        ui.closeModals(true)
     } else if code == "invoiceNotExists" {
         ui.toast(l10n("Payments.Invoice.NotExists"))
     } else if code == "alreadyPaid" {

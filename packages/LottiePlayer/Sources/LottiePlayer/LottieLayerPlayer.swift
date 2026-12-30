@@ -31,23 +31,20 @@ public final class LottieLayerPlayer: LottieFramePlayback {
     }
 
     public let layer = SimpleLayer()
+    public var onFirstFrame: (() -> Void)?
     public private(set) var animation: LottieAnimation?
     public private(set) var currentState: LottiePlayerState = .initializing
     private let stateValue = ValuePromise<LottiePlayerState>(.initializing, ignoreRepeated: true)
     private var rendering: Rendering?
     private var outgoing: Rendering?
 
-    public init(frame: CGRect) {
-        layer.frame = frame
-    }
+    public init(frame: CGRect) { layer.frame = frame }
 
     public var frameLayer: SimpleLayer? { rendering?.layer }
     public var currentFrame: Int32? { rendering?.context?.currentFrame }
     public var state: Signal<LottiePlayerState, NoError> { stateValue.get() }
 
-    public func playAgain() {
-        rendering?.context?.playAgain()
-    }
+    public func playAgain() { rendering?.context?.playAgain() }
 
     public func stop() { [rendering, outgoing].forEach { $0?.context = nil } }
 
@@ -88,12 +85,14 @@ public final class LottieLayerPlayer: LottieFramePlayback {
         updateState(.initializing)
 
         next.context = AnimationPlayerContext(animation, displayFrame: { [weak self, weak next] frame, _ in
-            let image = frame.image
+            guard let image = frame.image else { return }
             lottieDispatchMain {
                 guard let self, let next, self.rendering === next || self.outgoing === next else { return }
+                let first = next.layer.contents == nil
                 next.layer.contents = image
                 if self.rendering === next {
                     self.outgoing = nil
+                    if first { self.onFirstFrame?() }
                 }
             }
         }, release: {}, updateState: { [weak self, weak next] state in
@@ -114,7 +113,7 @@ public final class LottieLayerPlayer: LottieFramePlayback {
     }
 }
 
-public final class LottieLoomLayer: LoomLayerProvider {
+public final class LottieLoomLayer: LoomSlotLayer {
     public let playsMedia = true
     private let player = LottieLayerPlayer(frame: .zero)
     private let name: String
@@ -134,7 +133,7 @@ public final class LottieLoomLayer: LoomLayerProvider {
         (self.name, self.data, self.policy, self.colors) = (name, data, playPolicy, colors)
     }
 
-    public func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
+    public func updateSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
         let next = (size: size, scale: scale, colors: colors())
         guard next != shown else { return }
         shown = next

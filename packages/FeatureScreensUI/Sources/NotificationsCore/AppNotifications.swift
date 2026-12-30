@@ -1,7 +1,6 @@
 import Foundation
 import NotificationRules
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 
@@ -11,8 +10,8 @@ public struct NotificationHost {
     public var isLocked: () -> Bool = { false }
     public var whenUnlocked: (@escaping () -> Void) -> Void = { $0() }
     public var sound: (String) -> String? = { $0 }
-    public var rewrite: (PeerId, String) -> Signal<String, NoError>? = { _, _ in nil }
-    public var sent: (PeerId, String) -> Void = { _, _ in }
+    public var rewrite: (EnginePeer.Id, String) -> Signal<String, NoError>? = { _, _ in nil }
+    public var sent: (EnginePeer.Id, String) -> Void = { _, _ in }
 
     public init(account: @escaping (AccountRecordId) -> Account?, isKeyWindow: @escaping (AccountRecordId?) -> Bool?, requestsAttention: @escaping () -> Bool, open: @escaping ([String: Any]) -> Void) {
         (self.account, self.isKeyWindow, self.requestsAttention, self.open) = (account, isKeyWindow, requestsAttention, open)
@@ -33,9 +32,7 @@ public final class AppNotifications: PlatformNotificationsDelegate {
         Platform.current.notifications.setCategories([PlatformNotificationCategory(identifier: "reply", reply: reply)])
     }
 
-    public func deliver(_ notification: PlatformNotificationRequest) {
-        whenAuthorized { [weak self] in self?.post(notification) }
-    }
+    public func deliver(_ notification: PlatformNotificationRequest) { whenAuthorized { [weak self] in self?.post(notification) } }
 
     public func whenAuthorized(_ deliver: @escaping () -> Void) {
         Platform.current.notifications.authorizationStatus { [weak self, locks = DeliveredNotifications.locks] status in
@@ -50,14 +47,18 @@ public final class AppNotifications: PlatformNotificationsDelegate {
 
     public func post(_ notification: PlatformNotificationRequest) {
         let notifications = Platform.current.notifications
+        func send(_ request: PlatformNotificationRequest) {
+            DeliveredNotifications.posted.putNext((request.identifier, request.userInfo, false))
+            notifications.post(request, completion: nil)
+        }
         guard let sound = notification.soundName, sound != PlatformNotificationRequest.defaultSoundName, notifications.isSupported else {
-            return notifications.post(notification, completion: nil)
+            return send(notification)
         }
         notifications.soundsEnabled { [host, locks = DeliveredNotifications.locks] enabled in
             guard locks == DeliveredNotifications.locks else { return }
             var notification = notification
             notification.soundName = enabled ? host.sound(sound) : nil
-            notifications.post(notification, completion: nil)
+            send(notification)
         }
     }
 
@@ -83,10 +84,10 @@ public final class AppNotifications: PlatformNotificationsDelegate {
     private func markAsRead(_ userInfo: [String: Any]) {
         guard case let .message(accountId, id, _, _)? = NotificationOpening(userInfo), let account = host.account(accountId) else { return }
         let messages = TelegramEngine(account: account).messages
-        _ = (account.postbox.transaction { transaction -> (MessageIndex, [NotificationRead])? in
+        _ = (account.postbox.transaction { transaction -> (EngineMessage.Index, [NotificationRead])? in
             guard let message = transaction.getMessage(id) else { return nil }
             let newest = message.threadId.flatMap { transaction.getMessageHistoryThreadTopMessage(peerId: id.peerId, threadId: $0, namespaces: [id.namespace]) }
-            return (message.index, notificationReads(message, isNewestInTopic: newest == message.index))
+            return (message.index, notificationReads(EngineMessage(message), isNewestInTopic: newest == message.index))
         } |> deliverOnMainQueue).start(next: { found in
             guard let (index, reads) = found else { return }
             for read in reads {
@@ -113,8 +114,8 @@ public final class AppNotifications: PlatformNotificationsDelegate {
         let target = source ?? messageId, peerId = target.peerId
         let send: (String) -> Void = { [host] text in
             guard !host.isLocked() else { return }
-            _ = (account.postbox.transaction { transaction in
-                notificationReplyDestination(for: target, peer: transaction.getPeer(peerId), threadId: transaction.getMessage(target)?.threadId)
+            _ = (TelegramEngine(account: account).data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId), TelegramEngine.EngineData.Item.Messages.Message(id: target)) |> map { peer, message in
+                notificationReplyDestination(for: target, peer: peer, threadId: message?.threadId)
             } |> mapToSignal { destination in
                 enqueueMessages(account: account, peerId: peerId, messages: [.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: destination.threadId, replyToMessageId: destination.replyTo, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
             }).start()

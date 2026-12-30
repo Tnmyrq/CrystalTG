@@ -97,7 +97,7 @@ final class ChatCompactStickerItem: ChatCompactStickerLocationRow, ChatReactions
             bubbleForwardSource = nil
             listForwardSource = nil
         }
-        reply = ChatCompactReply(data.message, entry: entry, interaction: interaction, presentation: presentation,
+        reply = ChatCompactReply(EngineMessage(data.message), entry: entry, interaction: interaction, presentation: presentation,
                                         incoming: data.message.isIncoming(interaction.interactionContext.account, bubbled),
                                         bubbled: bubbled, hasBubble: false)
         super.init(size, entry: entry, data: data, interaction: interaction, presentation: presentation, hasBubble: false,
@@ -119,7 +119,7 @@ final class ChatCompactStickerItem: ChatCompactStickerLocationRow, ChatReactions
     override var menuText: ChatDrawnSelectableText? { emoji }
 
     private(set) lazy var reactionsLayout: ChatReactionsLayout? = ChatCompactReactions.layout(
-        parent, entry: entry, interaction: chatInteraction, presentation: presentation, isIncoming: isIncoming, isList: !isBubbled,
+        EngineMessage(parent), entry: entry, interaction: chatInteraction, presentation: presentation, isIncoming: isIncoming, isList: !isBubbled,
         isOutOfBounds: true,
         canApply: { [weak self] in self != nil })
 

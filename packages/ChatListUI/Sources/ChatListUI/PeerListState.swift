@@ -1,6 +1,5 @@
 import Foundation
 import LoomCore; import LoomUI; import PlatformServices
-import Postbox
 import TelegramCore
 import InAppSettings; import InputDataUI
 import TelegramTheme
@@ -9,7 +8,7 @@ import TelegramUtils
 public struct PeerListHiddenItems : Equatable {
     public var archive: ItemHideStatus
     public var generalTopic: ItemHideStatus?
-    public var promo: Set<PeerId>
+    public var promo: Set<EnginePeer.Id>
 
     public static var `default`: PeerListHiddenItems {
         return PeerListHiddenItems(archive: FastSettings.archiveStatus, generalTopic: nil, promo: Set())
@@ -56,7 +55,7 @@ public struct PeerListState : Equatable {
 
         private var scope: ChatListSlots { ChatListShell.scopes[rawValue] ?? ChatListSlots() }
 
-        public func searchTags(_ peerTag: PeerId?, hashtag: Hashtag?) -> SearchTags {
+        public func searchTags(_ peerTag: EnginePeer.Id?, hashtag: Hashtag?) -> SearchTags {
             let rule = scope
             return SearchTags(messageTags: messageTags, peerTag: rule["peer"] ? peerTag : rule["thisChat"] ? hashtag?.peer?.id : nil,
                               listType: SearchTags.ListType(rawValue: rule.text("list")), text: rule["hashtag"] ? hashtag?.text : nil,
@@ -64,10 +63,8 @@ public struct PeerListState : Equatable {
         }
 
         public var searchOptions: AppSearchOptions { AppSearchOptions(rawValue: UInt32(scope.number("options"))) }
-        public var messageTags: MessageTags? { rawValue > 0 ? MessageTags(rawValue: UInt32(rawValue)) : nil }
+        public var messageTags: EngineMessage.Tags? { rawValue > 0 ? EngineMessage.Tags(rawValue: UInt32(rawValue)) : nil }
     }
-
-    public typealias ContactsSort = InAppSettings.ContactsSort
 
     public enum AppearMode : Equatable {
         case normal
@@ -76,30 +73,25 @@ public struct PeerListState : Equatable {
 
     public struct InputActivities : Equatable {
         public struct Activity : Equatable {
-            public let peer: PeerEquatable
+            public let peer: EnginePeer
             public let activity: PeerInputActivity
-            public init(_ peer: Peer, _ activity: PeerInputActivity) {
-                self.peer = PeerEquatable(peer)
+            public init(_ peer: EnginePeer, _ activity: PeerInputActivity) {
+                self.peer = peer
                 self.activity = activity
             }
         }
         public var activities: [PeerActivitySpace: [Activity]]
 
-        func inChats(_ ids: Set<PeerId>) -> InputActivities {
+        func inChats(_ ids: Set<EnginePeer.Id>) -> InputActivities {
             InputActivities(activities: activities.filter { $0.key.category == .global && ids.contains($0.key.peerId) })
         }
     }
     public struct ForumData : Equatable {
-        public static func == (lhs: PeerListState.ForumData, rhs: PeerListState.ForumData) -> Bool {
-            guard lhs.peer == rhs.peer, lhs.online == rhs.online else { return false }
-            guard let cached = lhs.peerView.cachedData else { return rhs.peerView.cachedData == nil }
-            return rhs.peerView.cachedData.map { cached.isEqual(to: $0) } ?? false
-        }
-
         public var peer: TelegramChannel
-        public var peerView: PeerView
+        public var memberCount: Int32?
+        public var activeCall: CachedChannelData.ActiveCall?
+        public var callJoinPeerId: EnginePeer.Id?
         public var online: Int32
-
     }
 
     public var proxySettings: ProxySettings
@@ -108,7 +100,7 @@ public struct PeerListState : Equatable {
     public var splitState: SplitViewState
     public var searchState: SearchFieldState = .None
     public var searchQuery: String = ""
-    public var peer: PeerEquatable?
+    public var peer: EnginePeer?
     public var forumPeer: ForumData?
     public var mode: PeerListMode
     public var activities: InputActivities
@@ -116,14 +108,12 @@ public struct PeerListState : Equatable {
     public var appear: AppearMode
     public var controllerAppear: AppearMode
     public var hiddenItems: PeerListHiddenItems
-    public var selectedForum: PeerId?
+    public var selectedForum: EnginePeer.Id?
     public var stories: EngineStorySubscriptions?
     public var isContacts: Bool
     public var filterData: FilterData
     public var presentation: TelegramPresentationTheme
     public var hasOpenMiniApps: Bool = false
-
-    public var contactsSort: ContactsSort = FastSettings.contactsSort
 
     public var selectedTag: SelectedSearchTag = .chats
     public var peerTag: EnginePeer? = nil

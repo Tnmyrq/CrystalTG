@@ -6,14 +6,12 @@ import OnDeviceSpeech
 import Foundation
 import InAppSettings
 import InlineStickerLayer
-import FeatureNavigation
 import InputDataUI
 import InputView
 import Strings
 import LoomCore
 import LoomTelegram
 import LoomUI
-import Postbox
 
 import SwiftSignalKit
 import FoundationUtils; import Colors
@@ -67,14 +65,14 @@ private final class GroupCallImageSource: LoomLayeredImageSource {
     }
 }
 
-private final class GroupCallVideoControl: LoomHostProvider {
+private final class GroupCallVideoControl: LoomSlotControl {
     private let renderer: GroupCallVideoRenderer
     var nativeHost: LoomHost { renderer.videoView.view }
     var hitPolicy: LoomNativeHitPolicy { .none }
 
     init(renderer: GroupCallVideoRenderer) { self.renderer = renderer }
 
-    func update(_ element: Element, theme: LoomTheme, animated: Bool) { renderer.isCovered = element.style.value > 0 }
+    func updateSlot(_ slot: any LoomMediaSlot, theme: LoomTheme, animated: Bool) { renderer.isCovered = slot.value > 0 }
 
     func frame(for rect: CGRect) -> CGRect {
         renderer.updateLayout(size: rect.size)
@@ -110,7 +108,6 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
 
     private let factsPromise = Promise<GroupCallFacts>()
 
-    private var windowPinned = false
     private var windowShown = true
     private var captionsState = CallCaptionsState(status: .off)
 
@@ -153,16 +150,23 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
 
     deinit { stop() }
 
-    override func ban(_ peer: PeerId, _ member: PeerId) {
-        _ = data.peerMemberContextsManager.updateMemberBannedRights(peerId: peer, memberId: member, bannedRights: TelegramChatBannedRights(flags: [.banReadMessages], untilDate: 0)).start()
+    override func ban(_ peer: EnginePeer.Id, _ member: EnginePeer.Id) -> Signal<Void, RemovePeerMemberError> {
+        data.peerMemberContextsManager.updateMemberBannedRights(peerId: peer, memberId: member, bannedRights: TelegramChatBannedRights(flags: [.banReadMessages], untilDate: 0))
     }
 
     override func run(_ name: String, _ args: [Value]) {
         switch name {
         case "openSettings": openSettings(anchorID: args.first?.asString)
-        case "toggleWindowFullScreen": toggleWindowFullScreen()
-        case "zoomWindow": zoomWindow()
-        case "setWindowPinned": setWindowPinned(args.first?.isTruthy ?? false)
+        case "toggleWindowFullScreen":
+            guard let window = resolvedWindow() else { return }
+            window.isPinned = false
+            window.toggleFullScreen(nil)
+            publish()
+        case "zoomWindow": resolvedWindow()?.performZoom(nil)
+        case "setWindowPinned":
+            guard let window = resolvedWindow() else { return }
+            window.isPinned = args.first?.isTruthy ?? false
+            publish()
         case "shareVideo": shareSource(.video, takeFirst: args.first?.isTruthy ?? false)
         case "hideSharePicker": hideSharePicker()
         case "shareScreencast": shareSource(.screencast, takeFirst: args.first?.isTruthy ?? false)
@@ -227,7 +231,7 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
         reactionsDisposable.set(offerReactions(cell: cell) { [weak self, weak window] in
             guard let self, window != nil, self.isComposerOpen, let view = self.originView else { return }
             let enabled = self.enabledReactions
-            let available: [ContextReaction] = self.pickedReactions(view.runtime.value(of: "reactionStrip")).compactMap { item in
+            let available: [ContextReaction] = self.pickedReactions(view.value(of: "reactionStrip")).compactMap { item in
                 switch item {
                 case let .builtin(emoji):
                     return enabled.first { $0.value == .builtin(emoji) }.map { .builtin(value: $0.value, staticFile: $0.staticIcon._parse(), selectFile: $0.selectAnimation._parse(), appearFile: $0.appearAnimation._parse(), isSelected: false) }
@@ -340,7 +344,7 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
         }))
     }
 
-    func shareLink(_ link: String, peerIds: Set<PeerId>) {
+    func shareLink(_ link: String, peerIds: Set<EnginePeer.Id>) {
         guard !isStopped, let window = resolvedWindow(), !GroupCallScreenUIHooks.isCallActionBlockedByPasscodeLock(data.call.sharedContext.lockState, window) else { return }
         LoomScreens.present("share.modal", context: data.call.accountContext, state: ["link": .string(link)], native: ["presentation": darkAppearance, "defaultSelectedIds": peerIds], window: window)
     }
@@ -354,8 +358,10 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
     }
 
     override var hostRecord: LoomRecord {
-        ["windowPinned": .bool(windowPinned), "windowShown": .bool(windowShown), "reactionsReady": .bool(reactionStripReady),
-         "captions": Self.captionRecords(captionsState), "captionStatus": Self.captionStatus(captionsState)]
+        let window = resolvedWindow()
+        return ["windowPinned": .bool(window?.isPinned == true),
+                "windowShown": .bool(windowShown), "reactionsReady": .bool(reactionStripReady),
+                "captions": Self.captionRecords(captionsState), "captionStatus": Self.captionStatus(captionsState)]
     }
 
     static func captionRecords(_ state: CallCaptionsState) -> Value {
@@ -399,6 +405,13 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
                 completion(true)
                 return
             }
+            if !hasMicrophone() {
+                self?.handle("microphoneMissing")
+                if Platform.current.captureDevices.microphones.isEmpty {
+                    completion(false)
+                    return
+                }
+            }
             if Platform.current.capturePermissions.status(of: .audio) == .granted { completion(true); return }
             self?.requestPermissionDisposable.set(requestMicrophonePermission().start(next: { [weak self] isGranted in
                 completion(use.starts(whenAnswered: isGranted))
@@ -417,10 +430,9 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
             resize(originView.frame.size)
         }
         guard let window = resolvedWindow() else { return }
-        windowPinned = window.isPinned
 
         let onPointer: (PlatformInputEvent) -> KeyHandlerResult = { [weak self] _ in
-            if let view = self?.originView { view.runtime.handle("playerControlsPointerMoved") }
+            if let view = self?.originView { view.dispatch("playerControlsPointerMoved") }
             return .rejected
         }
         window.set(.mouseMoved, with: self, priority: .modal, onPointer)
@@ -429,7 +441,7 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
         window.set(.mouseUp, with: self, priority: .modal) { [weak self] event in
             guard let self, event.clickCount == 2, let view = originView,
                   let location = resolvedWindow()?.contentPoint(of: event) else { return .rejected }
-            view.runtime.handle("titleBarDoubleClicked", [.double(location.x), .double(location.y)])
+            view.dispatch("titleBarDoubleClicked", [.double(location.x), .double(location.y)])
             return .rejected
         }
 
@@ -449,7 +461,7 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
 
     func updateControlsAfterLayout() {
         guard let window = resolvedWindow(), let view = originView, view.window === window else { return }
-        view.runtime.handle("playerControlsLayout")
+        view.dispatch("playerControlsLayout")
     }
 
     fileprivate func pointerState(for elementID: String) -> Value {
@@ -481,23 +493,6 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
     override func toggleSpeaker() {
         if let value = facts?.isMuted { sharing?.updateDefaultMuted(!value) }
         super.toggleSpeaker()
-    }
-
-    func toggleWindowFullScreen() {
-        guard let window = resolvedWindow() else { return }
-        window.isPinned = false
-        windowPinned = false
-        window.toggleFullScreen(nil)
-        publish()
-    }
-
-    func zoomWindow() { resolvedWindow()?.performZoom(nil) }
-
-    func setWindowPinned(_ pinned: Bool) {
-        guard let window = resolvedWindow() else { return }
-        window.isPinned = pinned
-        windowPinned = pinned
-        publish()
     }
 
     var hasScreencastPicker: Bool { sharing?.mode == .screencast }
@@ -576,7 +571,7 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
         })
     }
 
-    func showPeerMenu(_ peerId: PeerId, rows: Value) {
+    func showPeerMenu(_ peerId: EnginePeer.Id, rows: Value) {
         guard let peer = facts?.peer(peerId),
               let view = originView,
               let event = view.menuInput ?? Platform.current.input.currentEvent else { return }
@@ -588,7 +583,7 @@ public final class GroupCallLoomSession: GroupCallRoom, LoomScreenLibrary {
         LoomMenuHost.present(items, event: event, for: view, presentation: darkAppearance.colors)
     }
 
-    func openPeerInfo(_ peerId: PeerId) {
+    func openPeerInfo(_ peerId: EnginePeer.Id) {
         guard let window = resolvedWindow(), !GroupCallScreenUIHooks.isCallActionBlockedByPasscodeLock(data.call.sharedContext.lockState, window) else { return }
         let accountContext = data.call.accountContext
         guard !accountContext.isExternal || (AppActions.perform(.groupCallIsExternalChatOpen, accountContext) ?? false) else { return }

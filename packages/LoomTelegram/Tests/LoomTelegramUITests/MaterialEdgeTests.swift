@@ -41,7 +41,7 @@ final class MaterialEdgeTests: XCTestCase {
         XCTAssertTrue(l.masksToBounds)
         XCTAssertEqual(m.root.cornerRadius, 0, Self.legacyBehaviors[0])
         XCTAssertEqual(m.root.maskedCorners, LoomCornerRadii.all)
-        let shape = try XCTUnwrap(l.mask as? LoomPathLayer)
+        let shape = try XCTUnwrap(view.attachmentLayer(id: "m")?.mask as? CAShapeLayer)
         XCTAssertEqual(shape.contentsScale, 1, Self.legacyBehaviors[0])
     }
 
@@ -54,13 +54,13 @@ final class MaterialEdgeTests: XCTestCase {
         XCTAssertTrue(m.root.masksToBounds, Self.legacyBehaviors[1])
         XCTAssertFalse(l.masksToBounds)
         XCTAssertTrue(l.sublayers?.first === m.root)
-        let shape = try XCTUnwrap(l.mask as? LoomPathLayer)
+        let shape = try XCTUnwrap(view.attachmentLayer(id: "m")?.mask as? CAShapeLayer)
+        XCTAssertEqual(l.contentsScale, view.themeScale)
         XCTAssertEqual(shape.contentsScale, l.contentsScale, Self.legacyBehaviors[2])
         XCTAssertEqual(shape.path?.boundingBox, CGRect(x: 0, y: 0, width: 120, height: 30))
-        view.runtime.set("edge", .string(""))
-        view.updateNow()
+        view.setAndUpdate("edge", .string(""))
         XCTAssertEqual(m.root.cornerRadius, 0, Self.legacyBehaviors[0])
-        XCTAssertEqual((l.mask as? LoomPathLayer)?.contentsScale, 1, Self.legacyBehaviors[0])
+        XCTAssertEqual((view.attachmentLayer(id: "m")?.mask as? CAShapeLayer)?.contentsScale, 1, Self.legacyBehaviors[0])
     }
 
     func testMaterialEdgeFollowsPartialAndUnlabelledCorners() throws {
@@ -90,39 +90,35 @@ final class MaterialEdgeTests: XCTestCase {
         let l = try layer(view, "m")
         let m = try XCTUnwrap(l.surface?.material)
         let backdrop = try XCTUnwrap(m.backdrop)
-        XCTAssertTrue((l.mask?.contents as AnyObject?) === image, Self.legacyBehaviors[3])
-        XCTAssertEqual(l.mask?.bounds.size, CGSize(width: 50, height: 50))
+        let root = try XCTUnwrap(view.attachmentLayer(id: "m"))
+        XCTAssertTrue((root.mask?.contents as AnyObject?) === image, Self.legacyBehaviors[3])
+        XCTAssertEqual(root.mask?.bounds.size, CGSize(width: 50, height: 50))
         XCTAssertNil(m.tint.mask, Self.legacyBehaviors[3])
         XCTAssertTrue(backdrop.superlayer === m.root, Self.legacyBehaviors[3])
         XCTAssertEqual(m.root.cornerRadius, 25, Self.legacyBehaviors[1])
-        let art = try layer(view, "art")
-        var p: CALayer? = art.superlayer
-        while let x = p, x !== l { p = x.superlayer }
-        XCTAssertTrue(p === l, Self.legacyBehaviors[3])
-        view.runtime.set("edge", .string(""))
-        view.updateNow()
+        let art = try XCTUnwrap(view.attachmentLayer(id: "art"))
+        for component in [l, art] {
+            var p = component.superlayer
+            while let x = p, x !== root { p = x.superlayer }
+            XCTAssertTrue(p === root, Self.legacyBehaviors[3])
+        }
+        view.setAndUpdate("edge", .string(""))
+        XCTAssertTrue(try layer(view, "m") === l)
         XCTAssertNil(l.mask, Self.legacyBehaviors[0])
+        XCTAssertEqual(view.attachmentLayers(id: "m").map(\.mask), [nil, nil])
         XCTAssertTrue((m.tint.mask?.contents as AnyObject?) === image)
         XCTAssertFalse(backdrop.superlayer === m.root)
-        view.runtime.set("edge", .string("layer"))
-        view.updateNow()
-        XCTAssertTrue((l.mask?.contents as AnyObject?) === image, Self.legacyBehaviors[3])
+        view.setAndUpdate("edge", .string("layer"))
+        XCTAssertTrue((view.attachmentLayer(id: "m")?.mask?.contents as AnyObject?) === image, Self.legacyBehaviors[3])
         XCTAssertNil(m.tint.mask)
         XCTAssertTrue(backdrop.superlayer === m.root)
     }
 
     func testRecycledMaterialReturnsToTheTemplateEdge() throws {
-        let view = try makeView("""
-        state a = true
-        VStack {
-            if a { ZStack {}.frame(width: 100, height: 40).backdrop(material: "window", edge: "material").cornerRadius(topLeading: 10).id("a") }
-            if !a { ZStack {}.frame(width: 100, height: 40).backdrop(material: "window").cornerRadius(10).id("b") }
-        }
-        """)
+        let view = try makeView(uiFixture("recycled-material"))
         let first = try XCTUnwrap(try layer(view, "a").surface?.material)
         XCTAssertNotEqual(first.root.maskedCorners, LoomCornerRadii.all)
-        view.runtime.set("a", .bool(false))
-        view.updateNow()
+        view.setAndUpdate("a", .bool(false))
         let second = try XCTUnwrap(try layer(view, "b").surface?.material)
         XCTAssertEqual(second.root.maskedCorners, LoomCornerRadii.all, Self.legacyBehaviors[4])
         XCTAssertEqual(second.root.cornerRadius, 10)

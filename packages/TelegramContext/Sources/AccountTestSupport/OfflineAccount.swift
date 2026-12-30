@@ -45,6 +45,13 @@ public struct OfflineAccount {
     public let account: Account
     public let manager: Manager
 
+    public static func drainDatabaseQueue() { Postbox.sharedQueue.sync {} }
+
+    public static func removeAccountDirectory(_ root: URL) {
+        Manager.sharedQueue.sync {}
+        Postbox.sharedQueue.sync { try? FileManager.default.removeItem(at: root) }
+    }
+
     public static func manager(at root: String, folder: String? = "accounts", isTemporary: Bool = false, useCaches: Bool = true) -> Manager {
         _ = environment
         let path = folder.map { root + "/" + $0 } ?? root
@@ -95,11 +102,11 @@ public struct OfflineAccount {
         combineLatest(media.storageBox.totalSize(), media.cacheStorageBox.totalSize()) |> map { _ in }
     }
 
-    static func first<T>(_ signal: Signal<T, NoError>) throws -> T {
+    static func first<T>(_ signal: Signal<T, NoError>, timeout: TimeInterval = 30) throws -> T {
         var value: T?
         let disposable = (signal |> take(1) |> deliverOnMainQueue).start(next: { value = $0 })
         defer { disposable.dispose() }
-        let end = Date().addingTimeInterval(30)
+        let end = Date().addingTimeInterval(timeout)
         while value == nil, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
         guard let value else { throw NotOpened() }
         return value

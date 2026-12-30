@@ -11,9 +11,7 @@ final class ZIndexTests: XCTestCase {
     }
 
     private func layer(_ view: LoomView, _ id: String) throws -> CALayer {
-        var found: Element?
-        view.runtime.root.forEachDescendant { e in if e.style.id == id { found = e } }
-        return try XCTUnwrap(try XCTUnwrap(found).renderObject as? CALayer)
+        try XCTUnwrap(view.attachmentLayer(id: id), id)
     }
 
     func testZIndexRaisesTheViewAboveItsLaterSiblingsAndDropsBack() throws {
@@ -28,14 +26,12 @@ final class ZIndexTests: XCTestCase {
         let a = try layer(view, "a"), b = try layer(view, "b"), c = try layer(view, "c")
         XCTAssertTrue(a.superlayer === b.superlayer && b.superlayer === c.superlayer)
         XCTAssertEqual(b.zPosition, 0)
-        view.runtime.set("lift", .bool(true))
-        view.updateNow()
+        view.setAndUpdate("lift", .bool(true))
         XCTAssertTrue(try layer(view, "b") === b)
         XCTAssertEqual(b.zPosition, 1)
         XCTAssertEqual(a.zPosition, 0)
         XCTAssertEqual(c.zPosition, 0)
-        view.runtime.set("lift", .bool(false))
-        view.updateNow()
+        view.setAndUpdate("lift", .bool(false))
         XCTAssertEqual(b.zPosition, 0)
     }
 
@@ -52,7 +48,7 @@ final class ZIndexTests: XCTestCase {
         } } }
         """)
         XCTAssertEqual(try layer(view, "r2").zPosition, 1)
-        XCTAssertNotNil(try layer(view, "k1").animation(forKey: "loom.kf.opacity"))
-        XCTAssertNotNil(try layer(view, "k3").animation(forKey: "loom.kf.opacity"))
+        XCTAssertNotNil(try layer(view, "k1").animation(forKey: "opacity"))
+        XCTAssertNotNil(try layer(view, "k3").animation(forKey: "opacity"))
     }
 }

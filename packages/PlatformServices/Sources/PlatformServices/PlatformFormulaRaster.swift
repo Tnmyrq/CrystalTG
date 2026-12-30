@@ -1,5 +1,6 @@
 import Foundation
 import PathRaster
+import TelegramRust
 
 extension PlatformFormulaDrawing {
     public func raster(scale: CGFloat, color: PlatformColor) -> PlatformImage? {
@@ -15,11 +16,11 @@ extension PlatformFormulaDrawing {
 
 extension OpenTypeFormulaFont {
     func raster(_ drawing: PlatformFormulaDrawing, width: Int, height: Int, scale: CGFloat, color: PlatformColor) -> PlatformImage? {
-        var canvas = FormulaCanvas(width: width, height: height, scale: scale)
+        var canvas = FormulaCanvas(width: width, height: height, scale: scale, color: color)
         do {
             for mark in drawing.marks { try canvas.draw(mark, font: self) }
         } catch { return nil }
-        guard let pixels = canvas.pixels(color) else { return nil }
+        guard let pixels = canvas.pixels() else { return nil }
         return PlatformImage(width: width, height: height, scale: scale, pixels: pixels)
     }
 }
@@ -29,22 +30,30 @@ private struct FormulaCanvas {
     private static let tolerance = 0.1
     private let height: Int, width: Int
     private let scale: CGFloat
-    private var shapes: [[PathPoint]] = []
+    private let color: PlatformColor
+    private var shapes: [[PathPoint]] = [], letters: [PlatformTextMask] = []
     private var fontSteps = 0, remainingWork = 1 << 23
 
-    init(width: Int, height: Int, scale: CGFloat) { (self.width, self.height, self.scale) = (width, height, scale) }
+    init(width: Int, height: Int, scale: CGFloat, color: PlatformColor) { (self.width, self.height, self.scale, self.color) = (width, height, scale, color) }
 
-    func pixels(_ color: PlatformColor) -> PlatformPixels? {
-        let c = color.components.map(Float.init), ink = SIMD4(c[0], c[1], c[2], 1) * c[3] * 255
-        var coverage = PathCoverage(width: width, height: height, lines: 4)
-        guard coverage.take(shapes, isEvenOdd: false) <= remainingWork / 16 else { return nil }
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        coverage.forEachRow { row, columns, values in
-            for column in columns where values[column] > 0 {
-                let pixel = ink * min(1, values[column]) + 0.5, place = (row * width + column) * 4
-                for channel in 0..<4 { bytes[place + channel] = UInt8(pixel[channel]) }
-            }
+    func pixels() -> PlatformPixels? {
+        var input = [UInt8](), points = 0, maskBytes = 0
+        guard shapes.count <= 1 << 20, letters.count <= 65_536 else { return nil }
+        for word in [width, height, remainingWork, shapes.count, letters.count] { guard let number = UInt32(exactly: word) else { return nil }; input.append(littleEndian: number) }
+        for value in color.components { input.append(littleEndian: Float(value).bitPattern) }
+        for contour in shapes {
+            points += contour.count; guard points <= 1 << 20 else { return nil }
+            input.append(littleEndian: UInt32(contour.count))
+            for point in contour { input.append(littleEndian: point.x.bitPattern); input.append(littleEndian: point.y.bitPattern) }
         }
+        for mask in letters {
+            maskBytes += mask.bytes.count
+            guard maskBytes <= 64 * 1024 * 1024, let w = UInt32(exactly: mask.width), let h = UInt32(exactly: mask.height) else { return nil }
+            input.append(littleEndian: Int64(mask.x)); input.append(littleEndian: Int64(mask.y)); input.append(littleEndian: w); input.append(littleEndian: h); input.append(littleEndian: UInt32(mask.isRGBA ? 1 : 0))
+            input.append(contentsOf: mask.bytes)
+        }
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        guard telegram_formula_raster(0, input, input.count, &bytes, bytes.count) == TELEGRAM_RUST_DONE else { return nil }
         return PlatformPixels(premultipliedRGBA: Data(bytes), colorSpace: color.space)
     }
 
@@ -58,14 +67,10 @@ private struct FormulaCanvas {
                 try paint(glyph, font: font, origin: origin, unit: unit, stretch: stretch)
             }
         case let .text(text, size, at, origin):
-            let unit = size / CGFloat(font.unitsPerEm)
-            var advance = 0
-            for scalar in text.unicodeScalars {
-                let glyph = font.glyphIndex(for: scalar)
-                guard let step = font.advance(of: glyph) else { throw Failure.invalid }
-                let point = CGPoint(x: origin.x + at.x + CGFloat(advance) * unit, y: origin.y + at.y)
-                try paint(glyph, font: font, origin: point, unit: unit, stretch: 1)
-                advance += step
+            var point = CGPoint(x: origin.x + at.x, y: origin.y + at.y)
+            guard let system = Platform.formulaText else { return _ = try paint(text, font: font, origin: point, size: size) }
+            for piece in font.pieces(of: text, with: system) {
+                point.x += piece.isForeign ? try paint(piece.text, with: system, origin: point, size: size) : try paint(piece.text, font: font, origin: point, size: size)
             }
         case let .line(from, to, thickness, round):
             var line = PathLine(try device(from)), pieces: [[PathPoint]] = []
@@ -75,6 +80,29 @@ private struct FormulaCanvas {
             _ = stroke.outline(line, tolerance: Self.tolerance, room: remainingWork / 16, into: &pieces)
             try add(pieces.map { $0.reversed() })
         }
+    }
+
+    private mutating func paint(_ text: String, font: OpenTypeFormulaFont, origin: CGPoint, size: CGFloat) throws -> CGFloat {
+        let unit = size / CGFloat(font.unitsPerEm)
+        var advance = 0
+        for scalar in text.unicodeScalars {
+            let glyph = font.glyphIndex(for: scalar)
+            guard let step = font.advance(of: glyph) else { throw Failure.invalid }
+            try paint(glyph, font: font, origin: CGPoint(x: origin.x + CGFloat(advance) * unit, y: origin.y), unit: unit, stretch: 1)
+            advance += step
+        }
+        return CGFloat(advance) * unit
+    }
+
+    private mutating func paint(_ text: String, with system: PlatformFormulaText, origin: CGPoint, size: CGFloat) throws -> CGFloat {
+        guard let baseline = Int32(exactly: try device(origin).y.rounded()).map(Int.init) else { throw Failure.invalid }
+        if let mask = system.mask(of: text, size: size, scale: scale, x: origin.x, color: color) {
+            guard mask.bytes.count == mask.width * mask.height * (mask.isRGBA ? 4 : 1) else { throw Failure.invalid }
+            remainingWork -= mask.bytes.count / 8
+            guard remainingWork >= 0 else { throw Failure.tooComplex }
+            letters.append(PlatformTextMask(x: mask.x, y: baseline + mask.y, width: mask.width, height: mask.height, bytes: mask.bytes, isRGBA: mask.isRGBA))
+        }
+        return system.width(of: text, size: size)
     }
 
     private func device(_ point: CGPoint) throws -> PathPoint {

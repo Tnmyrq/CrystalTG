@@ -9,7 +9,6 @@ import InputDataUI
 import WalletContext
 import LoomCore
 import LoomTelegram
-import Postbox
 import LoomUI
 
 @available(macOS 10.15, *)
@@ -44,7 +43,7 @@ public final class WalletCollectibleAssets: LoomScreenLibrary {
     let statePromise: ValuePromise<WalletCollectibleDetailsState>
     let stateValue: Atomic<WalletCollectibleDetailsState>
     private let paymentObserver = MetaDisposable()
-    private var usernameSelection: (address: String, name: String, previous: PeerId?, peers: [PeerId], bots: Set<PeerId>, botAllowed: Bool)?
+    private var usernameSelection: (address: String, name: String, previous: EnginePeer.Id?, peers: [EnginePeer.Id], bots: Set<EnginePeer.Id>, botAllowed: Bool)?
     let disposables = DisposableSet()
     let loadMoreDisposable = MetaDisposable()
     private let usernameLookup = MetaDisposable()
@@ -408,7 +407,7 @@ extension WalletCollectibleAssets {
     static func confirmBinding(_ call: LoomCall, target: String, amount: Int64, cost: Int64, rates: Value, window: PlatformWindow, completion: @escaping (Bool) -> Void) {
         guard let view = call.origin as? LoomView,
               view.handle("usernameBinding", [.string(target), .int(Int(amount)), .int(Int(cost)), rates]),
-              let spec = view.runtime.value(of: "bindingAlert"), spec != .null else { return completion(false) }
+              let spec = view.value(of: "bindingAlert"), spec != .null else { return completion(false) }
         LoomAsk.present(for: window, spec: spec, appName: "Telegram", images: view.images) { completion(LoomAskAnswer($0).ok) }
     }
 

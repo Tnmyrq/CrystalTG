@@ -7,8 +7,8 @@ import LoomTelegram
 final class StepSliderTests: XCTestCase {
     private final class Sink: LoomRuntimeDelegate {
         var events: [(String, [Value])] = []
-        func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) { events.append((name, args)) }
-        func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {}
+        func loomRuntime(_ runtime: LoomRustSession, emitted name: String, args: [Value]) { events.append((name, args)) }
+        func loomRuntimeNeedsFlush(_ runtime: LoomRustSession) {}
     }
 
     private func sliders(_ root: Element) -> [Element] {
@@ -28,7 +28,7 @@ final class StepSliderTests: XCTestCase {
         let doc = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram)
         XCTAssertEqual(try Document(data: doc.encoded()), doc)
         let sink = Sink()
-        let rt = LoomRuntime(document: doc)
+        let rt = LoomRustSession(document: doc)
         rt.delegate = sink
         _ = rt.flush()
         let found = sliders(rt.root)
@@ -40,7 +40,7 @@ final class StepSliderTests: XCTestCase {
         XCTAssertEqual(found[1].style.markers, .list([.int(11), .int(15)]))
         XCTAssertEqual(found[0].style.padding, Insets(top: 12, leading: 14, bottom: 12, trailing: 14))
 
-        LayoutEngine(measurer: FixedMeasurer()).layout(rt.root, in: CGSize(width: 400, height: 600))
+        FixedMeasurer().layout(rt, in: CGSize(width: 400, height: 600))
         XCTAssertEqual(found[0].frame.height, 70)
         XCTAssertEqual(found[1].frame.height, 40)
         XCTAssertEqual(found[0].frame.width, 360)
@@ -67,7 +67,7 @@ final class StepSliderTests: XCTestCase {
         """
         let doc = try LoomCompiler.compile(source)
         let sink = Sink()
-        let rt = LoomRuntime(document: doc)
+        let rt = LoomRustSession(document: doc)
         rt.delegate = sink
         _ = rt.flush()
         var toggles: [Element] = []

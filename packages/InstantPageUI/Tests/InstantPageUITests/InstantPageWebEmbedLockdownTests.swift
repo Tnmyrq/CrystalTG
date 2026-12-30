@@ -3,7 +3,6 @@ import Foundation
 import PlatformServices
 import InAppSettings
 import LoomCore
-import Postbox
 import TelegramCore
 @testable import LockdownMode
 import InstantPageDocument
@@ -64,13 +63,13 @@ final class InstantPageWebEmbedLockdownTests: XCTestCase {
         let page = InstantPage(blocks: [
             .webEmbed(url: "https://example.com", html: nil, dimensions: nil, caption: InstantPageCaption(text: .empty, credit: .empty), stretchToWidth: false, allowScrolling: true, coverId: nil)
         ], media: [:], isComplete: true, rtl: false, url: "", views: nil)
-        return InstantPageSource(page: page, webPage: TelegramMediaWebpage(webpageId: MediaId(namespace: 0, id: 0), content: .Pending(0, nil)))
+        return InstantPageSource(page: page, webPage: TelegramMediaWebpage(webpageId: EngineMedia.Id(namespace: 0, id: 0), content: .Pending(0, nil)))
     }
 
     func testWebEmbedKeepsItsElementOnlyWhileTheKeyMatches() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "instantPage.article", withExtension: "loomb", subdirectory: "Loom"))
         let document = try Document(data: Data(contentsOf: url), limits: .bundled)
-        let runtime = LoomRuntime(document: document, environment: DefaultEnvironment(), lazy: false, trust: .app)
+        let runtime = LoomRustSession(document: document, environment: DefaultEnvironment(), lazy: false, trust: .app)
         func media(_ key: String, height: Int) throws -> Element {
             runtime.set("doc", .record(["blocks": .list([.record([
                 "id": "b0", "kind": "media", "block": "media", "upper": "", "index": 0, "count": 1, "path": .list([]), "caption": .list([]), "credit": .list([]),
@@ -115,7 +114,7 @@ final class InstantPageWebEmbedLockdownTests: XCTestCase {
         let environment = DefaultEnvironment(strings: ["Lockdown.Blocked.WebEmbeds": message])
         let pageTheme = instantPageThemeForType(.light, settings: InstantViewAppearance.defaultSettings)
         for (page, expected) in [(blocked, [message]), (allowed, [])] {
-            let runtime = LoomRuntime(document: document, environment: environment, initialState: ["doc": .record(LoomRecord(page.document(theme: pageTheme, ring: .black)))], lazy: false, trust: .app)
+            let runtime = LoomRustSession(document: document, environment: environment, initialState: ["doc": .record(LoomRecord(page.document(theme: pageTheme, ring: .black)))], lazy: false, trust: .app)
             _ = runtime.flush()
             var texts: [String] = []
             runtime.root.forEachDescendant { element in

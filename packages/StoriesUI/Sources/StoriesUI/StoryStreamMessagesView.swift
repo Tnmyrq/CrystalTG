@@ -4,12 +4,11 @@ import Foundation
 import Colors; import FoundationUtils
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import TelegramContext
 import TelegramTheme
 import TelegramUtils
 import Strings
-import InlineStickerLayer
+import InlineText
 import InputDataUI
 import InputTextView
 import InputView
@@ -141,13 +140,10 @@ final class StoryStreamMessages {
 
     private func applyContentFilter() {
         let loom = screen.view
-        let filter = presentation.contentFilter
-        let contentFilter: LoomHostTextContentFilter? = filter.isIdentity ? nil : .init(id: filter, applyBGRA: filter.applyBGRA)
-        guard loom.theme.hostTextContentFilter?.id != contentFilter?.id else { return }
-        var theme = loom.theme
-        theme.hostTextContentFilter = contentFilter
+        let filter = presentation.hostTextContentFilter
+        guard loom.theme.hostTextContentFilter?.id != filter?.id else { return }
         loom.performPresentationUpdate {
-            loom.theme = theme
+            loom.theme.hostTextContentFilter = filter
             loom.updateNow()
         }
     }
@@ -191,7 +187,7 @@ final class StoryStreamMessages {
         ])
         let items = LoomMenuHost.items(StoryViewerLoomMenus.name, bundle: .module, data: data, handler: "message", custom: { fields in
             guard fields["custom"]?.text == "avatar", let peer = message.author,
-                  let item = AppActions.perform(.featureMakeGroupCallAvatarMenuItem, context, peer._asPeer()) ?? nil else { return [] }
+                  let item = AppActions.perform(.featureMakeGroupCallAvatarMenuItem, context, peer) ?? nil else { return [] }
             return [item]
         }) { [weak self, weak arguments] action in
             switch action.text {

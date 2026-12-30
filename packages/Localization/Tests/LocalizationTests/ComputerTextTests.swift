@@ -39,7 +39,7 @@ final class ComputerTextTests: XCTestCase {
     }
 
     func testATranslatedButtonNamesTheFolderAndNotFinder() throws {
-        try load(try english())
+        try load(try englishCatalog())
         let german = ["Messages.File.State.Local": "Im Finder anzeigen", "SavedAs.ModalOk": "Gesichert! [Im Finder anzeigen]()", "Gallery.Context.Alert.Downloaded": "Geladen. [Im Finder anzeigen](finder)", "AppDelegate.ShowFolder": "Ordner anzeigen"]
         XCTAssertEqual(text("Messages.File.State.Local", german), "Ordner anzeigen")
         XCTAssertEqual(text("SavedAs.ModalOk", german), "Gesichert! [Ordner anzeigen]()")
@@ -47,6 +47,15 @@ final class ComputerTextTests: XCTestCase {
         XCTAssertEqual(text("Messages.File.State.Local", german, computer: false), "Im Finder anzeigen")
         XCTAssertEqual(text("Messages.File.State.Local", ["Messages.File.State.Local": "Im Finder anzeigen"]), "Im Finder anzeigen")
         XCTAssertEqual(text("Messages.File.State.Local", [:], second: german), "Ordner anzeigen")
+    }
+
+    func testATranslatedTextNamesTheSiteForTheComputer() throws {
+        try load(try englishCatalog())
+        for key in ["Chat.Message.Unsupported", "CrashRecovery.FailedDetail", "CrashRecovery.OpenWebsite", "CrashRecovery.WebsiteDetail", "CrashRecovery.WebsiteLink"] {
+            let german = [key: "Von macos.telegram.org laden"]
+            XCTAssertEqual(text(key, german), "Von desktop.telegram.org laden", key)
+            XCTAssertEqual(text(key, german, computer: false), german[key], key)
+        }
     }
 
     func testTheMacKeepsItsTexts() {
@@ -60,14 +69,8 @@ final class ComputerTextTests: XCTestCase {
         XCTAssertNil(text("Test.Missing", [:]))
     }
 
-    private func english() throws -> [String: String] {
-        let root = (0 ..< 5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
-        let data = try Data(contentsOf: root.appendingPathComponent("Telegram-Mac/en.lproj/Localizable.strings"))
-        return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: String])
-    }
-
     func testATextWithTheWordsAndKeysOfTheMacHasItsOwn() throws {
-        let catalog = try english(), words = "\\b(Option click|Macs?|macOS|Dock|Finder|Safari|Keychain|Touch ID|App ?Store|System Settings)\\b|iCloud|macos\\.telegram|⌘.*⌃|⌃.*⌘"
+        let catalog = try englishCatalog(), words = "\\b(Option click|Macs?|macOS|Dock|Finder|Safari|Keychain|Touch ID|App ?Store|System Settings)\\b|iCloud|macos\\.telegram|⌘.*⌃|⌃.*⌘"
         let shownOnlyThere = ["AIAssistant.", "AIFloating.", "AppDelegate.", "AppIcon", "Appearance.CloudTheme.Unsupported", "Appearance.Skin.Version", "Chat.EmptyPeerItem.AssistantPrivacy", "ChatExportHtmlActions.", "ColdStart.ShareExtension.", "CrashRecovery.AppStore", "CrashRecovery.OpenAppStore", "Deprecated.", "Dictator.", "DownloadStart", "LiteMode.Key.liquidGlass.", "LiveLocation", "LocalAgent.", "LocalWebWidget.", "LoomDeveloper.", "MacLocationActions.", "Plugins.Panel.Dock", "Plugins.RequiresNewerMacOS", "RecognizeTextActions.", "ScreenshotActions.", "Star.List.Transaction.AppStore", "Storage.Actions."]
         let named = catalog.filter { $0.value.range(of: words, options: .regularExpression) != nil }.keys
         XCTAssertEqual(named.filter { key in catalog[key + "_computer"] == nil && !shownOnlyThere.contains { key.hasPrefix($0) } }.sorted(), [])
@@ -75,7 +78,7 @@ final class ComputerTextTests: XCTestCase {
     }
 
     func testEveryOwnTextBelongsToATextOfTheMac() throws {
-        let catalog = try english()
+        let catalog = try englishCatalog()
         let own = catalog.filter { $0.key.hasSuffix("_computer") }
         XCTAssertFalse(own.isEmpty)
         for (key, value) in own {

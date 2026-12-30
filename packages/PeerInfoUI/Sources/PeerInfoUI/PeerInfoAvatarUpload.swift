@@ -2,7 +2,6 @@ import LoomCore; import FeatureNavigation; import PlatformServices
 import Foundation
 import ImageDecodeXPC
 import InputDataUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -83,6 +82,7 @@ extension PeerInfoManagedArguments {
         _ makeSignal: (@escaping (LoomPixelImage?) -> Void) -> Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError>
     ) {
         manageStep?(.changePhoto)
+        let notice = self.notice
         let clear: () -> Void = { [weak self] in self?.updateAvatarPreview { _ in nil } }
         let cancel: () -> Void = { [weak self] in
             self?.updatePhotoDisposable.set(nil)
@@ -101,7 +101,10 @@ extension PeerInfoManagedArguments {
             case .complete:
                 if clearsOnValue { clear() }
             }
-        }, error: { _ in clear() }, completed: clear))
+        }, error: { _ in
+            clear()
+            notice("error", [])
+        }, completed: clear))
     }
 }
 

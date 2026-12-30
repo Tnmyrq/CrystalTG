@@ -4,17 +4,16 @@ import LoomCompiler
 import LoomCore
 import LoomTelegram
 import LoomUI
-import Postbox
 import TelegramCore
 import XCTest
 @testable import NewsUI
 
 final class NewsTelemetryTests: XCTestCase {
-    private func message(_ id: Int32, channel: Int64 = 77) -> MessageId { MessageId(peerId: PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(channel)), namespace: Namespaces.Message.Cloud, id: id) }
+    private func message(_ id: Int32, channel: Int64 = 77) -> EngineMessage.Id { EngineMessage.Id(peerId: EnginePeer.Id(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(channel)), namespace: Namespaces.Message.Cloud, id: id) }
 
     func testTheFeedIsCutAtItsTopCornersOnlyWhereThePageDoesNotFillTheScreen() throws {
         for fillsScreen in [true, false] {
-            let runtime = LoomRuntime(document: try LoomScreenSource.bundled(id: "news.home", bundle: .module).bundledDocument(), initialState: ["width": 330, "height": 700, "modernChrome": true, "fillsScreen": .bool(fillsScreen)], libraries: LoomTelegramLibraries.registry(), trust: .app)
+            let runtime = LoomRustSession(document: try LoomScreenSource.bundled(id: "news.home", bundle: .module).bundledDocument(), initialState: ["width": 330, "height": 700, "modernChrome": true, "fillsScreen": .bool(fillsScreen)], libraries: LoomTelegramLibraries.registry(), trust: .app)
             _ = runtime.flush()
             var corner: CGFloat?
             runtime.root.forEachDescendant { if $0.style.id == "feedPages" { corner = LoomCornerGeometry($0.style.corners, fallback: $0.style.cornerRadius)?.topLeading } }
@@ -56,7 +55,7 @@ final class NewsTelemetryTests: XCTestCase {
             slot.updateNow()
         }
         update(response: 551, recommendation: 551)
-        let first = try XCTUnwrap(slot.element(id: "news_post_native_5").flatMap { slot.nativeView(for: $0) })
+        let first = try XCTUnwrap(slot.placement(id: "news_post_native_5")?.nativeView)
         XCTAssertEqual(first.frame, crop)
         #if os(macOS)
         XCTAssertNotNil(first.layer?.mask)

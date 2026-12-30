@@ -1,22 +1,21 @@
 import Foundation
 import FoundationUtils
-import Postbox
 import TelegramCore
 
 private func cacheDimensions(_ size: CGSize) -> String {
     "\(Int(size.width))x\(Int(size.height))"
 }
 
-private protocol EquatableCachedRepresentation: CachedMediaResourceRepresentation, Equatable {}
+private protocol EquatableCachedRepresentation: EngineMediaResourceRepresentation, Equatable {}
 
 extension EquatableCachedRepresentation {
-    public var keepDuration: CachedMediaRepresentationKeepDuration { .general }
-    public func isEqual(to other: CachedMediaResourceRepresentation) -> Bool {
+    public var keepDuration: EngineCachedMediaRepresentationKeepDuration { .general }
+    public func isEqual(to other: EngineRawCachedMediaResourceRepresentation) -> Bool {
         (other as? Self) == self
     }
 }
 
-public struct CachedStickerAJpegRepresentation: EquatableCachedRepresentation {
+public struct CachedStickerAJpegRepresentation: EquatableCachedRepresentation, EngineMediaResourceRepresentation {
     public let size: CGSize?
     public var uniqueId: String { size.map { "sticker-v3-png-\(cacheDimensions($0))" } ?? "sticker-v3-png" }
     public init(size: CGSize?) { self.size = size }
@@ -45,7 +44,7 @@ public struct CachedBlurredWallpaperRepresentation: EquatableCachedRepresentatio
     public init() {}
 }
 
-public struct CachedAnimatedStickerRepresentation: EquatableCachedRepresentation {
+public struct CachedAnimatedStickerRepresentation: EquatableCachedRepresentation, EngineMediaResourceRepresentation {
     public let thumb: Bool
     public let size: NSSize
     public let fitzModifier: Int32?

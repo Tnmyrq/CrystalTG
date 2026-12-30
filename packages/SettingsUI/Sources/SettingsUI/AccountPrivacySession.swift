@@ -8,7 +8,9 @@ import Postbox
 import InAppSettings
 import TelegramTheme
 import TelegramContext
+import TelegramUtils
 import InputDataUI
+import LockdownDialogs
 import LoomCore
 import LoomUI
 import LoomTelegram
@@ -30,10 +32,14 @@ public final class AccountPrivacySession: LoomBoundLibrary, LoomPageBackend {
         case let .setAccountTimeout(seconds):
             backend.privacyChanges.send(backend.engine.privacy.updateAccountRemovalTimeout(timeout: Int32(seconds)), as: "accountTimeout", for: ["accountTimeout"])
             context.privacyStore?.updatePrivacySettings { $0.accountRemovalTimeout = Int32(seconds) }
+        case let .setSecretPreview(on): FastSettings.setSecretChatWebPreviewAvailable(for: context.account.id.int64, value: on)
+        case let .setSuggestions(enabled): _ = (context.engine.peers.updateRecentPeersEnabled(enabled: enabled) |> then(enabled ? (context.engine.peers.managedUpdatedRecentPeers() |> take(1)) : Signal<Void, NoError>.complete())).start()
         default: return false
         }
         return true
     }
+
+    public func write(_ write: LoomWriteRequest, _ call: LoomCall, _ backend: LoomAppDataAccountBackend) -> Bool { guard case .clearDrafts = write.fields else { return false }; backend.complete(call, context.engine.messages.clearCloudDraftsInteractively()); return true }
 
     private func open(_ call: LoomCall, name: String) {
         let context = self.context, screen = call.ownerScreen
@@ -87,11 +93,10 @@ public final class AccountPrivacySession: LoomBoundLibrary, LoomPageBackend {
 
     public init?(_ arguments: LoomScreenArguments) {
         guard let context = arguments.context else { return nil }
-        let initialSettings: AccountPrivacySettings? = arguments.native("initialSettings"), twoStep: TwoStepVeriticationAccessConfiguration? = arguments.native("twoStep")
         self.context = context
-        self.initialSettings = initialSettings
-        self.twoStepCurrent = twoStep
-        self.twoStep.set(.single(twoStep))
+        self.initialSettings = arguments.native("initialSettings")
+        self.twoStepCurrent = arguments.native("twoStep")
+        self.twoStep.set(.single(twoStepCurrent))
         context.privacyStore?.refreshPrivacy()
         reloadPasskeys()
     }
@@ -107,11 +112,6 @@ public final class AccountPrivacySession: LoomBoundLibrary, LoomPageBackend {
         Self.record(loaded: false, context: context, content: nil, privacy: initialSettings, webSessions: 0,
                     recentPeers: .disabled, twoStep: twoStepCurrent, hasPasscode: context.sharedContext.appEncryptionValue.hasPasscode(),
                     blocked: nil, loginEmail: nil, passkeys: nil)
-    }
-
-    private struct SecuritySummary: Encodable {
-        let sessions: Int
-        let firstPasskeyName: String?
     }
 
     private var state: Signal<Value, NoError> {
@@ -130,11 +130,7 @@ public final class AccountPrivacySession: LoomBoundLibrary, LoomPageBackend {
         return combineLatest(queue: .mainQueue(), contentConfiguration, appearanceSignal, context.privacy, webSessions, account, sessions)
         |> map { content, _, privacy, webSessions, account, sessions -> Value in
             let (recentPeers, twoStep, passcode, blocked, loginEmail, passkeys) = account
-            let hasPasscode: Bool
-            switch passcode.data {
-            case .none: hasPasscode = false
-            default: hasPasscode = context.sharedContext.appEncryptionValue.hasPasscode()
-            }
+            let hasPasscode = passcode.data.isLockable && context.sharedContext.appEncryptionValue.hasPasscode()
             return Self.record(loaded: true, context: context, content: content, privacy: privacy, webSessions: webSessions, recentPeers: recentPeers, twoStep: twoStep, hasPasscode: hasPasscode, blocked: blocked, loginEmail: loginEmail, passkeys: passkeys, passkeyOptions: passkeyOptions, sessions: sessions)
         }
     }
@@ -145,10 +141,7 @@ public final class AccountPrivacySession: LoomBoundLibrary, LoomPageBackend {
         case .some(.notSet): .bool(false)
         case .none: .null
         }
-        let recentPeersEnabled: Bool = switch recentPeers {
-        case .disabled: false
-        case .peers: true
-        }
+        let recentPeersEnabled = if case .peers = recentPeers { true } else { false }
         #if APP_STORE
         let appStore = true
         #else
@@ -159,7 +152,7 @@ public final class AccountPrivacySession: LoomBoundLibrary, LoomPageBackend {
             "twoStepSet": twoStepSet,
             "appStore": .bool(appStore),
             "passkeyOptions": passkeyOptions,
-            "security": (try? LoomValueEncoder.encode(SecuritySummary(sessions: sessions, firstPasskeyName: passkeys?.first?.name))) ?? .null,
+            "security": ["sessions": .int(sessions), "firstPasskeyName": passkeys?.first.map { .string($0.name) } ?? .null],
             "passkeyCount": passkeys.map { .int($0.count) } ?? .null,
             "passcode": .bool(hasPasscode),
             "blocked": blocked.map(Value.int) ?? .null,
@@ -216,18 +209,43 @@ final class PrivacyFollowUpPage: LoomBoundLibrary, LoomPageBackend {
         self.context = context
     }
 
+    func perform(_ action: LoomActionRequest, _ call: LoomCall, _ backend: LoomAppDataAccountBackend) -> Bool {
+        guard context.account === backend.engine.account else { return false }
+        if case .deleteHiddenSpace = action.fields { if call.ownerScreen?.screenId == "hiddenchats.phrase", HiddenChatsContext.context(for: context.account).isPrivate { HiddenChatsEntry.shared.deleteCurrentSpace?(context.account) }; return true }
+        guard case let .setDefaultTimer(seconds) = action.fields else { return false }
+        if let timeout = Int32(exactly: seconds) { backend.privacyChanges.send(backend.engine.privacy.updateGlobalMessageRemovalTimeout(timeout: timeout == 0 ? nil : timeout), as: "globalTimer", for: ["globalTimer"]) }
+        return true
+    }
+
     func write(_ write: LoomWriteRequest, _ call: LoomCall, _ backend: LoomAppDataAccountBackend) -> Bool {
         guard context.account === backend.engine.account else { return false }
         let engine = backend.engine
         switch write.fields {
+        case .hiddenSpaceOpen:
+            call.reply(.bool(HiddenChatsContext.context(for: context.account).isPrivate))
+        case .checkHiddenPhrase, .saveHiddenPhrase:
+            let change: Bool? = if case let .saveHiddenPhrase(change) = write.fields { change } else { nil }
+            if change != nil { call.waiveTimeout() }
+            let done: (String) -> Void = { result in
+                if change == nil { call.reply(.string(result)) } else if result == "ok" { call.reply() } else { call.fail(.string(result)) }
+            }
+            guard call.ownerScreen?.screenId == "hiddenchats.phrase" else { done("unavailable"); return true }
+            let view = call.origin as? LoomView
+            HiddenChatsEntry.shared.updatePhrase(account: context.account, phrase: view?.secretField("hiddenchats.phrase").text ?? "",
+                                                 repeated: view?.secretField("hiddenchats.repeat").text ?? "", change: change, reply: done)
+        case let .clearHistory(peerId, everyone):
+            let forEveryone = everyone == true, window = context.window, clear = localizedString("PeerInfo.Confirm.Clear")
+            backend.whenClearable(peerId, forEveryone: forEveryone, call) { id, title in
+                confirmLockdownDestructiveAction(for: window, title: clear, information: title, action: clear) { authorized in
+                    guard authorized else { return call.fail("denied") }
+                    _ = engine.messages.clearHistoryInteractively(peerId: id, threadId: nil, type: forEveryone ? .forEveryone : .forLocalPeer).startStandalone()
+                    call.reply()
+                }
+            }
         case let .applyTimer(seconds):
             guard let timeout = Int32(exactly: seconds) else { call.reply(false); return true }
             call.waiveTimeout()
-            let share = AutoremoveChats(context, timeout: timeout) { ids in
-                _ = engine.peers.setChatMessageAutoremoveTimeouts(peerIds: ids, timeout: timeout).startStandalone()
-                DispatchQueue.main.async { call.reply(true) }
-            }
-            LoomScreens.present("share.modal", context: context, native: ["share": share], window: context.window)
+            LoomScreens.present("share.modal", context: context, native: ["share": AutoremoveChats(context, timeout: timeout, call: call)], window: context.window)
         case .verifyAge:
             let bot = engine.data.get(TelegramEngine.EngineData.Item.Configuration.App()) |> castError(String.self) |> mapToSignal { config -> Signal<EnginePeer, String> in
                 guard let name = config.data?["verify_age_bot_username"] as? String, !name.isEmpty else { return .fail("failed") }
@@ -247,23 +265,33 @@ final class PrivacyFollowUpPage: LoomBoundLibrary, LoomPageBackend {
     }
 }
 
-private final class AutoremoveChats: ShareObject, ShareAutoDeletionPicker {
-    private let picked: ([PeerId]) -> Void
+private final class AutoremoveChats: ShareChatPicker, ShareAutoDeletionPicker {
+    private let call: LoomCall
+    private var refused: [String] = []
     let autoDeletionTimeout: Int32
 
-    init(_ context: any AccountContextProtocol, timeout: Int32, picked: @escaping ([PeerId]) -> Void) {
-        autoDeletionTimeout = timeout
-        self.picked = picked
+    init(_ context: any AccountContextProtocol, timeout: Int32, call: LoomCall) {
+        (autoDeletionTimeout, self.call) = (timeout, call)
         super.init(context)
     }
 
-    override var hasCaptionView: Bool { false }
-    override var blockCaptionView: Bool { true }
-    override var hasFolders: Bool { false }
     override var alwaysEnableDone: Bool { true }
-    override func perform(to peerIds: [PeerId], threadId _: Int64?, comment _: ChatTextInputState? = nil, sendPaidMessageStars _: [PeerId: StarsAmount] = [:]) -> Signal<Never, String> {
-        picked(peerIds)
-        return .complete()
+    override var successText: String { refused.isEmpty ? super.successText : "" }
+    override func perform(to peerIds: [EnginePeer.Id], threadId _: Int64?, comment _: ChatTextInputState? = nil, sendPaidMessageStars _: [EnginePeer.Id: StarsAmount] = [:]) -> Signal<Never, String> {
+        let answers = peerIds.map { [engine = context.engine, me = context.peerId, autoDeletionTimeout] id -> Signal<String?, NoError> in
+            engine.setAutoremove(autoDeletionTimeout, in: id) |> map { _ -> String? in } |> then(.single(nil)) |> `catch` { _ in
+                engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: id)) |> map { $0?._asPeer().chatTitle(for: me) ?? "" }
+            }
+        }
+        return Signal { [self] picker in
+            _ = combineLatest(queue: .mainQueue(), answers).start(next: { [self] in
+                refused = $0.compactMap { $0 }
+                picker.putCompletion()
+                call.reply(.bool(refused.isEmpty && !peerIds.isEmpty))
+                if !refused.isEmpty { LoomAppUI.info(L.unscoped.unknownError, title: refused.joined(separator: ", "), for: context.window) }
+            })
+            return EmptyDisposable
+        }
     }
-    override func possibilityPerformTo(_ peer: Peer) -> Bool { !peer.isSecretChat && !peer.isBot && (peer.isUser || peer.groupAccess.canEditGroupInfo) }
+    override func possibilityPerformTo(_ peer: Peer) -> Bool { peer.id != context.peerId && peer.id != repliesPeerId && !peer.isSecretChat && !peer.isBot && (peer.isUser || peer.groupAccess.canEditGroupInfo) }
 }

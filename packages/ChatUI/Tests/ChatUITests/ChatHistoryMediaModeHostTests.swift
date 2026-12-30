@@ -1,25 +1,16 @@
-import BuildConfig
 import Foundation
 import ChatCore
-import ChatHeaderPanels
 import ChatHistoryModel
-@testable import ChatInputPanel
 import ChatModeTypes
-import ColorPalette
 import ChatMessageContent
 import TelegramMedia
 import HostedRows
-import InAppSettings
-@testable import InlineStickerLayer
-@testable import InlineStickers
 import InputDataUI
 import InstantPageRendering
-import Localization
 import LoomCore; import LoomUI
 import Postbox; import SwiftSignalKit
 import TelegramContext; import TelegramCore; import TelegramTheme; import TelegramUtils
 import FoundationUtils; import Colors
-import InputView
 import XCTest
 @testable import ChatUI
 
@@ -33,25 +24,25 @@ extension ChatHistoryMediaModeTests {
         let webpage = TelegramMediaWebpage(webpageId: MediaId(namespace: 0, id: 0), content: .Pending(0, nil))
         let articleMedia = InstantPageMedia(index: 7, media: webpage, webpage: webpage, url: nil, caption: nil, credit: nil)
         let size = NSSize(width: 320, height: 180)
-        let pager = try XCTUnwrap(ArticleSlides.make(frame: CGRect(origin: .zero, size: size)))
-        let slider = try XCTUnwrap(ArticleSlides.of(pager))
+        let pager = try XCTUnwrap(ArticleSlides.make(frame: CGRect(origin: .zero, size: size))), slider = try XCTUnwrap(ArticleSlides.of(pager))
         let installed = ChatMessageContentHooks.makeMediaView
         var created: [ChatLoomMediaView] = []
         let makeMediaView: (CGRect) -> (any ChatMediaHostView)? = { frame in
-            guard let media = ChatLoomMediaView(frame: frame) else { return nil }
-            created.append(media); return media
+            ChatLoomMediaView(frame: frame).map { created.append($0); return $0 }
         }
         ChatMessageContentHooks.makeMediaView = makeMediaView
         defer { slider.clean(); ChatMessageContentHooks.makeMediaView = installed }
 
         func configure() {
-            slider.configure(medias: [articleMedia], context: context, config: { media, _, _, _ in (parent, ChatMediaLayoutParameters(presentation: .Empty, media: media, automaticDownload: false)) }, size: size)
+            slider.configure(medias: [articleMedia], context: context, config: { media, _, _, _ in (EngineMessage(parent), ChatMediaLayoutParameters(presentation: .Empty, media: media._asMedia(), automaticDownload: false)) }, size: size)
         }
-        func mountedMedia() -> LoomPlatformView? {
-            var mounted: LoomPlatformView?
-            pager.runtime.root.forEachDescendant { if $0.style.image == "articleSlide:7" { mounted = pager.nativeView(for: $0) } }
-            return mounted
+        let makeSlide = try XCTUnwrap(pager.media)
+        var slide: Element?
+        pager.media = { element, send in
+            if element.style.image == "articleSlide:7" { slide = element }
+            return makeSlide(element, send)
         }
+        func mountedMedia() -> LoomPlatformView? { slide.flatMap { pager.nativeView(for: $0) } }
         configure()
         let media = try XCTUnwrap(created.first)
         XCTAssertTrue(mountedMedia() === media.view && media.view.frame.size == size && pager.currentMediaIndex == 7)
@@ -72,9 +63,7 @@ extension ChatHistoryMediaModeTests {
         defer { ChatHistoryUIHooks.wallet = wallet }
         context.reactions.installAvailable(AvailableReactions(hash: 0, reactions: []))
         let peer = user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), name: "Recipient"), author = user(context.peerId, name: "Sender")
-        let seeded = expectation(description: "seed")
-        let seed = context.account.postbox.transaction { $0.updatePeersInternal([author, peer], update: { _, u in u }) }.start(completed: { seeded.fulfill() })
-        wait(for: [seeded], timeout: 5); seed.dispose()
+        run(context.account.postbox) { $0.updatePeersInternal([author, peer], update: { _, u in u }) }
 
         let interaction = ChatInteraction(chatLocation: .peer(peer.id), context: context, mode: .history)
         let reaction = ReactionsMessageAttribute(canViewList: true, isTags: false, reactions: [.init(value: .custom(1), count: 1, chosenOrder: 0)], recentPeers: [], topPeers: [])

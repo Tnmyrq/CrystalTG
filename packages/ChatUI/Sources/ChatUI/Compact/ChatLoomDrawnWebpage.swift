@@ -1,10 +1,7 @@
-import ChatMessageContent
-import ChatCore
 import InlineStickerLayer
 import Foundation; import InputTextView
 import LoomCore
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -111,8 +108,8 @@ enum ChatLoomDrawnWebpage {
         return name
     }
 
-    static func messageToken(_ message: Message) -> String {
-        ChatLoomVisualBubble.identity(message.id)
+    static func messageToken(_ id: EngineMessage.Id) -> String {
+        ChatLoomVisualBubble.identity(id)
     }
 
     static func argumentsToken(_ arguments: TransformImageArguments) -> String {
@@ -120,7 +117,7 @@ enum ChatLoomDrawnWebpage {
         return "\(arguments.imageSize.width)x\(arguments.imageSize.height)_\(arguments.boundingSize.width)x\(arguments.boundingSize.height)_\(c.topLeft),\(c.topRight),\(c.bottomLeft),\(c.bottomRight)_\(arguments.resizeMode)_\(String(describing: arguments.emptyColor))"
     }
 
-    static func mediaToken(_ id: MediaId?) -> String? {
+    static func mediaToken(_ id: EngineMedia.Id?) -> String? {
         id.map { "\($0.namespace)_\($0.id)" }
     }
 
@@ -161,7 +158,7 @@ enum ChatLoomDrawnWebpage {
 
     static func imageOrigin(_ layout: WPLayout, size: NSSize) -> CGPoint {
         guard layout.textCutout == nil else {
-            return CGPoint(x: LoomView.interfaceRightToLeft ? 0 : layout.contentRect.width - size.width, y: layout.imageInsets.top)
+            return CGPoint(x: layout.contentRect.width - size.width, y: layout.imageInsets.top)
         }
         return CGPoint(x: 0, y: layout.textLayout.map { $0.layoutSize.height + layout.imageInsets.top } ?? 0)
     }
@@ -259,7 +256,7 @@ extension ChatLoomDrawnWebpage {
     }
 }
 
-final class ChatLoomDrawnWebpageEmojiLayer: LoomHostedArtwork {
+final class ChatLoomDrawnWebpageEmojiLayer: LoomSlotArtwork {
     private let fileId: Int64
     private weak var context: (any AccountContextProtocol)?
     private var sticker: InlineStickerItemLayer?
@@ -270,7 +267,7 @@ final class ChatLoomDrawnWebpageEmojiLayer: LoomHostedArtwork {
         super.init()
     }
 
-    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
+    override func arrangeSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, theme: LoomTheme) {
         guard size.width > 0, size.height > 0, sticker?.size != size, let context else { return }
         sticker?.removeFromSuperlayer()
         let sticker = InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext,

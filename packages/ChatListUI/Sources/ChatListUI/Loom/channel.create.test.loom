@@ -41,6 +41,18 @@ test "a channel needs more than spaces and at most 128 letters" {
     expectCall("peers.createChannel", count: 0)
 }
 
+test "the channel counter counts the name Next accepts" {
+    scenario("empty")
+    set(name: "abcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefg")
+    expect(element("nameCounter").text == "1")
+    set(name: " " + name + "👩‍🚀 ")
+    expect(!element("nameCounter").exists)
+    set(name: trim(name) + "x")
+    expect(element("nameCounter").text == "-1")
+    handle("done")
+    expectCall("ui.shake", args: ["name"], count: 1)
+}
+
 test "a channel's name loses the spaces around it" {
     set(name: " abcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefgh ", about: "")
     handle("done")
@@ -63,7 +75,7 @@ test "the new channel keeps its name, description and photo until Next finishes"
     type("about", " More")
     handle("photoMenu", args: ["remove"])
     handle("done")
-    expect(bar.loading && name == "Design News" && about == "Daily links about interface design.")
+    expect(bar.loading && hasDraft() && name == "Design News" && about == "Daily links about interface design.")
     expectCall("peers.createChannel", count: 1)
     advance(500)
     expectCall("ui.publish", args: [["55", "original.png"]], count: 1)
@@ -72,7 +84,6 @@ test "the new channel keeps its name, description and photo until Next finishes"
 
 test "a public channel keeps its address until refusal and allows another attempt" {
     scenario("retry")
-    set(labeledFields: true)
     focus("username")
     key("end")
     handle("done")
@@ -100,6 +111,7 @@ test "going back while creating a channel skips the photo and next step" {
     expectCall("peers.createChannel", count: 1)
     expectCall("ui.publish", count: 0)
     expectCall("ui.done", count: 0)
+    expect(!hasDraft())
 }
 
 test "going back before channel creation fails skips the alert" {
@@ -110,6 +122,9 @@ test "going back before channel creation fails skips the alert" {
     expectCall("peers.createChannel", count: 1)
     expectCall("ui.alert", count: 0)
     expectCall("ui.done", count: 0)
+    handle("willAppear")
+    handle("done")
+    expectCall("peers.createChannel", count: 2)
 }
 
 test "a required username must be available" {
@@ -182,18 +197,15 @@ test "a pasted link or name is checked as the name in it" {
     expect(username == "abcdefghijklmnopqrstuvwxyz_12345")
 }
 
-test "fields that carry their own label have no section title" {
-    set(labeledFields: false)
-    expect(element("name").frame.y > 50 && element("about").frame.y - element("name").frame.y > 100)
-    set(labeledFields: true)
-    expect(element("name").frame.y < 50)
-    expect(element("about").frame.y - element("name").frame.y < 100)
+test "the current skin decides whether the fields need section titles" {
+    expect((element("name").frame.y < 50) == labeledFields())
+    expect((element("about").frame.y - element("name").frame.y < 100) == labeledFields())
 }
 
 test "the channel photo keeps its size and inset after picking a picture" {
     handle("pickedPhoto", args: ["photo.png"])
-    expect(element("photo").frame.width == (state("labeledFields") ? 72 : 52))
-    expect(element("photo").frame.x == (state("labeledFields") ? 24 : 34))
+    expect(element("photo").frame.width == (labeledFields() ? 72 : 52))
+    expect(element("photo").frame.x == (labeledFields() ? 24 : 34))
 }
 
 test "a description over 255 characters shakes instead of being sent" {
@@ -204,4 +216,14 @@ test "a description over 255 characters shakes instead of being sent" {
     set(about: "🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤🚤a")
     handle("done")
     expectCall("peers.createChannel", count: 1)
+}
+
+test "a refused name is scrolled back into view" {
+    scenario("short")
+    set(name: "", about: "line\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline")
+    scroll(100000)
+    expect(element("name").frame.y < 0)
+    handle("done")
+    advance(1000)
+    expect(element("name").frame.y >= 0)
 }

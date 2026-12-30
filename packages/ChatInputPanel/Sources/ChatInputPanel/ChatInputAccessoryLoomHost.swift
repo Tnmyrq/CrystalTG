@@ -1,6 +1,6 @@
 import ChatCore
 import Foundation
-import Postbox
+import TelegramCore
 import SwiftSignalKit
 import TelegramContext
 import InlineStickerLayer
@@ -38,7 +38,7 @@ final class ChatInputAccessoryProvider {
 
     private weak var chatInteraction: ChatInteraction?
     let nodeReady = Promise<Bool>()
-    private lazy var policy = ChatInputDocumentKinds.document("chat.input.accessory.policy").map { LoomRuntime(document: $0, trust: .app) }
+    private lazy var policy = ChatInputDocumentKinds.document("chat.input.accessory.policy").map { LoomRule(document: $0, trust: .app) }
     private var visibility: (mode: String, visible: Bool)?
     private var publication: ChatInputAccessoryResolution?
     private var lastMeasurementWidth: CGFloat?
@@ -109,7 +109,7 @@ final class ChatInputAccessoryProvider {
     func update(with state: ChatPresentationInterfaceState, context: any AccountContextProtocol, animated: Bool) {
         guard let chatInteraction else { return }
         let interface = state.interfaceState
-        func id(_ value: MessageId) -> Value { [.string(String(value.peerId.toInt64())), .int(Int(value.namespace)), .int(Int(value.id))] }
+        func id(_ value: EngineMessage.Id) -> Value { [.string(String(value.peerId.toInt64())), .int(Int(value.namespace)), .int(Int(value.id))] }
         guard let policy, policy.handle("selectPanel", [[
             "mode": .string(ChatInputView.stateKind(state.state)), "suggested": .bool(interface.suggestPost != nil),
             "url": state.urlPreview.map { .string($0.0) } ?? .null, "disabledURL": interface.effectiveComposeDisableUrlPreview.map(Value.string) ?? .null,
@@ -140,8 +140,8 @@ final class ChatInputAccessoryProvider {
         guard publication?.model != nil, let chatInteraction else { return false }
         let mode = ChatInputView.stateKind(chatInteraction.presentation.state)
         if let visibility, visibility.mode == mode { return visibility.visible }
-        guard let policy, policy.handle("accessoryVisibility", [.string(mode)]) else { return false }
-        let visible = policy.value(of: "output") == .bool(true)
+        guard let output = policy?.run("accessoryVisibility", [.string(mode)], reading: "output") else { return false }
+        let visible = output == .bool(true)
         visibility = (mode, visible)
         return visible
     }

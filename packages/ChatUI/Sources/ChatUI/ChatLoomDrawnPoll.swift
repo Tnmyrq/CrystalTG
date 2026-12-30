@@ -3,7 +3,7 @@ import ChatCore
 import TelegramMedia
 import ColorPalette
 import FoundationUtils
-import InlineStickerLayer
+import InlineText
 import InputDataUI
 import Foundation; import InputTextView
 import LoomCore
@@ -113,13 +113,6 @@ extension ChatLoomDrawnPoll {
 
     private static var percentMemory: [String: PercentMemory] = [:]
 
-    static func generated(_ id: String, _ image: LoomPixelImage, _ frame: CGRect, alpha: CGFloat = 1, animation: Double = 0, mode: String = "stretch") -> ChatLoomDrawnElement {
-        var element = ChatLoomDrawnGeneratedImages.element(id, image, frame, mode: mode)
-        element.alpha = alpha
-        element.animation = animation
-        return element
-    }
-
     static func addText(_ suffix: String, _ text: ChatDrawnSelectableText, at origin: CGPoint, shimmer mask: LoomPixelImage? = nil, to chrome: inout ChatLoomDrawnChrome) -> Bool {
         guard text.layoutSize.width > 0, text.layoutSize.height > 0 else { return true }
         guard chrome.add(suffix, text, at: origin) != nil else { return false }
@@ -224,7 +217,7 @@ extension ChatLoomDrawnPoll {
                              y: chrome.content.minY)
         let viewWidth = card.isBubbled ? bubble.width - additionInset : chrome.content.width
         let spacing = ChatHistoryMetrics.defaultContentInnerInset
-        let token = ChatLoomDrawnWebpage.messageToken(message)
+        let token = ChatLoomDrawnWebpage.messageToken(message.id)
         guard viewWidth > 0 else { return nil }
 
         var y: CGFloat = 0
@@ -278,7 +271,7 @@ extension ChatLoomDrawnPoll {
         guard addText("pt", type, at: typeFrame.origin, to: &chrome) else { return nil }
         y += type.layoutSize.height
 
-        let optionsTop = y
+        let optionsTop = y + (card.showResultsIn && card.total == nil ? resultsInHeight + 2 : 0)
         var optionsHeight: CGFloat = 0
         let now = Date().timeIntervalSinceReferenceDate
         let scale = listScale ?? System.backingScale
@@ -321,7 +314,7 @@ extension ChatLoomDrawnPoll {
         if let add {
             guard let icon = ChatScreenLoomLayout.rect(footer["addIcon"]), let anchor = ChatScreenLoomLayout.rect(footer["add"]),
                   let title = ChatScreenLoomLayout.point(footer["addTitle"]),
-                  chrome.element(generated("poll.addOption.icon", add.icon, icon)),
+                  chrome.element(ChatLoomDrawnGeneratedImages.element("poll.addOption.icon", add.icon, icon)),
                   addText("pao", add.label, at: title, to: &chrome) else { return nil }
             chrome.anchor("poll:addOption", anchor)
         }
@@ -335,23 +328,18 @@ extension ChatLoomDrawnPoll {
         }
 
         if card.showResultsIn, let deadlineEnd = card.deadlineEnd {
+            let hidden = card.poll.hideResultsUntilClose
             guard let rect = ChatScreenLoomLayout.rect(footer["deadline"]) else { return nil }
-            let reading = resultsIn(until: deadlineEnd, now: currentTimestamp(card.timeDifference))
+            let reading = resultsIn(until: deadlineEnd, now: currentTimestamp(card.timeDifference), hidden: hidden)
             var element = ChatLoomDrawnElement.rect(resultsInID, rect, color: colors.grayText)
             element.custom = timeKind
             element.extra = ["title": .string(reading.text), "fs": .double(Double(LoomFont.normal(.small).pointSize))]
             guard chrome.element(element) else { return nil }
             if let item = chrome.rowItem {
                 let difference = card.timeDifference
-                var wasLive = reading.live
-                var armed = false
-                ChatLoomDrawnCountdown.watch(item, id: resultsInID) { [weak item] in
-                    let reading = resultsIn(until: deadlineEnd, now: currentTimestamp(difference))
-                    if armed, wasLive, !reading.live, let item { ChatLoomDrawnRichTextRefresh.invalidate(item) }
-                    wasLive = reading.live
-                    return reading
+                ChatLoomDrawnCountdown.watch(item, id: resultsInID, initial: reading) {
+                    resultsIn(until: deadlineEnd, now: currentTimestamp(difference), hidden: hidden)
                 }
-                armed = true
             }
         }
 
@@ -381,32 +369,15 @@ extension ChatLoomDrawnPoll {
         Int32(Date().timeIntervalSince1970 + timeDifference)
     }
 
-    private static let footerDocument = try? LoomScreenSource.bundled(id: "chat.history.poll.footer-presentation", bundle: .module).bundledDocument()
-
-    private final class FooterLanguage: LoomEnvironment {
-        func localized(_ key: String) -> String { translate(key: key, []) }
-
-        func formatted(_ key: String, _ args: [Value]) -> String? {
-            if key == "ChatPoll.ViewVotes_other", let count = args.first?.asInt { return L.chatPoll.viewVotes(count) }
-            guard let argument = args.first?.asString else { return nil }
-            switch key {
-            case "MessageTimer.ShortDays": return L.messageTimer.shortDays(argument)
-            case "ChatPoll.ResultsIn": return L.chatPoll.resultsIn(argument)
-            default: return nil
-            }
-        }
-    }
-
-    private static let footerEvaluator = LoomDocumentEvaluator(id: "chat.history.poll.footer-presentation",
-        document: footerDocument, environment: { FooterLanguage() }, trust: .app)
+    private static let footerEvaluator = ChatPresentationDocument("chat.history.poll.footer-presentation", bundle: .module)
 
     private static func footerOutput(_ handler: String, _ arguments: [Value]) -> LoomRecord? {
         guard case let .record(output)? = footerEvaluator.value(handler, arguments, slot: "output") else { return nil }
         return output
     }
 
-    static func resultsIn(until end: Int32, now: Int32) -> ChatLoomDrawnCountdown.Reading {
-        let reading = footerOutput("read", [.int(Int(end)), .int(Int(now))])
+    static func resultsIn(until end: Int32, now: Int32, hidden: Bool) -> ChatLoomDrawnCountdown.Reading {
+        let reading = footerOutput("read", [.int(Int(end)), .int(Int(now)), .bool(hidden)])
         return .init(text: reading?["title"]?.asString ?? "", live: reading?["live"]?.isTruthy == true)
     }
 
@@ -428,7 +399,7 @@ extension ChatLoomDrawnPoll {
         let name = mapImage(map, key: "pollmap:\(token)", size: frame.size, radius: .cornerRadius, account: account)
         guard chrome.element(.source("poll.media", name, frame, mode: "stretch")) else { return false }
         let pin = presentation.icons[.chatMapPin]
-        guard chrome.element(generated("poll.media.pin", pin, frame.roundedCenter(pin.backingSize))) else { return false }
+        guard chrome.element(ChatLoomDrawnGeneratedImages.element("poll.media.pin", pin, frame.roundedCenter(pin.backingSize))) else { return false }
         chrome.anchor("poll:media", frame)
         return true
     }
@@ -504,7 +475,7 @@ extension ChatLoomDrawnPoll {
         let closeSize = close.backingSize
         let closeFrame = CGRect(x: frame.maxX - closeSize.width - explanationCloseInset.x, y: frame.minY + explanationCloseInset.y,
                                 width: closeSize.width, height: closeSize.height)
-        guard chrome.element(generated("poll.explanation.close", close, closeFrame)) else { return false }
+        guard chrome.element(ChatLoomDrawnGeneratedImages.element("poll.explanation.close", close, closeFrame)) else { return false }
         chrome.anchor("poll:explanation:close", closeFrame)
         return true
     }

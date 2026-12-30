@@ -9,7 +9,6 @@ import LocalAnimations
 import LoomCore
 import LoomUI
 import LoomWidgets
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import TelegramTheme
@@ -25,7 +24,7 @@ final class ChatCompactLoomWidgetItem: HostedRowItem, ChatSurfaceRow {
     let entry: ChatHistoryEntry
     let chatInteraction: ChatInteraction
     let presentation: TelegramPresentationTheme
-    let message: Message
+    let message: EngineRawMessage
     let widget: ChatCustomLoomWidget
     let spec: LoomWidgetPayload.Spec
     let document: Document
@@ -58,7 +57,7 @@ final class ChatCompactLoomWidgetItem: HostedRowItem, ChatSurfaceRow {
         widget.project != nil
     }
 
-    private init(_ size: NSSize, entry: ChatHistoryEntry, message: Message, widget: ChatCustomLoomWidget, spec: LoomWidgetPayload.Spec, document: Document,
+    private init(_ size: NSSize, entry: ChatHistoryEntry, message: EngineRawMessage, widget: ChatCustomLoomWidget, spec: LoomWidgetPayload.Spec, document: Document,
                  interaction: ChatInteraction, presentation: TelegramPresentationTheme) {
         self.entry = entry
         self.chatInteraction = interaction
@@ -203,8 +202,8 @@ final class ChatCompactLoomWidgetItem: HostedRowItem, ChatSurfaceRow {
         ])
     }
 
-    func surfaceControl(for element: Element, key: Int, in history: LoomView) -> LoomNativeControl? {
-        ChatWidgetSurfaceControl(makeSession(), item: self, element: element, key: key, in: history)
+    func surfaceControl(release: @escaping () -> Void, key: Int, in history: LoomView) -> LoomNativeControl? {
+        ChatWidgetSurfaceControl(makeSession(), item: self, release: release, key: key, in: history)
     }
 
     func install() {

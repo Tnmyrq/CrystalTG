@@ -1,13 +1,5 @@
-import Colors
-import Foundation
-import InlineStickerLayer
-import InputView
 import InstantPageRendering
-import LoomCore; import LoomUI
-import Postbox
 import TelegramCore
-import TelegramTheme
-import XCTest
 @testable import ChatUI
 
 final class ChatLoomDrawnRichTextTests: ChatUITestCase {
@@ -40,14 +32,7 @@ final class ChatLoomDrawnRichTextTests: ChatUITestCase {
     }
 
     private func ids(_ content: ChatLoomDrawnRichTextContent) -> [String] {
-        content.pieces.compactMap { piece in
-            switch piece {
-            case let .element(element): return element.id
-            case let .text(_, _, id): return id
-            case let .group(element, _): return element.id
-            case .anchor: return nil
-            }
-        }
+        content.pieces.compactMap(ChatLoomDrawnRichTextReveal.pieceId)
     }
 
     private func textEntry(_ text: String, y: CGFloat = 14, width: CGFloat = 120, links: [(NSRange, InstantPageUrlItem)] = []) -> ChatLoomDrawnRichTextHost.Entry {
@@ -208,7 +193,6 @@ final class ChatLoomDrawnRichTextTests: ChatUITestCase {
 
         XCTAssertEqual(ChatLoomDrawnRichTextReveal.topIndex("rt12.4.2"), 12)
         XCTAssertNil(ChatLoomDrawnRichTextReveal.topIndex("richtext:showMore"))
-        XCTAssertEqual(ChatLoomDrawnRichTextReveal.characters(.clipText(charCount: 7)), 7)
         var stream = ChatLoomDrawnRichTextReveal.Stream(start: 100, initialCount: 0, initialLength: 40, observations: [(100, 40), (100.5, 90)], finalized: nil, latest: 90, noAnimate: false)
         let live = ChatLoomDrawnRichTextReveal.simulate(stream, now: 101)
         XCTAssertTrue(!live.complete && live.samples.map(\.count) == live.samples.map(\.count).sorted())

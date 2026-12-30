@@ -2,7 +2,6 @@ import InputDataUI
 import Localization
 import LoomCore
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -14,7 +13,7 @@ import PlatformServices; import FoundationUtils
 final class ChatPeerAvatarLayer {
     let layer = SimpleLayer()
     private let disposable = MetaDisposable()
-    private var account: Account?, peer: Peer?, message: Message?, scale = System.backingScale
+    private var account: Account?, peer: EnginePeer?, message: EngineMessage?, scale = System.backingScale
     private(set) var stillImage: LoomPixelImage?
 
     init(size: CGSize) {
@@ -38,7 +37,7 @@ final class ChatPeerAvatarLayer {
         reload(synchronous: false)
     }
 
-    func setPeer(account: Account, peer: Peer?, message: Message? = nil, synchronous: Bool = false) {
+    func setPeer(account: Account, peer: EnginePeer?, message: EngineMessage? = nil, synchronous: Bool = false) {
         (self.account, self.peer, self.message) = (account, peer, message)
         reload(synchronous: synchronous)
     }
@@ -47,14 +46,15 @@ final class ChatPeerAvatarLayer {
         guard let account, let peer else { disposable.set(nil); stillImage = nil; layer.contents = nil; return }
         let size = layer.bounds.size
         guard size.width > 0, size.height > 0 else { return }
-        let rep = peer.smallProfileImage, letters = peerDisplayLetters(peer)
-        if let cached = cachedPeerAvatarImage(peer: peer, representation: rep, displayLetters: letters, displayDimensions: size, scale: scale, font: .avatar(.title)) {
+        let raw = peer._asPeer()
+        let rep = raw.smallProfileImage, letters = peerDisplayLetters(raw)
+        if let cached = cachedPeerAvatarImage(peer: raw, representation: rep, displayLetters: letters, displayDimensions: size, scale: scale, font: .avatar(.title)) {
             disposable.set(nil)
             stillImage = cached
             layer.contents = cached
             return
         }
-        let photo = PeerPhoto.peer(peer, rep, peer.namePeerColor, letters, message, nil)
+        let photo = PeerPhoto.peer(raw, rep, raw.namePeerColor, letters, message?._asMessage(), nil)
         disposable.set((peerAvatarImage(account: account, photo: photo, displayDimensions: size, scale: scale, font: .avatar(.title), synchronousLoad: synchronous) |> deliverOnMainQueue).start(next: { [weak self] image, _ in
             self?.stillImage = image
             self?.layer.contents = image
@@ -62,82 +62,42 @@ final class ChatPeerAvatarLayer {
     }
 }
 
-private final class ChatLoomAvatarArtwork: LoomHostedArtwork, LoomInteractionSnapshotSource {
+private final class ChatLoomAvatarArtwork: LoomSlotArtwork, LoomInteractionSnapshotSource {
     let image = ChatPeerAvatarLayer(size: CGSize(width: 36, height: 36))
     var interactionSnapshot: LoomPixelImage? { image.stillImage }
 
     init() { super.init(image.layer, playsMedia: false) }
 
-    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
+    override func arrangeSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, theme: LoomTheme) {
         image.updateScale(scale)
         image.setSize(size)
     }
 }
 
-private final class ChatLoomAvatarVideo: LoomHostedArtwork {
-    private let surface = MediaPlayerSurface()
-    private let player: MediaPlayer
-    private var playing: Bool?
-    let video: TelegramMediaImage.VideoRepresentation
-
-    init(video: TelegramMediaImage.VideoRepresentation, context: any AccountContextProtocol, peer: Peer) {
-        self.video = video
-        player = ChatLoomAvatar.makeVideoPlayer(video, context: context, peer: peer)
-        super.init(surface.layer)
-        player.attachPlayerSurface(surface)
-    }
-
-    deinit {
-        player.pause()
-    }
-
-    override func playbackChanged() {
-        guard playing != isPlayable else { return }
-        playing = isPlayable
-        if isPlayable {
-            player.play()
-        } else {
-            player.pause()
-        }
-    }
-
-    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
-        surface.bounds = CGRect(origin: .zero, size: size)
+enum ChatLoomAvatarVideo {
+    static let prefix = "layer:sender:"
+    static func make(_ source: String, row: (Int) -> (any ChatFloatingAvatarRow)?) -> LoomMediaPlayerLayer? {
+        guard source.hasPrefix(prefix), let key = Int(source.dropFirst(prefix.count).prefix { $0 != ":" }),
+              let item = row(key), let peer = item.peer else { return nil }
+        return LoomMediaPlayerLayer(context: item.chatInteraction.interactionContext, peer: peer)
     }
 }
 
 final class ChatLoomAvatar {
-    static func makeVideoPlayer(_ video: TelegramMediaImage.VideoRepresentation, context: any AccountContextProtocol, peer: Peer) -> MediaPlayer {
-        let reference: MediaResourceReference
-        if let peerReference = PeerReference(peer) {
-            reference = .avatar(peer: peerReference, resource: video.resource)
-        } else {
-            reference = .standalone(resource: video.resource)
-        }
-        let player = MediaPlayer(postbox: context.account.postbox, userLocation: .peer(peer.id), userContentType: .avatar, reference: reference,
-                                 streamable: true, video: true, preferSoftwareDecoding: false, enableSound: false, fetchAutomatically: true)
-        player.actionAtEnd = .loop(nil)
-        if let seekTo = video.startTimestamp {
-            player.seek(timestamp: seekTo)
-        }
-        return player
-    }
-
     static let document = try? LoomScreenSource.bundled(id: "chat.preview.row", bundle: .module).bundledDocument()
     let view: LoomView
     private let artwork = ChatLoomAvatarArtwork()
     private var loadingToken = 0
     private var storyRequest: Disposable?
-    private var video: ChatLoomAvatarVideo?
-    private var videoPeer: Peer?
+    private var video: LoomMediaPlayerLayer?
+    private var videoPeer: EnginePeer?
     private weak var videoAccount: Account?
-    private let photoRequest = MetaDisposable()
     private var photoGeneration = 0
     private let menuBinding = ChatAvatarMenuBinding()
     private var menu: (() -> LoomMenuHost?)?
     private var pressEvent: PlatformInputEvent?
     private var colors = theme.colors
-    fileprivate private(set) weak var item: (any ChatFloatingAvatarRow)?
+    private weak var item: (any ChatFloatingAvatarRow)?
 
     init(_ document: Document) {
         var context = LoomUIContext(theme: .telegram(colors, nextIcon: nil), localize: _NSLocalizedString)
@@ -199,7 +159,6 @@ final class ChatLoomAvatar {
 
     deinit {
         storyRequest?.dispose()
-        photoRequest.dispose()
     }
 
     var storyControl: PlatformHost? {
@@ -207,8 +166,8 @@ final class ChatLoomAvatar {
         return view.interactionView(id: "preview-avatar-image")
     }
 
-    func update(_ item: any ChatFloatingAvatarRow, peer: Peer) {
-        if self.item !== item { view.runtime.handle("endAvatarStoryLoad", [.int(loadingToken)]) }
+    func update(_ item: any ChatFloatingAvatarRow, peer: EnginePeer) {
+        if self.item !== item { view.dispatch("endAvatarStoryLoad", [.int(loadingToken)]) }
         self.item = item
         pressEvent = nil
         if colors !== theme.colors {
@@ -216,7 +175,7 @@ final class ChatLoomAvatar {
             view.theme = .telegram(colors, nextIcon: nil)
         }
         let context = item.chatInteraction.interactionContext
-        artwork.image.setPeer(account: context.account, peer: peer, message: item.message)
+        artwork.image.setPeer(account: context.account, peer: peer, message: item.message.map(EngineMessage.init))
         let hasMenu = peer.id.id._internalGetInt64Value() != 0
         if hasMenu {
             let menuContext = ChatAvatarContextMenu.menuContext(item, peer: peer)
@@ -228,21 +187,10 @@ final class ChatLoomAvatar {
         } else {
             menu = menuBinding.update(nil)
         }
-        let messagePeer = item.message?.id.peerId
-        let stats = item.entry.additionalData.authorStoryStats
-        view.runtime.handle("showAvatar", [.record([
-            "title": .string(peer.displayTitle), "tooltip": item.nameHide.map(Value.string) ?? .null, "menu": .bool(hasMenu),
-            "storyStats": .bool(stats != nil), "storyCount": .int(stats?.totalCount ?? 0), "storyUnseen": .int(stats?.unseenCount ?? 0),
-            "storyClose": .bool(stats?.hasUnseenCloseFriends == true), "storyLive": .bool(stats?.hasLiveItems == true),
-            "ownPeer": .bool(peer.id == item.context.peerId),
-            "hasMessage": .bool(messagePeer != nil),
-            "groupMessage": .bool(messagePeer?.namespace == Namespaces.Peer.CloudChannel || messagePeer?.namespace == Namespaces.Peer.CloudGroup),
-        ])])
-        let flags: Value = .record([
-            "premium": .bool(peer.isPremium), "video": .bool(peer.hasVideo),
-            "animationsLite": .bool(isLite(.animations))
-        ])
-        let enabled = view.runtime.handle("deriveAvatarVideo", [flags]) && view.runtime.value(of: "avatarCanPlayVideo")?.isTruthy == true
+        let sender = ChatHistoryPhotos.sender(peer._asPeer(), row: item)
+        view.dispatch("showAvatar", [.record(sender)])
+        let flags = Value.record(sender.merging(["animationsLite": .bool(isLite(.animations))]))
+        let enabled = view.dispatch("deriveAvatarVideo", [flags]) && view.value(of: "avatarCanPlayVideo")?.isTruthy == true
         updateVideo(context: context, peer: peer, enabled: enabled)
     }
 
@@ -260,68 +208,13 @@ final class ChatLoomAvatar {
         })
     }
 
-    private func updateVideo(context: any AccountContextProtocol, peer: Peer, enabled: Bool) {
-        guard enabled else {
-            guard videoPeer != nil else { return }
-            photoGeneration &+= 1
-            photoRequest.set(nil)
-            videoPeer = nil
-            videoAccount = nil
-            setVideo(nil)
-            return
-        }
-        if videoAccount === context.account, videoPeer?.isEqual(peer) == true { return }
+    private func updateVideo(context: any AccountContextProtocol, peer: EnginePeer, enabled: Bool) {
+        if !enabled && videoPeer == nil { return }
+        if enabled && videoAccount === context.account && videoPeer == peer { return }
+        videoAccount = enabled ? context.account : nil
+        videoPeer = enabled ? peer : nil
+        video = enabled ? LoomMediaPlayerLayer(context: context, peer: peer._asPeer()) : nil
         photoGeneration &+= 1
-        let generation = photoGeneration
-        if videoAccount !== context.account || videoPeer?.id != peer.id { setVideo(nil) }
-        videoPeer = peer
-        videoAccount = context.account
-        photoRequest.set((peerPhotos(context: context, peerId: peer.id) |> deliverOnMainQueue).start(next: { [weak self] photos in
-            guard let self, self.photoGeneration == generation else { return }
-            guard let representation = photos.first?.image.videoRepresentations.first else {
-                self.setVideo(nil)
-                return
-            }
-            if self.video?.video.resource.id != representation.resource.id {
-                self.setVideo(ChatLoomAvatarVideo(video: representation, context: context, peer: peer))
-            }
-        }))
-    }
-
-    private func setVideo(_ next: ChatLoomAvatarVideo?) {
-        guard video !== next else { return }
-        video?.setPlayable(false)
-        video?.layer.removeFromSuperlayer()
-        video = next
-        view.handle("showAvatarVideo", [next.map { .string($0.video.resource.id.stringRepresentation) } ?? .null])
-    }
-}
-
-final class ChatLoomInlineAvatarControl: LoomHostedControl, LoomSceneProjectedControl {
-    private let avatar: ChatLoomAvatar
-    var projectedView: LoomView { avatar.view }
-    private weak var owner: ChatLoomDrawnRows?
-    private(set) var key: Int
-
-    var storyControl: PlatformHost? { avatar.storyControl }
-
-    init?(item: any ChatFloatingAvatarRow, owner: ChatLoomDrawnRows, key: Int, size: CGSize) {
-        guard let peer = item.peer, let document = ChatLoomAvatar.document else { return nil }
-        (self.owner, self.key) = (owner, key)
-        avatar = ChatLoomAvatar(document)
-        super.init(avatar.view)
-        avatar.view.setFrameSize(size)
-        avatar.view.runtime.set("avatarDiameter", .double(size.width))
-        avatar.update(item, peer: peer)
-        avatar.view.updateNow()
-    }
-
-    func show(_ key: Int) { self.key = key }
-
-    override func update(_ element: Element, theme: LoomTheme, animated: Bool) {
-        avatar.view.runtime.set("avatarDiameter", .double(element.frame.width))
-        guard let current = owner?.rowItem?(key) as? any ChatFloatingAvatarRow, current !== avatar.item, let peer = current.peer else { return }
-        avatar.update(current, peer: peer)
-        avatar.view.updateNow()
+        view.handle("showAvatarVideo", [video == nil ? .null : .string(String(photoGeneration))])
     }
 }

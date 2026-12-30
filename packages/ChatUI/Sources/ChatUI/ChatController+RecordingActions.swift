@@ -23,7 +23,7 @@ extension ChatController {
             let prefersDictation = customChatContents?.prefersDictation == true && ChatVoiceTranscription.isLiveDictationEnabled && chatInteraction.voiceTranscription != nil && chatInteraction.richTextDraft == nil
             let dictate = dictationRequested || prefersDictation
             let recordingMode: RecordingStateSettings = dictate ? .voice : chatInteraction.recordingMode
-            if LoomModals.has(in: context.window) || LoomPopovers.has(in: context.window) {
+            if LoomModals.hasDialog(in: context.window) || LoomPopovers.has(in: context.window) {
                 return
             }
             let journey: AnalyticsRecordingJourney?
@@ -43,14 +43,12 @@ extension ChatController {
                 }
             }
             
-            if !dictate, let cachedData = chatInteraction.presentation.cachedData as? CachedUserData, let peer = chatInteraction.presentation.mainPeer {
-                if !cachedData.voiceMessagesAvailable {
-                    journey?.fail(.chatPermission)
-                    if let text = ChatSendPresentation.output("recordingPrivacy", fields: ["peer": .string(peer.compactDisplayTitle)])?.asString {
-                        self?.genericView.inputView.showActionTooltip(text)
-                    }
-                    return
+            if !dictate, let cachedData = chatInteraction.presentation.cachedData as? CachedUserData, !cachedData.voiceMessagesAvailable, let peer = chatInteraction.presentation.mainPeer {
+                journey?.fail(.chatPermission)
+                if let text = ChatSendPresentation.output("recordingPrivacy", fields: ["peer": .string(peer.compactDisplayTitle)])?.asString {
+                    self?.genericView.inputView.showActionTooltip(text)
                 }
+                return
             }
             
             if chatInteraction.presentation.recordingState != nil || chatInteraction.presentation.state != .normal {
@@ -58,13 +56,7 @@ extension ChatController {
                 return
             }
             if let peer = chatInteraction.presentation.peer {
-                let flags: TelegramChatBannedRightsFlags
-                switch recordingMode {
-                case .video:
-                    flags = .banSendInstantVideos
-                case .voice:
-                    flags = dictate ? .banSendText : .banSendVoice
-                }
+                let flags: TelegramChatBannedRightsFlags = recordingMode == .video ? .banSendInstantVideos : dictate ? .banSendText : .banSendVoice
                 if let permissionText = permissionText(from: peer, for: flags, cachedData: chatInteraction.presentation.cachedData) {
                     journey?.fail(.chatPermission)
                     LoomAppUI.toast(permissionText, for: context.window)
@@ -95,32 +87,13 @@ extension ChatController {
                         let state = ChatRecordingVideoState(context: chatInteraction.interactionContext, liveUpload: chatInteraction.peerId.namespace != Namespaces.Peer.SecretChat, autohold: hold)
                         state.inheritAnalyticsContext(analyticsContext)
                         state.analyticsRecordingJourney = journey
-                        guard let recorder = VideoRecorderModal.present(context, state, { [weak chatInteraction] medias in
-                            chatInteraction?.sendMediaObserved(medias, journey: nil, analyticsContext: analyticsContext)
-                        }, { [weak chatInteraction] medias, request in
-                            guard let chatInteraction else {
-                                request?.end()
-                                return
-                            }
-                            chatInteraction.sendRecordingMediaObserved(medias, analyticsContext: analyticsContext, request: request)
-                        }, { [weak chatInteraction] in
-                            chatInteraction?.update { $0.withoutRecordingState() }
-                        }) else { return }
-                        self.videoRecorderModal = recorder
-
+                        guard self.presentVideoRecorder(state, analyticsContext: analyticsContext) else { return }
                         chatInteraction.update({$0.withRecordingState(state)})
                     }
                 }
                 
                 let checkStars:()->Void = { [weak chatInteraction] in
-                    guard let chatInteraction else {
-                        return
-                    }
-                    if dictate {
-                        invoke()
-                        return
-                    }
-                    
+                    guard let chatInteraction, !dictate else { return invoke() }
                     ChatSendPresentation.confirmSingleMessagePayment(chatInteraction, analyticsContext: analyticsContext, saveAfterSending: true, opened: {
                         journey?.step(.openConfirmation)
                     }, cancel: {
@@ -133,13 +106,8 @@ extension ChatController {
                 }
                 
                 if chatInteraction.presentation.effectiveInput.inputText.isEmpty || dictate {
-                    let request: Signal<Bool, NoError>
-                    switch recordingMode {
-                    case .voice:
-                        request = requestMediaPermission(.audio)
-                    case .video:
-                        request = combineLatest(requestMediaPermission(.video), requestMediaPermission(.audio)) |> map { $0 && $1 }
-                    }
+                    let camera = recordingMode == .video ? requestMediaPermission(.video) : .single(true)
+                    let request = combineLatest(camera, requestMediaPermission(.audio)) |> map { $0 && $1 }
                     let permission: Signal<Bool, NoError> = analyticsContext.preservingPresentation(request |> deliverOnMainQueue)
                     _ = permission.start(next: { access in
                         journey?.permissionResolved(granted: access)
@@ -164,5 +132,13 @@ extension ChatController {
                 }
             }
         }
+    }
+
+    func presentVideoRecorder(_ state: ChatRecordingVideoState, analyticsContext: AnalyticsContext) -> Bool {
+        let recorder = VideoRecorderModal.present(context, state, { [weak chatInteraction] in
+            chatInteraction?.submitRecording($0, analyticsContext: analyticsContext, request: $1) ?? $1?.end()
+        }, { [weak chatInteraction] in chatInteraction?.update { $0.withoutRecordingState() } })
+        if let recorder { videoRecorderModal = recorder }
+        return recorder != nil
     }
 }

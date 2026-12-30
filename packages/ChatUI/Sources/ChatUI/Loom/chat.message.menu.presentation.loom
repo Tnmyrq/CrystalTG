@@ -16,11 +16,12 @@ func forwardMenu(input) {
 }
 
 func pinKind(v) = v.scheduled || v.deleted || !v.sent || !v.samePeer || v.service || v.custom || v.ephemeralNoReply ? ""
-    : v.channelCanPin && v.canSend ? (!v.thread && (v.pinned || !v.pinnedMode) ? (v.supergroup ? "supergroup" : "channel") : "")
     : v.isSelf ? "self"
+    : !v.canPin ? ""
+    : v.channel ? (!v.thread && (v.pinned || !v.pinnedMode) ? (v.supergroup ? "supergroup" : "channel") : "")
     : (!v.pinned && v.pinnedMode) ? ""
-    : v.groupCanPin ? "group"
-    : v.dialogCanPin && v.hasDialogPeer ? "dialog" : ""
+    : v.group ? "group"
+    : v.hasDialogPeer ? "dialog" : ""
 
 func asksPin(kind, pinned) = !pinned && (kind == "supergroup" || kind == "group" || kind == "dialog")
 func pinOption(kind, older, peer) = kind == "dialog" ? l10n("Chat.Confirm.PinFor", peer)
@@ -99,7 +100,6 @@ func stopPoll(quiz) = [
 on format(input) {
     if input.kind == "blockAuthor" { output = blockAuthor(input) }
     else if input.kind == "stopPoll" { output = stopPoll(input.quiz) }
-    else if input.kind == "sendNow" { output = ["title": l10n("Chat.VideoProccessing.SendNow.Header"), "text": l10n("Chat.VideoProccessing.SendNow.Info"), "ok": l10n("Chat.VideoProccessing.SendNow.OK")] }
     else if input.kind == "ringtone" { output = ringtoneAction(input) }
     else if input.kind == "ringtoneFeedback" { output = l10n(input.removed ? "Chat.Context.SaveRingtone.RemoveSuccess" : "Chat.Context.SaveRingtone.AddSuccess") }
     else if input.kind == "downloadFeedback" { output = l10n(input.local ? "Gallery.Context.Alert.Downloaded" : "Gallery.Context.Alert.Downloading") }

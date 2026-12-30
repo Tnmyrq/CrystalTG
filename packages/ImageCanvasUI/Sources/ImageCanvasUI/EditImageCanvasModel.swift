@@ -1,6 +1,6 @@
 import LoomCore; import LoomGeometry; import Colors; import CanvasMetrics; import PhotoEditing
 import Foundation; import PlatformServices
-import TelegramCore
+import TelegramCore; import LoomUI
 import TelegramTheme
 
 public typealias EditImageCanvasColor = CanvasColor
@@ -86,11 +86,13 @@ public struct EditImageCanvasEntity: CanvasElement, Codable {
         public var title: String { Self.names[rawValue].title }
 
         public func font(size: CGFloat) -> LoomFont {
-            if let name = Self.names[rawValue].postScript, let font = LoomFont.named(name, size: size) {
-                return font
-            }
-            return LoomFont.systemFont(ofSize: size, weight: .semibold)
+            if let font = Self.names[rawValue].postScript.flatMap({ LoomFont.named($0, size: size) }) { return font }
+            return self == .typewriter ? .normalMonospaced(size) : self == .georgia ? .serif(size, weight: .bold) : .systemFont(ofSize: size, weight: .semibold)
         }
+
+        var drawn: TextFont { Self.offered.contains(self) ? self : .sanFrancisco }
+
+        static let offered = allCases.filter { $0 == .sanFrancisco || $0.font(size: 15).drawnName != sanFrancisco.font(size: 15).drawnName }
     }
 
     public enum DrawType: Int, Codable {
@@ -170,23 +172,13 @@ public struct EditImageCanvasEntity: CanvasElement, Codable {
         case vector(Vector)
     }
 
-    public let id: Int64
+    public internal(set) var id = Int64.random(in: Int64.min ... Int64.max)
     public var content: Content
     public var position: CGPoint
-    public var scale: CGFloat
-    public var rotation: CGFloat
-    public var mirrored: Bool
+    public var scale: CGFloat = 1.0
+    public var rotation: CGFloat = 0.0
+    public var mirrored = false
     public var referenceSize: CGSize
-
-    public init(id: Int64 = Int64.random(in: Int64.min ... Int64.max), content: Content, position: CGPoint, scale: CGFloat = 1.0, rotation: CGFloat = 0.0, mirrored: Bool = false, referenceSize: CGSize) {
-        self.id = id
-        self.content = content
-        self.position = position
-        self.scale = scale
-        self.rotation = rotation
-        self.mirrored = mirrored
-        self.referenceSize = referenceSize
-    }
 
     public static func cameraInset(_ photo: LoomPixelImage, frame: CGRect, referenceSize: CGSize) -> EditImageCanvasEntity? {
         let side = min(1080, photo.width, photo.height)

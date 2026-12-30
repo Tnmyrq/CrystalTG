@@ -1,12 +1,10 @@
 import PlatformServices
-import ColorPalette
 import Foundation
 import InlineStickerLayer
 import InputDataUI
 import LoomCore
 import LoomTelegram
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -22,7 +20,6 @@ private final class AvatarConstructorSession: LoomScreenLibrary {
     private static let stickerPrefix = "avatarConstructor:sticker:"
     private let context: any AccountContextProtocol
     private let videoSignal: (MediaObjectToAvatar) -> Void
-    let gradientSwatches: Value
     private var files: [String: TelegramMediaFile] = [:]
     private var pickers: [String: LoomScreenHost] = [:]
     private var pickerChanged: [String: (Value) -> Void] = [:]
@@ -36,13 +33,6 @@ private final class AvatarConstructorSession: LoomScreenLibrary {
         self.videoSignal = videoSignal
         self.premiumPreview = StickerPremiumPreview(account: context.account)
         self.images = AvatarPatternLoomImages(account: context.account, fallback: (context as? LoomUIContextProviding)?.loomImages)
-        var swatches: [Value] = []
-        for index in 0 ..< 7 {
-            let pair = dayClassicPalette.peerColors(index)
-            let colors = [pair.top, pair.bottom].compactMap { Int(LoomColorHex.clampedSRGB($0, prefixed: false).prefix(6), radix: 16) }
-            swatches.append(.record(["id": .string("g\(index)"), "colors": .list(colors.map { .int($0) })]))
-        }
-        self.gradientSwatches = .list(swatches)
     }
 
     deinit {
@@ -50,7 +40,6 @@ private final class AvatarConstructorSession: LoomScreenLibrary {
     }
 
     func bind(_ screen: inout LoomScreenConfiguration) {
-        screen.state["gradients"] = gradientSwatches
         screen.libraries = LoomTelegramLibraries.requests { command, args, call in
             if command == "set", case let .record(still)? = args.first { self.set(still) }
             call.reply(.null)
@@ -61,13 +50,10 @@ private final class AvatarConstructorSession: LoomScreenLibrary {
     func attach(_ screen: LoomScreenController) {
         self.screen = screen
         let wallpapers = screen.hostObject("avatar.wallpapers") { ValuePromise<[TelegramWallpaper]>(ignoreRepeated: true) }
-        wallpapersDisposable.set((wallpapers.get() |> deliverOnMainQueue).start(next: { [weak self] wallpapers in
-            guard let self else { return }
+        wallpapersDisposable.set((wallpapers.get() |> deliverOnMainQueue).start(next: { [images] wallpapers in
             for raw in wallpapers {
-                guard case let .file(file) = raw, file.isPattern else { continue }
-                let wallpaper = Wallpaper(raw)
-                guard case let .file(slug, mediaFile, settings, _, _) = wallpaper, !settings.colors.isEmpty else { continue }
-                self.images.patterns["p\(mediaFile.fileId.id)-\(slug)"] = wallpaper
+                guard case let .file(file) = raw, file.isPattern, !file.settings.colors.isEmpty else { continue }
+                images.patterns["p\(file.file.fileId.id)-\(file.slug)"] = Wallpaper(raw)
             }
         }))
     }

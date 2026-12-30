@@ -217,3 +217,143 @@ test "a confirmed unlink saves the choice on the original group" {
     expectCall("peers.setHistoryVisible", args: ["42", false], count: 1)
     expectCall("ui.done", args: [], count: 1)
 }
+
+test "a changed choice is unsaved until it is put back" {
+    set(peerId: "42", group: true, history: ["visible": false])
+    expect(!hasDraft())
+    tap("hidden")
+    expect(!hasDraft())
+    tap("visible")
+    expect(hasDraft())
+    tap("hidden")
+    expect(!hasDraft())
+}
+
+test "a choice made before the setting arrives is compared with what arrives" {
+    set(peerId: "42", history: nil)
+    expect(!hasDraft())
+    tap("visible")
+    expect(hasDraft())
+    set(peerId: "42", history: ["visible": true])
+    expect(!hasDraft())
+    set(peerId: "42", history: ["visible": false])
+    expect(hasDraft())
+    expect(state("selection") == true)
+}
+
+test "a choice stays unsaved while its save is pending" {
+    scenario("convertSucceeds")
+    set(peerId: "42", group: true, history: ["visible": false])
+    tap("visible")
+    handle("done")
+    expect(state("saving") == true)
+    expect(hasDraft())
+}
+
+test "a refused save leaves the choice unsaved" {
+    scenario("saveFails")
+    set(peerId: "42", history: ["visible": false])
+    tap("visible")
+    handle("done")
+    advance(25)
+    expect(state("saving") == false)
+    expect(hasDraft())
+    expect(state("selection") == true)
+}
+
+test "a refused unlink leaves the choice unsaved" {
+    scenario("unlinkFails")
+    set(peerId: "42", history: ["visible": true, "linked": true, "canUnlink": true])
+    tap("hidden")
+    handle("done")
+    advance(25)
+    advance(25)
+    expect(state("saving") == false)
+    expect(hasDraft())
+    expectCall("peers.setHistoryVisible", count: 0)
+}
+
+test "a declined unlink leaves the choice unsaved" {
+    scenario("unlinkDeclined")
+    set(peerId: "42", history: ["visible": true, "linked": true, "canUnlink": true])
+    tap("hidden")
+    handle("done")
+    advance(25)
+    expect(state("saving") == false)
+    expect(hasDraft())
+}
+
+test "a saved choice that the server confirms is no longer unsaved" {
+    scenario("unlinked")
+    set(peerId: "42", history: ["visible": true, "linked": true, "canUnlink": true])
+    tap("hidden")
+    handle("done")
+    advance(25)
+    expectCall("ui.done", args: [], count: 1)
+    set(peerId: "42", history: ["visible": false])
+    expect(!hasDraft())
+}
+
+test "Done holds an explicit hidden choice until visibility arrives" {
+    scenario("saveSucceeds")
+    set(peerId: "42", history: nil)
+    tap("hidden")
+    handle("done")
+    expectCall("ui.done", count: 0)
+    expectCall("peers.setHistoryVisible", count: 0)
+    expect(hasDraft())
+    set(history: ["visible": true])
+    advance(25)
+    expectCall("peers.setHistoryVisible", args: ["42", false], count: 1)
+    expectCall("ui.done", count: 1)
+}
+
+test "Done waits for a matching choice without a redundant save" {
+    set(peerId: "42", history: ["visible": nil])
+    tap("visible")
+    handle("done")
+    expectCall("peers.setHistoryVisible", count: 0)
+    expectCall("ui.done", count: 0)
+    set(history: ["visible": true])
+    advance(25)
+    expectCall("ui.done", count: 1)
+    expectCall("peers.setHistoryVisible", count: 0)
+}
+
+test "retry after conversion writes only the visibility on the new group" {
+    scenario("retryUpgrade")
+    set(peerId: "42", group: true, history: ["visible": false])
+    tap("visible")
+    handle("done")
+    advance(25)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 0)
+    expect(hasDraft())
+    handle("done")
+    advance(25)
+    expectCall("peers.upgradeGroup", args: ["42"], count: 1)
+    expectCall("peers.setHistoryVisible", args: ["84", true], count: 2)
+    expectCall("ui.done", args: ["84"], count: 1)
+}
+
+
+test "the new-member history choice recovers at the save deadline" {
+    scenario("saveDeadline")
+    set(peerId: "42", group: false, history: ["visible": false])
+    tap("visible")
+    handle("done")
+    advance(29999)
+    expect(saving && bar.loading)
+    expectCall("ui.info", count: 0)
+    advance(1)
+    expect(!saving && !bar.loading && selection == true && hasDraft())
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 0)
+    handle("done")
+    advance(0)
+    expectCall("peers.setHistoryVisible", args: ["42", true], count: 2)
+    expectCall("ui.done", count: 1)
+    advance(15000)
+    expectCall("ui.info", count: 1)
+    expectCall("ui.done", count: 1)
+}

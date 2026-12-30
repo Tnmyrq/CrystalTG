@@ -4,12 +4,14 @@ import LoomCore
 import XCTest
 @testable import InputTextView
 
-final class UnicodeDraftTests: XCTestCase {
+class InputEditorTestCase: XCTestCase {
     override func setUp() {
         super.setUp()
         UITestBootstrap.install()
     }
+}
 
+final class UnicodeDraftTests: InputEditorTestCase {
     func testReplacingEquivalentTextMovesTheCaretToTheCorrectUTF16Offset() {
         let editor = InputEditingSession(size: CGSize(width: 300, height: 80))
         for text in ["éZ", "e\u{301}Z", "éZ"] {
@@ -24,7 +26,7 @@ final class UnicodeDraftTests: XCTestCase {
     func testRichControlReceivesAndPublishesExactText() throws {
         func field(_ text: String) throws -> Element {
             let props = [Prop(.text, .constant(.string(text))), Prop(.rich, .constant(.record([:])))]
-            return try XCTUnwrap(LoomRuntime(document: Document(nodes: [Node(kind: .textField, props: props)])).root)
+            return try XCTUnwrap(LoomRustSession(document: Document(nodes: [Node(kind: .textField, props: props)])).root)
         }
 
         let composed = "éZ"
@@ -35,6 +37,7 @@ final class UnicodeDraftTests: XCTestCase {
         control.view.frame = CGRect(x: 0, y: 0, width: 300, height: 80)
         control.update(initial, theme: .light, animated: false)
         let view = try XCTUnwrap(control.focusTarget.flatMap(ChatInputTextView.owner(of:))?.textView)
+        view.history.undo()
         XCTAssertEqual(Array(view.string.utf16), Array(composed.utf16))
         control.update(try field(decomposed), theme: .light, animated: false)
         XCTAssertEqual(Array(view.string.utf16), Array(decomposed.utf16))
@@ -45,5 +48,7 @@ final class UnicodeDraftTests: XCTestCase {
         XCTAssertEqual(updates.count, 1)
         guard case let .record(record)? = updates.last else { return XCTFail() }
         XCTAssertEqual(Array(try XCTUnwrap(record["text"]?.asString).utf16), Array(composed.utf16))
+        while view.history.canUndo { view.history.undo() }
+        XCTAssertEqual(Array(view.string.utf16), Array(composed.utf16))
     }
 }

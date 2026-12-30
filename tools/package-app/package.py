@@ -1,4 +1,5 @@
 import argparse
+import errno
 import filecmp
 import glob
 import importlib.util
@@ -8,11 +9,13 @@ import os
 import platform
 import plistlib
 import re
+import shlex
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import zlib
 from collections import Counter
 from pathlib import Path
@@ -29,6 +32,7 @@ TOOLS = {
 }
 if SYSTEM == "Linux":
     TOOLS["objcopy"] = "install the C toolchain"
+    TOOLS["ldd"] = "install your distribution's glibc utilities"
 NASM = {"Windows": "install it from nasm.us and add its folder to PATH", "Darwin": "run brew install nasm"}.get(SYSTEM, "install the nasm package")
 MACHINES = {0x8664: "x64", 0xAA64: "arm64", 0x14C: "x86"}
 ARCHITECTURES = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
@@ -68,18 +72,43 @@ BEGIN
 END
 """
 LAUNCHER = """#!/bin/sh
-here=$(dirname "$(readlink -f "$0")")
+launcher=$(readlink -f "$0") || exit 1
+here=${launcher%/*}
 [ -x "$here/add-to-menu" ] && "$here/add-to-menu" --moved >/dev/null 2>&1
-for folder in /lib /usr/lib /lib64 /usr/lib64 /lib/*-linux-gnu /usr/lib/*-linux-gnu; do
-    [ -e "$folder/libasound.so.2" ] && exec "$here/@PROGRAM@" "$@"
-done
-LD_LIBRARY_PATH="$here/lib/sound" exec "$here/@PROGRAM@" "$@"
+missing_sound() {
+    loader=@LOADER@
+    consumer="$here"/@CONSUMER@
+    if [ -x "$loader" ]; then
+        "$loader" --verify "$consumer" >/dev/null 2>&1
+        case $? in 0|2) ;; *) return 1 ;; esac
+        LC_ALL=C LD_TRACE_LOADED_OBJECTS=1 "$loader" "$consumer" 2>/dev/null | {
+            while read -r line; do
+                [ "$line" = 'libasound.so.2 => not found' ] && return 0
+            done
+            return 1
+        }
+        return $?
+    fi
+    for folder in /lib /usr/lib /lib64 /usr/lib64 @MULTIARCH@; do
+        [ -e "$folder/libasound.so.2" ] && return 1
+    done
+    return 0
+}
+if [ -f "$here/lib/sound/libasound.so.2" ] && missing_sound; then
+    if [ -z "${ALSA_CONFIG_PATH:-}" ] && [ -z "${ALSA_CONFIG_DIR:-}" ] &&
+       [ ! -r /usr/share/alsa/alsa.conf ] && [ -r "$here/lib/sound/alsa/alsa.conf" ]; then
+        export ALSA_CONFIG_DIR="$here/lib/sound/alsa"
+    fi
+    export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}"'$ORIGIN/lib/sound'
+fi
+exec "$here"/@PROGRAM@ "$@"
 """
 MENU = r"""#!/bin/sh
 set -e
 script=$(readlink -f "$0")
 here=${script%/*}
 if [ "$(printf '%s' "$here" | LC_ALL=C tr -cd '\001-\010\012-\037\177' | wc -c)" -ne 0 ]; then
+    [ "${1-}" != --remove ] || exit 0
     echo 'The folder name contains an unsupported control character' >&2; exit 1
 fi
 icon=$(printf '%s' "$here" | sed 's/\\/\\\\/g; s/\t/\\t/g')
@@ -93,21 +122,43 @@ entry=$applications/@ENTRY@
 config=${XDG_CONFIG_HOME:-}
 case $config in /*) ;; *) config=$HOME/.config ;; esac
 autostart=$config/autostart/@AUTOSTART@.desktop
-started_by() { sed -n 's/^TryExec=//p' "$applications/$1" 2>/dev/null || :; }
+runnable() { [ -f "$1" ] && [ -x "$1" ]; }
+started_by() { desktop_try_exec "$applications/$1"; }
+desktop_try_exec() {
+    LC_ALL=C awk '
+        { sub(/\r$/, "") }
+        /^\[/ { desktop = ($0 == "[Desktop Entry]"); groups += desktop }
+        desktop && sub(/^TryExec[[:blank:]]*=[[:blank:]]*/, "") { value = $0; keys++ }
+        END { if (groups == 1 && keys == 1) print value }
+    ' "$1" 2>/dev/null
+}
 forget() {
     [ "$(started_by "$1")" = "$icon/Telegram" ] || return 0
+    # Ярлык нужен, чтобы определить владельца при повторной попытке.
+    for list in "$config/mimeapps.list" "$applications/mimeapps.list"; do
+        forget_links "$1" "$list" || return $?
+    done
+    printf '%s\n' "${XDG_CURRENT_DESKTOP:-}" | LC_ALL=C tr '[:upper:]:' '[:lower:]\n' |
+    while IFS= read -r desktop; do
+        case $desktop in ''|*[!a-z0-9_.-]*) continue ;; esac
+        for list in "$config/$desktop-mimeapps.list" "$applications/$desktop-mimeapps.list"; do
+            forget_links "$1" "$list" 'Default Applications' || return $?
+        done
+    done || return $?
     rm -f "$applications/$1"
-    links=$(readlink -f "$config/mimeapps.list" || :)
+}
+forget_links() {
+    links=$(readlink -f "$2" || :)
     [ -w "$links" ] || return 0
     id=$(printf '%s\n' "$1" | sed 's/\./[.]/g')
     sed -i -E '
         /^[[:blank:]]*\[/h
         /^[[:blank:]]*x-scheme-handler\/tg[[:blank:]]*=/!b
         x
-        /^[[:blank:]]*\[(Default Applications|Added Associations)\][[:space:]]*$/!{x;b;}
+        /^[[:blank:]]*\[('"${3:-Default Applications|Added Associations}"')\][[:space:]]*$/!{x;b;}
         x
         :remove
-        s/([=;])[[:blank:]]*'"$id"'[[:blank:]]*(;|$)/\1/
+        s/([=;])[[:blank:]]*'"$id"'[[:blank:]]*(;|([[:space:]]*)$)/\1\3/
         t changed
         b
         :changed
@@ -115,12 +166,99 @@ forget() {
         b remove
     ' "$links"
 }
+move_autostart() {
+    [ -f "$autostart" ] && [ ! -L "$autostart" ] && runnable "$here/Telegram.bin" && runnable "$here/Telegram" || return 0
+    case $listed in /*/Telegram) ;; *) return 0 ;; esac
+    [ -z "$(printf '%s' "$listed$here" | LC_ALL=C tr -cd '\001-\037\177')" ] || return 0
+    old_argument=$(printf '%s' "$listed" | sed 's/\\/\\\\\\\\/g; s/["`$]/\\\\&/g; s/%/%%/g; s/\t/\\t/g')
+    old_prefix=
+    new_prefix=
+    case $listed in *%*) old_prefix='env ' ;; esac
+    case $here in *%*) new_prefix='env ' ;; esac
+    old_exec=$(printf 'Exec=%s"%s"' "$old_prefix" "$old_argument")
+    new_exec=$(printf 'Exec=%s"%s/Telegram"' "$new_prefix" "$argument")
+    autostart_text=$(
+        section=
+        desktop_seen=
+        found_exec=
+        found_try=
+        while IFS= read -r line || [ -n "$line" ]; do
+            key=${line%"$cr"}
+            ending=${line#"$key"}
+            case $key in
+                '[Desktop Entry]') [ -z "$desktop_seen" ] || exit 1; desktop_seen=yes; section=$key ;;
+                '['*) section=$key ;;
+            esac
+            if [ "$section" = '[Desktop Entry]' ]; then
+                normalized=$key
+                case $key in
+                    Exec*|TryExec*|Hidden*|X-GNOME-Autostart-enabled*)
+                        normalized=$(printf '%s\n' "$key" | LC_ALL=C sed 's/[[:blank:]]*=[[:blank:]]*/=/; s/[[:blank:]]*$//') ;;
+                esac
+                case $normalized in
+                    Hidden=true|X-GNOME-Autostart-enabled=false) exit 1 ;;
+                    Exec=*)
+                        [ -z "$found_exec" ] && [ "$normalized" = "$old_exec" ] || exit 1
+                        found_exec=yes
+                        key=$new_exec ;;
+                    TryExec=*)
+                        [ -z "$found_try" ] && [ "$normalized" = "TryExec=$old_try" ] || exit 1
+                        found_try=yes
+                        key=TryExec=$icon/Telegram ;;
+                esac
+            fi
+            printf '%s%s\n' "$key" "$ending"
+        done < "$autostart"
+        [ "$found_exec:$found_try" = yes:yes ]
+    ) || return 0
+    temporary=$(mktemp "$autostart.XXXXXX")
+    if ! printf '%s\n' "$autostart_text" > "$temporary" || ! mv -f "$temporary" "$autostart"; then
+        rm -f "$temporary"
+        return 1
+    fi
+}
 case ${1-} in
-    --remove) forget @ENTRY@; for id in @OWN@; do forget "$id"; done; [ "$(sed -n 's/^TryExec=//p' "$autostart" 2>/dev/null)" != "$icon/Telegram" ] || rm -f "$autostart"; exit 0 ;;
+    --remove)
+        forget @ENTRY@
+        for id in @OWN@; do forget "$id"; done
+        autostart_try=$(desktop_try_exec "$autostart") || exit 0
+        [ "$autostart_try" != "$icon/Telegram" ] || rm -f "$autostart"
+        exit 0 ;;
     --moved)
-        listed=$(printf '%b' "$(started_by @ENTRY@)")
+        old_try=$(desktop_try_exec "$entry") || exit 0
+        listed=$(printf '%b' "$old_try")
         [ -n "$listed" ] || exit 0
-        if [ -f "$listed" ] && [ -x "$listed" ]; then exit 0; fi ;;
+        if runnable "$listed"; then
+            # Узнаём только такую же оболочку пакета и сохраняем чужие программы.
+            runnable "$here/Telegram.bin" && cmp -s -- "$listed" "$here/Telegram" || exit 0
+            if runnable "${listed%/*}/Telegram.bin"; then exit 0; fi
+        fi
+        [ -r "$here/@ENTRY@" ] || exit 1
+        cr=$(printf '\r')
+        updated=$(
+            section=
+            while IFS= read -r line || [ -n "$line" ]; do
+                key=${line%"$cr"}
+                ending=${line#"$key"}
+                case $key in '['*) section=$key ;; esac
+                if [ "$section" = '[Desktop Entry]' ]; then
+                    case $key in
+                        Exec*=*|TryExec*=*|Icon*=*) name=$(printf '%s\n' "$key" | LC_ALL=C sed 's/[[:blank:]]*=.*//') ;;
+                        *) name= ;;
+                    esac
+                    case $name in
+                        Exec) key=$(printf 'Exec=%s"%s/Telegram" %%u' "$prefix" "$argument") ;;
+                        TryExec) key=TryExec=$icon/Telegram ;;
+                        Icon) key=Icon=$icon/@ICON@ ;;
+                    esac
+                fi
+                printf '%s%s\n' "$key" "$ending"
+            done < "$entry"
+        )
+        move_autostart
+        printf '%s\n' "$updated" > "$entry"
+        echo "Added $entry"
+        exit 0 ;;
 esac
 template=$(grep -v -e '^Exec=' -e '^TryExec=' -e '^Icon=' "$here/@ENTRY@")
 mkdir -p "$applications"
@@ -131,7 +269,8 @@ OWN_ENTRIES = ("org.telegram.LinkHandler.tg.desktop", "org.telegram.ShareFiles.d
 AUTOSTART_ENTRY = "org.telegram.Autostart"
 FILES = "package-files"
 UNINSTALL = r"""#!/bin/sh
-here=$(dirname "$(readlink -f "$0")")
+script=$(readlink -f "$0") || exit 1
+here=${script%/*}
 case $#${1-} in
     0 | 1--remove-data) ;;
     *) echo 'Usage: uninstall [--remove-data]' >&2; exit 2 ;;
@@ -245,6 +384,9 @@ def check_versions(output, oldest):
             family, _, number = name.partition("_")
             if name == "GLIBC_ABI_DT_RELR":
                 number = "2.36"
+            elif name in ("GLIBC_ABI_DT_X86_64_PLT", "GLIBC_ABI_GNU2_TLS"):
+                # Первый базовый релиз с маркером; в старых ветках он зависит от бэкпортов.
+                number = "2.43"
             if family in oldest and re.fullmatch(r"[\d.]+", number):
                 newest[family] = max(newest.get(family, (numbers(number), name)), (numbers(number), name))
         for family, (number, name) in sorted(newest.items()):
@@ -307,6 +449,10 @@ def system_library(name: str) -> bool:
     return name.startswith(SYSTEM_LIBRARIES)
 
 
+def linux_package_environment():
+    return {name: value for name, value in os.environ.items() if name not in ("LD_LIBRARY_PATH", "LD_PRELOAD")}
+
+
 def check_package(output, programs):
     for path in sorted(output.rglob("*")):
         name = path.relative_to(output).as_posix()
@@ -315,9 +461,15 @@ def check_package(output, programs):
         for folder in library_folders(path) if path.is_file() else ():
             if not internal_library_folder(output, path, folder):
                 sys.exit(f"{name} looks for libraries in {folder}, which is outside the package")
-    environment = {name: value for name, value in os.environ.items() if name != "LD_LIBRARY_PATH"}
+    environment = linux_package_environment()
+    environment["LC_ALL"] = "C"
     for program in programs:
-        for line in run("ldd", output / program, capture_output=True, text=True, env=environment).stdout.splitlines():
+        checked = run("ldd", "-r", output / program, capture_output=True, text=True, env=environment)
+        lines = checked.stdout.splitlines()
+        for line in (*lines, *checked.stderr.splitlines()):
+            if re.fullmatch(r"(?:undefined symbol: .+\s+\(.+\)|.+: version [`'][^']+' not found \(required by .+\))", line.strip()):
+                sys.exit(f"{program} has unresolved library symbols: {line.strip()}")
+        for line in lines:
             name, arrow, found = re.sub(r"\s+\(0x[0-9a-fA-F]+\)$", "", line.strip()).partition(" => ")
             if not arrow:
                 found = name
@@ -359,14 +511,35 @@ def licence_text(tree, source):
     return data[start:end + 2] + b"\n"
 
 
+def write_binary_strings(source, target):
+    tools = str(Path(__file__).resolve().parents[1])
+    if tools not in sys.path:
+        sys.path.append(tools)
+    from l10n_catalog import CatalogError, read_catalog
+    try:
+        entries = read_catalog(source, bare_keys=True)
+    except CatalogError as error:
+        sys.exit(str(error))
+    target.unlink(missing_ok=True)
+    target.write_bytes(plistlib.dumps({key: entry.value for key, entry in entries.items()}, fmt=plistlib.FMT_BINARY))
+
+
+def data_files(tree, pattern):
+    sources = named_files(tree, pattern)
+    for source in sources:
+        if not source.exists():
+            sys.exit(f"{pattern} in package.json points to a missing resource: {source}")
+    return sources
+
+
 def copy_data(tree, pattern, output):
-    for source in named_files(tree, pattern):
+    for source in data_files(tree, pattern):
         folder = output / source.parent.name if source.parent.suffix == ".lproj" else output
         if folder != output and folder.is_symlink():
             folder.unlink()
         folder.mkdir(exist_ok=True)
         if source.parent.name == "en.lproj" and source.name == "Localizable.strings":
-            run("plutil", "-convert", "binary1", "-o", folder / source.name, source)
+            write_binary_strings(source, folder / source.name)
         elif source.is_dir():
             shutil.copytree(source, folder / source.name)
         else:
@@ -385,6 +558,8 @@ def add_menu_entry(tree, desktop, output):
 
 def list_files(output):
     names = [path.relative_to(output).as_posix() + ("/" if path.is_dir() else "") for path in sorted(output.rglob("*"), reverse=True)]
+    if any("\n" in name for name in names):
+        sys.exit("a package file name contains a line break, which uninstall cannot represent")
     (output / FILES).write_text("\n".join([*names, FILES, ""]))
 
 
@@ -424,6 +599,20 @@ def system_licences(paths):
     return licences
 
 
+def pacman_spdx_files(identifier: str, common: Path) -> list[Path]:
+    aliases = {"GPL2": "GPL-2.0-or-later", "LGPL3": "LGPL-3.0-or-later"}
+    files = []
+    for term in re.split(r" (?:AND|OR) ", identifier):
+        match = re.fullmatch(r"([a-zA-Z0-9][a-zA-Z0-9.+-]*)(?: WITH ([a-zA-Z0-9][a-zA-Z0-9.+-]*))?", term)
+        if not match:
+            return []
+        licence, exception = match.groups()
+        files.append(common / f"{aliases.get(licence, licence)}.txt")
+        if exception:
+            files.append(common / "exceptions" / f"{exception}.txt")
+    return files if all(file.is_file() for file in files) else []
+
+
 def copy_pacman_licences(path: str, folder: Path, copied: set[str]) -> bool:
     pacman = shutil.which("pacman")
     if not pacman:
@@ -450,12 +639,12 @@ def copy_pacman_licences(path: str, folder: Path, copied: set[str]) -> bool:
     declared = re.search(r"^Licenses[ \t]*:[ \t]*(.+)$", query("-Qi", "--", owner) or "", re.M)
     identifiers = re.split(r"[ \t]{2,}", declared[1].strip()) if declared else []
     common = Path("/usr/share/licenses/spdx")
-    shared = [common / f"{name}.txt" for name in identifiers if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+-]*", name)]
-    shared = [file for file in shared if file.is_file()]
-    if not listed and (not shared or len(shared) != len(identifiers)):
+    groups = [pacman_spdx_files(name, common) for name in identifiers]
+    if not listed and (not groups or not all(groups)):
         return False
+    shared = dict.fromkeys(file for group in groups for file in group)
     destination = folder / "arch" / owner
-    for source in listed + shared:
+    for source in [*listed, *shared]:
         base = package_licenses if source.is_relative_to(package_licenses) else common.parent
         target = destination / source.relative_to(base)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -525,19 +714,36 @@ def collect_libraries(output, programs, own):
     libraries = output / "lib"
     (libraries / "sound").mkdir(parents=True)
     found, used_by = {}, {}
+    multiarch = loader = sound_consumer = ""
+    loader_architectures = {"ld-linux-x86-64.so.2": "x86_64-linux-gnu", "ld-linux-aarch64.so.1": "aarch64-linux-gnu"}
+    environment = {name: value for name, value in os.environ.items() if name != "LD_PRELOAD"}
     for program in (*programs, *own):
-        for line in run("ldd", output / program, capture_output=True, text=True).stdout.splitlines():
+        interpreter = ""
+        for line in run("ldd", output / program, capture_output=True, text=True, env=environment).stdout.splitlines():
             name, _, path = line.strip().partition(" => ")
+            if name.startswith("/"):
+                candidate = name.partition(" (")[0]
+                directory, _, filename = candidate.rpartition("/")
+                architecture = loader_architectures.get(filename)
+                if architecture:
+                    if directory in ("/lib", "/lib64", "/usr/lib", "/usr/lib64", f"/lib/{architecture}", f"/usr/lib/{architecture}"):
+                        interpreter = candidate
+                    if program == programs[0]:
+                        multiarch = architecture
             if path == "not found":
                 sys.exit(f"{program} needs {name}")
             if path.startswith("/") and not name.startswith("/"):
                 found[name] = re.sub(r"\s+\(0x[0-9a-fA-F]+\)$", "", path)
                 path = found[name]
+                if name == "libasound.so.2" and not sound_consumer:
+                    sound_consumer = program
                 if name in used_by and (name.startswith("libasound.") or not system_library(name)):
                     previous, consumer = used_by[name]
                     if previous != path and not os.path.samefile(previous, path) and not filecmp.cmp(previous, path, shallow=False):
                         sys.exit(f"{consumer} needs {name} from {previous}, but {program} needs it from {path}; the package can hold only one copy")
                 used_by[name] = path, program
+        if program == sound_consumer:
+            loader = interpreter
     shipped = {}
     for name, path in found.items():
         if name.startswith("libasound."):
@@ -548,8 +754,31 @@ def collect_libraries(output, programs, own):
             shutil.copy2(path, libraries / name)
         shipped[name] = path
     launcher = output / "Telegram"
-    launcher.write_text(LAUNCHER.replace("@PROGRAM@", programs[0]))
+    folders = f"/lib/{multiarch} /usr/lib/{multiarch}" if multiarch else ""
+    launcher.write_text(LAUNCHER.replace("@LOADER@", shlex.quote(loader)).replace("@CONSUMER@", shlex.quote(sound_consumer))
+                        .replace("@PROGRAM@", shlex.quote(programs[0])).replace("@MULTIARCH@", folders))
     launcher.chmod(0o755)
+    return shipped
+
+
+def collect_alsa_data(output):
+    source = Path("/usr/share/alsa")
+    target = output / "lib/sound/alsa"
+    files = [source / "alsa.conf"]
+    for directory in ("cards", "pcm"):
+        entries = sorted((source / directory).glob("*.conf"))
+        if not entries:
+            sys.exit(f"bundled ALSA needs its configuration files in {source / directory}")
+        files.extend(entries)
+    shipped = {}
+    for file in files:
+        if not file.is_file() or not file.resolve().is_relative_to(source.resolve()):
+            sys.exit(f"bundled ALSA needs a configuration file in {source}: {file}")
+        relative = file.relative_to(source)
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(file, destination)
+        shipped[f"alsa/{relative.as_posix()}"] = str(file)
     return shipped
 
 
@@ -758,13 +987,13 @@ def system_folder():
     return Path(os.environ["SYSTEMROOT"], "System32")
 
 
-def copy_swift_libraries(output, architecture, swift_folders):
+def copy_swift_libraries(output, architecture, swift_folders, *, copy=shutil.copy2):
     core = matching(swift_folders, "swiftCore.dll", architecture)
     if core is None:
         sys.exit(f"swiftCore.dll for {architecture} is in none of these folders: {', '.join(map(str, swift_folders)) or 'PATH is empty'}. Install the {architecture} Swift toolchain with its runtime and open a new terminal")
     for library in core.parent.glob("*.dll"):
         if architecture_of(library) == architecture:
-            shutil.copy2(library, output)
+            copy(library, output / library.name)
     return core
 
 
@@ -886,17 +1115,21 @@ def smoke(package, program, arguments):
             shutil.copytree(package, folder / package.name)
         else:
             shutil.unpack_archive(package, folder)
-        program = next(folder.iterdir()) / program
-        environment = dict(os.environ)
+        try:
+            program = next(folder.iterdir()) / program
+        except StopIteration:
+            sys.exit(f"{package.name} has no package folder")
+        environment = linux_package_environment() if SYSTEM == "Linux" else dict(os.environ)
         if SYSTEM == "Windows":
             environment["PATH"] = os.pathsep.join(map(str, (system_folder(), system_folder().parent)))
         elif SYSTEM == "Linux":
-            environment.pop("LD_LIBRARY_PATH", None)
             for key, prefix in (("XDG_DATA_HOME", "xdg-data-"), ("XDG_CONFIG_HOME", "xdg-config-")):
                 environment[key] = tempfile.mkdtemp(prefix=prefix, dir=folder)
         shot = folder / "shot.png"
         try:
             result = subprocess.run([*without_network(), str(program), "--root", str(folder / "data"), *arguments, "--shot", str(shot)], cwd=folder, env=environment, capture_output=True, timeout=300)
+        except OSError as error:
+            sys.exit(f"{program.name} from {package.name} could not start: {error}")
         except subprocess.TimeoutExpired as stopped:
             sys.exit(f"{program.name} from {package.name} did not finish its screenshot in five minutes\n{said(stopped)}")
         if result.returncode or not shot.exists():
@@ -914,10 +1147,12 @@ class App:
         self.jobs = jobs
         self.script = tree / description["script"] if "script" in description else None
         self.licenses = description["licenses"]
+        self.ffmpeg_licenses = description.get("ffmpegLicenses", {})
         self.library_licences = description.get("libraries")
         self.rust_crates = description.get("rustCrates", [])
         self.smoke = description["smoke"]
-        self.data = description.get("data", [])
+        self.source_data = description.get("sourceData", [])
+        self.data = [*self.source_data, *description.get("data", [])]
         self.desktop = description.get("desktop")
         self.oldest = description.get("oldest")
         self.setup = description.get("setup")
@@ -945,7 +1180,10 @@ class App:
         folders = []
         for crate in self.rust_crates:
             if isinstance(crate, dict):
-                folders.append(((self.tree / crate["cwd"]).resolve(), (self.tree / crate["manifest"]).resolve()))
+                override = os.environ.get(crate["cwdEnv"]) if "cwdEnv" in crate else None
+                directory = self.tree / (override or crate["cwd"])
+                directory = (directory / crate.get("subdir", "")).resolve()
+                folders.append((directory, (self.tree / crate["manifest"]).resolve()) if "manifest" in crate else directory)
             elif crate.startswith("engine:"):
                 folders.append((engine / crate.removeprefix("engine:")).resolve())
             else:
@@ -962,8 +1200,9 @@ class App:
         run(sys.executable, "-B", self.script, "--configuration", configuration, "--engine", engine, *jobs)
         if SYSTEM == "Windows":
             script = load(self.script)
-            self.files = script.files(engine)
-            return script.products(configuration, **script.variables(engine)), None
+            products = script.products(configuration, **script.variables(engine))
+            self.files = script.package_files(products) if hasattr(script, "package_files") else script.files(engine)
+            return products, None
         return self.tree / ".build" / configuration, None
 
     def build(self, configuration="release"):
@@ -1005,6 +1244,10 @@ class App:
             else:
                 shutil.copy2(path, output / path.name)
 
+    def check_source_data(self):
+        for pattern in self.source_data:
+            data_files(self.tree, pattern)
+
     def collect(self, output, products, window):
         symbols = output.with_name(f"{output.name}-symbols")
         for library in (window, *self.prebuilt) if window else ():
@@ -1017,6 +1260,12 @@ class App:
             shutil.copytree(self.tree / self.resources, output / self.resources)
         for name, source in self.licenses.items():
             (output / name).write_bytes(licence_text(self.tree, source))
+        if self.ffmpeg_licenses:
+            build = load(self.script)
+            cache = build.FFMPEG / build.architecture()
+            licences = load(build.CALLS).ffmpeg_licences(cache, self.ffmpeg_licenses.values())
+            for name, codec in self.ffmpeg_licenses.items():
+                (output / name).write_bytes(licences[codec])
         for pattern in ("*.bundle", "*.resources", "Assets.xcassets"):
             for bundle in products.glob(pattern):
                 if not (output / bundle.name).exists():
@@ -1032,6 +1281,30 @@ class App:
             add_menu_entry(self.tree, self.desktop, output)
 
 
+def archive_package(folder, kind):
+    try:
+        return Path(shutil.make_archive(str(folder), kind, folder.parent, folder.name))
+    except OSError as error:
+        sys.exit(f"could not archive {folder.name}: {error}")
+
+
+def rename_package_output(source, target):
+    if sys.platform != "linux":
+        source.rename(target)
+        return
+    import ctypes
+
+    # Оба пути уже находятся на файловой системе каталога публикации.
+    current_directory, no_replace = -100, 1  # AT_FDCWD, RENAME_NOREPLACE
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, "renameat2 is unavailable", str(target))
+    sys.audit("os.rename", os.fspath(source), os.fspath(target), -1, -1)
+    if rename(current_directory, os.fsencode(source), current_directory, os.fsencode(target), no_replace):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(target))
+
+
 def publish(unfinished):
     moved = []
     try:
@@ -1040,17 +1313,47 @@ def publish(unfinished):
             if os.path.lexists(target):
                 sys.exit(f"{target.name} appeared during the build: move it away or name a new folder")
             original = source.lstat()
-            source.rename(target)
+            try:
+                rename_package_output(source, target)
+            except FileExistsError:
+                sys.exit(f"{target.name} appeared during the build: move it away or name a new folder")
             moved.append((source, target, original))
     except BaseException:
         for source, target, original in reversed(moved):
             try:
                 if os.path.samestat(original, target.lstat()):
-                    target.rename(source)
+                    rename_package_output(target, source)
             except OSError as error:
                 print(f"could not put {target} back: {error}", file=sys.stderr)
         print(f"check the unfinished package in {unfinished}", file=sys.stderr)
         raise
+
+
+def check_output_name_lengths(parent, names):
+    if not hasattr(os, "pathconf"):
+        return
+    directory = next(path for path in (parent, *parent.parents) if path.is_dir())
+    limit = os.pathconf(directory, "PC_NAME_MAX")
+    if limit < 0:
+        return
+    for path in names:
+        size = len(os.fsencode(path.name))
+        if size > limit:
+            sys.exit(f"{path.name} is too long for the output filesystem ({size} bytes, limit {limit}): choose a shorter output name")
+
+
+def update_feed(value: str) -> str:
+    try:
+        address = urllib.parse.urlsplit(value)
+        if value.startswith("https://") and address.hostname and not any(char.isspace() for char in address.hostname):
+            # urlsplit проверяет номер порта только при чтении port.
+            _ = address.port
+            return value
+        if value.startswith("file:") and address.path.startswith("/"):
+            return value
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("use an HTTPS URL with a host or an absolute file URL")
 
 
 def main():
@@ -1059,7 +1362,7 @@ def main():
     parser.add_argument("--tree", type=Path, default=Path.cwd(), help="the Swift package to build, with a package.json that names its parts (the current folder)")
     parser.add_argument("--configuration", choices=("debug", "release"), default="release", help="how the programs are built (release)")
     parser.add_argument("--jobs", type=int, metavar="N", help="parallel build jobs (a positive integer, defaults to each build step's own limit)")
-    parser.add_argument("--feed", metavar="address", help="the signed feed where the app looks for updates; without it the app never asks for one")
+    parser.add_argument("--feed", type=update_feed, metavar="address", help="the signed feed where the app looks for updates; without it the app never asks for one")
     parser.add_argument("--smoke", action="store_true", help="unpack the package elsewhere, start it with an empty data folder and check its screenshot; it never signs in, and on Linux it has no network where unshare allows that")
     parser.add_argument("--oldest-system", action="store_true", help="Linux: stop when a file of the package needs a newer glibc or libstdc++ than \"oldest\" in package.json names")
     parser.add_argument("--setup", action="store_true", help="on Windows, make a setup program beside the zip; it needs Inno Setup 6")
@@ -1087,18 +1390,29 @@ def main():
         for folder in () if app.script else (*app.crates.values(), app.window["crate"]):
             check_rust(architecture, app.tree / folder, app.rust)
     os.environ.pop("CARGO_BUILD_TARGET", None)
-    output = options.output.resolve()
-    symbols = output.with_name(f"{output.name}-symbols")
+    output = options.output.parent.resolve() / options.output.name
     kind, ending = {"Windows": ("zip", "zip"), "Linux": ("gztar", "tar.gz")}.get(SYSTEM, (None, None))
-    if output.exists():
+    symbols = output.with_name(f"{output.name}-symbols") if kind and app.programs else None
+    setup = output.with_name(f"{output.name}-setup.exe") if options.setup else None
+    related = [path for path in (Path(f"{output}.{ending}") if kind else None, setup) if path is not None]
+    if os.path.lexists(output):
         sys.exit(f"{output.name} is already there: move it away or name a new folder")
-    if symbols.exists():
+    if symbols is not None and os.path.lexists(symbols):
         sys.exit(f"{symbols.name} is already beside the new folder: move it away, it belongs to an older package")
-    setup = output.with_name(f"{output.name}-setup.exe")
-    for older in [Path(f"{output}.{ending}")] * bool(kind) + [setup] * options.setup:
-        if older.exists():
+    for older in related:
+        if os.path.lexists(older):
             sys.exit(f"{older.name} is already there: move it away, it belongs to an older package")
+    check_output_name_lengths(output.parent, [path for path in (output, symbols, *related) if path is not None])
     output.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "linux":
+        try:
+            with tempfile.TemporaryDirectory(prefix="package-publish-", dir=output.parent) as scratch:
+                source = Path(scratch) / "source"
+                source.mkdir()
+                rename_package_output(source, source.with_name("target"))
+        except OSError as error:
+            sys.exit(f"cannot publish safely in {output.parent}: atomic rename without replacement failed: {error}")
+    app.check_source_data()
     unfinished = Path(tempfile.mkdtemp(prefix="unfinished-", dir=output.parent))
     try:
         folder = unfinished / output.name
@@ -1111,6 +1425,8 @@ def main():
         if SYSTEM == "Linux":
             programs = [packed(program) for program in app.programs]
             found = collect_libraries(folder, programs, app.libraries())
+            if "libasound.so.2" in found:
+                found.update(collect_alsa_data(folder))
             if app.library_licences is not None:
                 try:
                     library_licences(folder, found, app.library_licences)
@@ -1127,7 +1443,7 @@ def main():
             run(folder / launched(app.programs), "--compile", folder / app.resources)
         if app.desktop and SYSTEM == "Linux":
             list_files(folder)
-        package = Path(shutil.make_archive(str(folder), kind, unfinished, folder.name)) if kind else folder
+        package = archive_package(folder, kind) if kind else folder
         if options.smoke:
             smoke(package, launched(app.programs), app.smoke)
         if options.setup:
@@ -1135,14 +1451,12 @@ def main():
     except BaseException:
         shutil.rmtree(unfinished, ignore_errors=True)
         raise
-    # After a move, another process may have added files to the published tree.
-    # Keep it for inspection if publication fails and we move it back.
     publish(unfinished)
     shutil.rmtree(unfinished, ignore_errors=True)
     print(output.parent / package.name)
-    if symbols.is_dir():
+    if symbols is not None and symbols.is_dir():
         print(f"keep {symbols}: crash reports of this package can only be read with it")
-    if options.setup:
+    if setup is not None:
         print(setup)
 
 

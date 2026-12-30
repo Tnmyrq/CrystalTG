@@ -55,9 +55,10 @@ public extension PlatformServicing {
 public extension URL {
     var followingLinks: URL {
         #if os(Windows)
-        let target = absoluteURL.resolvingSymlinksInPath()
-        guard target.relativePath.hasPrefix("UNC/") else { return path.hasPrefix("//") ? self : target }
-        return URL(fileURLWithPath: "//" + target.relativePath.dropFirst(4))
+        let target = absoluteURL.resolvingSymlinksInPath(), name = target.relativePath
+        let start = name.hasPrefix("UNC/") ? 4 : name.hasPrefix("/") && !path.hasPrefix("/") ? 1 : 0
+        guard start > 0 else { return path.hasPrefix("//") ? self : target }
+        return URL(fileURLWithPath: "//" + name.dropFirst(start))
         #else
         return resolvingSymlinksInPath()
         #endif
@@ -288,11 +289,7 @@ public struct PlatformRegularFiles {
         #endif
     }
 
-    public func version(ofFile path: String) -> (size: Int64, stamp: String)? {
-        version(ofFile: path, avoidingRecall: false)
-    }
-
-    public func version(ofFile path: String, avoidingRecall: Bool) -> (size: Int64, stamp: String)? {
+    public func version(ofFile path: String, avoidingRecall: Bool = false) -> (size: Int64, stamp: String)? {
         guard !path.utf8.contains(0) else { return nil }
         #if os(Windows)
         let access: DWORD = avoidingRecall ? 0 : DWORD(FILE_READ_ATTRIBUTES)

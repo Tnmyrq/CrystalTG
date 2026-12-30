@@ -4,7 +4,6 @@ import InputDataUI
 import LoomCore
 @_spi(LoomTools) import LoomUI
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -13,34 +12,44 @@ import TelegramEngineBackend
 extension TelegramStart {
     fileprivate static var press: ((CGPoint, Bool) -> Void)?
 
+    public func inspectSample(in root: URL, send: @escaping (String, String, Float, Float) -> Void) {
+        let step = root.appendingPathComponent("step"), result = root.appendingPathComponent("result")
+        _ = Foundation.Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self, let data = try? Data(contentsOf: step),
+                  case let .list(fields)? = LoomJSON.decodeUTF8(data, maxBytes: 4096, maxNodes: 8), fields.count == 4 else { return }
+            try? FileManager.default.removeItem(at: step)
+            let command = fields[0].text, value = fields[1].text
+            var reply = Data()
+            if command == "tree" || command == "shot" {
+                let views = StartPages.inside(window.root).filter { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty }
+                if command == "tree" {
+                    reply = (try? JSONSerialization.data(withJSONObject: ["loom": views.map { view -> [String: Any] in
+                        let p = view.convert(CGPoint.zero, to: nil)
+                        return ["origin": [Double(p.x), Double(p.y)], "dark": view.theme.isDark, "elements": view.inspectionRows()]
+                    }])) ?? Data()
+                } else if let index = Int(value), views.indices.contains(index) { reply = views[index].snapshotPNG(scale: 1) ?? Data() }
+            } else { send(command, value, fields[2].asFiniteFloat ?? 0, fields[3].asFiniteFloat ?? 0) }
+            try? reply.write(to: result, options: .atomic)
+        }
+    }
+
     public static func prepareClicks(_ report: @escaping (String) -> Void, press: @escaping (CGPoint, Bool) -> Void) {
         let services = ClickServices(base: Platform.headless().workspace)
         services.report = { report("page-effect " + $0) }
-        Platform.install(Platform.headless(workspace: services, filePanels: services, input: WindowInput.start()))
+        let panels = HeadlessFilePanels()
+        panels.onOpen = { services.report("open file panel") }
+        panels.onSave = { services.report("save file panel") }
+        Platform.install(Platform.headless(workspace: services, filePanels: panels, input: WindowInput.start()))
         self.press = press
     }
 }
 
-private final class ClickServices: DesktopWorkspace, PlatformFilePanels {
+private final class ClickServices: DesktopWorkspace {
     var report: (String) -> Void = { _ in }
     override func openURI(_ uri: String) -> Bool { report("external link"); return true }
     override func openLocalFile(_ url: URL) -> Bool { report("file"); return true }
     override func openFile(_ path: String) -> Bool { report("file"); return true }
     override func activateFileViewerSelecting(_ urls: [URL]) { report("file viewer") }
-
-    func open(_ request: PlatformOpenPanelRequest, host: PlatformPanelHost, willPresent: ((PlatformPanel) -> Void)?,
-              completion: @escaping (PlatformPanelResult<[URL]>) -> Void) -> PlatformPanel {
-        report("open file panel")
-        return basePanels.open(request, host: host, willPresent: willPresent, completion: completion)
-    }
-
-    func save(_ request: PlatformSavePanelRequest, host: PlatformPanelHost, willPresent: ((PlatformPanel) -> Void)?,
-              completion: @escaping (PlatformPanelResult<URL>) -> Void) -> PlatformPanel {
-        report("save file panel")
-        return basePanels.save(request, host: host, willPresent: willPresent, completion: completion)
-    }
-
-    private let basePanels = Platform.headless().filePanels
 }
 
 final class StartPages {
@@ -50,30 +59,25 @@ final class StartPages {
         let id: String
         let screen: LoomPresentable
         var path: [String]?
-        var before: [Value]?
-        var pending = 0
-        var selected = false, focused = false
-        var route: [ObjectIdentifier: String] = [:]
-        var focus: ObjectIdentifier?
+        var before: (values: [Value], pending: Int, route: [ObjectIdentifier: String], focus: ObjectIdentifier?, target: Control)?
         var summary: [String: AnyHashable] = [:]
         var steps = 0, calm = 0
     }
 
-    private var waiting: [(id: String, state: [String: Value], peer: PeerId?, path: [String]?)]
+    private var waiting: [(id: String, state: [String: Value], peer: EnginePeer.Id?, path: [String]?)]
     private var shown: Shown?
     private var isReady = false, isLoading = false
     private let pictures = ProcessInfo.processInfo.environment["TG_PAGE_PICTURES"].map { URL(fileURLWithPath: $0) }
     private var posing: String?
-    private var timer: Foundation.Timer?
     private unowned let start: StartApp
 
     init(_ list: String, start: StartApp) {
         self.start = start
-        waiting = list.split(separator: "\n").compactMap { line in
+        waiting = list.split(separator: "\n").reversed().compactMap { line in
             guard case let .record(page)? = LoomJSON.decodeUTF8(Data(line.utf8), maxBytes: 1 << 16, maxNodes: 4096), let id = page["id"]?.asString else { return nil }
             var state: [String: Value] = [:]
             if case let .record(fields)? = page["state"] { for (name, value) in fields { state[name] = value } }
-            return (id, state, page["peer"].flatMap(PeerId.init(loomArgument:)), page["click"]?.asList?.compactMap(\.asString))
+            return (id, state, page["peer"].flatMap(EnginePeer.Id.init(loomArgument:)), page["click"]?.asList?.compactMap(\.asString))
         }
         if TelegramStart.press != nil {
             let libraries = start.libraries.context().libraries
@@ -89,12 +93,11 @@ final class StartPages {
             }
         }
         AppActions.missing = { [unowned start] in start.warn("page-action \($0)") }
-        let unset = LoomAppDataAccountHooks.unset
-        LoomAppDataAccountHooks.unset = { [unowned start] in
+        LoomAppDataAccountHooks.unset = { [unowned start, unset = LoomAppDataAccountHooks.unset] in
             start.warn("page-action \($0)")
             unset($0, $1)
         }
-        timer = Foundation.Timer.scheduledTimer(withTimeInterval: Self.step, repeats: true) { [unowned self] _ in advance() }
+        _ = Foundation.Timer.scheduledTimer(withTimeInterval: Self.step, repeats: true) { [unowned self] _ in advance() }
     }
 
     private func advance() {
@@ -106,35 +109,24 @@ final class StartPages {
         guard var page = shown else { return openNext(in: context) }
         let summary = Self.summary(of: page.screen)
         page.calm = summary == page.summary ? page.calm + 1 : 0
-        page.steps += 1
-        page.summary = summary
+        (page.steps, page.summary) = (page.steps + 1, summary)
         shown = page
         if let path = page.path {
             guard page.calm >= (page.before == nil ? 7 : 10) || page.steps >= Self.mostSteps else { return }
-            let menu = LoomMenuPresenter.isShown
+            let menu = LoomMenuPresenter.isShown, documents = Self.documents(in: page.screen)
+            let pending = documents.reduce(0) { $0 + $1.pendingAwaitCount }
             if !path.isEmpty {
                 guard page.before == nil || menu else { return reportAndClose(page, ["answer": "menu unavailable"]) }
                 let targets = controls(page.screen, menu: menu)
                 guard let target = targets.first(where: { $0.name == path[0] }) else { return reportAndClose(page, ["answer": "unavailable"]) }
-                page.before = snapshot(page.screen)
-                page.pending = pending(page.screen)
-                page.route = route()
-                page.focus = start.window.firstResponder.map(ObjectIdentifier.init)
-                page.selected = target.selected
-                page.focused = target.focused
+                page.before = (snapshot(documents), pending, route(), start.window.firstResponder.map(ObjectIdentifier.init), target)
                 if let screen = (page.screen as? LoomScreenModal)?.screen ?? page.screen as? LoomScreenController {
-                    if screen.onEvent == nil {
-                        screen.onEvent = { [weak start] name, _ in start?.warn("page-effect asks its caller: " + name) }
-                    }
-                    if screen.onResult == nil {
-                        screen.onResult = { [weak start] value in
-                            start?.warn("page-effect asks its caller: " + (value.asList?.first?.asString ?? value.asString ?? "result"))
-                        }
+                    screen.onEvent = screen.onEvent ?? { [weak start] name, _ in start?.warn("page-effect asks its caller: " + name) }
+                    screen.onResult = screen.onResult ?? { [weak start] value in
+                        start?.warn("page-effect asks its caller: " + (value.asList?.first?.asString ?? value.asString ?? "result"))
                     }
                 }
-                page.path = Array(path.dropFirst())
-                page.calm = 0
-                page.steps = 0
+                (page.path, page.calm, page.steps) = (Array(path.dropFirst()), 0, 0)
                 shown = page
                 start.warn("page-press")
                 TelegramStart.press?(target.point, target.secondary)
@@ -143,26 +135,23 @@ final class StartPages {
             guard let before = page.before else {
                 return reportAndClose(page, ["answer": "no controls", "controls": controls(page.screen, menu: false).map(\.name)])
             }
-            if let error = Self.documents(in: page.screen).compactMap({ $0.runtime.lastActionError }).first {
-                return reportAndClose(page, ["answer": "error " + error])
-            }
-            let opened = route().filter { page.route[$0.key] == nil }.values.sorted()
+            if let error = documents.compactMap(\.pageError).first { return reportAndClose(page, ["answer": "error " + error]) }
+            let opened = route().filter { before.route[$0.key] == nil }.values.sorted()
             if !opened.isEmpty { return reportAndClose(page, ["answer": "opened " + opened.joined(separator: ", ")]) }
             if menu {
                 let items = controls(page.screen, menu: true).map(\.name)
                 return reportAndClose(page, ["answer": "menu " + items.prefix(3).joined(separator: ", "), "controls": items])
             }
-            let after = snapshot(page.screen)
-            if before == after {
+            let after = snapshot(documents)
+            if before.values == after {
                 if page.steps < 20 { return }
-                if pending(page.screen) > page.pending { return reportAndClose(page, ["answer": "awaiting reply"]) }
-                if page.focused { return reportAndClose(page, ["answer": "already focused"]) }
-                if !page.selected, let focus = start.window.firstResponder, !(focus is LoomView), page.focus != ObjectIdentifier(focus) {
+                if pending > before.pending { return reportAndClose(page, ["answer": "awaiting reply"]) }
+                if before.target.focused { return reportAndClose(page, ["answer": "already focused"]) }
+                if !before.target.selected, let focus = start.window.firstResponder, !(focus is LoomView), before.focus != ObjectIdentifier(focus) {
                     return reportAndClose(page, ["answer": "focus changed"])
                 }
             }
-            let answer = after.isEmpty ? "closed" : before != after ? "changed" : page.selected ? "already selected" : "nothing"
-            return reportAndClose(page, ["answer": answer])
+            return reportAndClose(page, ["answer": after.isEmpty ? "closed" : before.values != after ? "changed" : before.target.selected ? "already selected" : "nothing"])
         }
         guard posing != nil || page.calm >= Self.calmSteps || page.steps == Self.mostSteps else { return }
         let functions = functions(of: page.screen)
@@ -186,12 +175,10 @@ final class StartPages {
     }
 
     private func openNext(in context: StartContext) {
-        guard !waiting.isEmpty else {
-            timer?.invalidate()
+        guard let next = waiting.popLast() else {
             start.warn("page-end")
             exit(0)
         }
-        let next = waiting.removeFirst()
         guard let peer = next.peer else { return open(next.id, next.state, next.path, [:]) }
         isLoading = true
         _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peer)) |> deliverOnMainQueue).start(next: { [weak self] in
@@ -225,13 +212,11 @@ final class StartPages {
     private struct Control {
         let name: String
         let point: CGPoint
-        let secondary: Bool
-        let selected: Bool
-        let focused: Bool
+        let secondary, selected, focused: Bool
     }
 
-    private func hasMenu(_ element: Element, in document: Document) -> Bool {
-        guard let action = element.style.onMenu else { return false }
+    private func hasMenu(_ action: Int32?, in document: Document) -> Bool {
+        guard let action else { return false }
         func emitsMenu(_ ops: [ActionOp]) -> Bool {
             guard ops.count == 1, let op = ops.first else { return false }
             switch op {
@@ -246,12 +231,7 @@ final class StartPages {
     private func controls(_ screen: LoomPresentable, menu: Bool) -> [Control] {
         var seen: [String: Int] = [:], result: [Control] = []
         let views = menu ? Self.inside(start.window.root).filter { view in
-            var parent = view.superview
-            while let next = parent {
-                if next is LoomMenuPanel { return true }
-                parent = next.superview
-            }
-            return false
+            sequence(first: view as LoomHostView, next: { $0.superview }).contains { $0 is LoomMenuPanel }
         } : Self.documents(in: screen)
         for view in views {
             let rows = view.inspectionRows()
@@ -259,12 +239,9 @@ final class StartPages {
                 guard let frame = row["frame"] as? [Int], let path = row["path"] as? String else { continue }
                 let local = CGPoint(x: CGFloat(frame[0]) + CGFloat(frame[2]) / 2, y: CGFloat(frame[1]) + CGFloat(frame[3]) / 2)
                 let point = view.convert(local, to: nil)
-                guard start.window.root.hitTest(point) === view else { continue }
-                let element = path.split(separator: ".").dropFirst().compactMap { Int($0) }.reduce(view.runtime.root) { $0.children[$1] }
-                guard !element.style.disabled, view.automationVisible(element) else { continue }
-                let taps = element.style.onTap != nil || element.kind == .button || element.kind == .toggle
-                let primary = taps && view.interactiveElement(at: local) === element
-                let secondary = hasMenu(element, in: view.runtime.document) && view.deepestElement(at: local, where: { $0.style.onMenu != nil }) === element
+                guard start.window.root.hitTest(point) === view, let element = view.element(atPath: path), !element.style.disabled, view.automationVisible(element) else { continue }
+                let primary = (element.style.onTap != nil || element.kind == .button || element.kind == .toggle) && view.interactiveElement(at: local) === element
+                let secondary = hasMenu(element.style.onMenu, in: view.pageDocument) && view.deepestElement(at: local, where: { $0.style.onMenu != nil }) === element
                 guard primary || secondary else { continue }
                 let children = rows.dropFirst(index + 1).prefix { ($0["path"] as? String)?.hasPrefix(path + ".") == true }
                 let title = children.lazy.filter { $0["visible"] as? Bool == true }.compactMap { $0["text"] as? String }.first
@@ -279,24 +256,20 @@ final class StartPages {
         return result
     }
 
-    private func pending(_ screen: LoomPresentable) -> Int {
-        Self.documents(in: screen).reduce(0) { $0 + $1.runtime.pendingAwaitCount }
-    }
-
-    private func snapshot(_ screen: LoomPresentable) -> [Value] {
-        Self.documents(in: screen).filter { $0.window != nil }.flatMap { view -> [Value] in
+    private func snapshot(_ views: [LoomView]) -> [Value] {
+        views.filter { $0.window != nil }.flatMap { view -> [Value] in
             view.inspectionRows().filter { $0["visible"] as? Bool == true }.map { row -> Value in
                 Value.string(["kind", "id", "text", "value", "selected", "focused", "disabled"].map { String(describing: row[$0]) }.joined(separator: "|"))
-            } + view.runtime.document.state.map { view.runtime.value(of: $0.name) ?? .null }
+            } + view.pageDocument.state.map { view.value(of: $0.name) ?? .null }
         }
     }
 
-    private static func inside(_ view: LoomHostView) -> [LoomView] {
+    fileprivate static func inside(_ view: LoomHostView) -> [LoomView] {
         ((view as? LoomView).map { [$0] } ?? []) + view.subviews.flatMap(inside)
     }
 
     private static func documents(in screen: LoomPresentable) -> [LoomView] {
-        return ((screen as? LoomScreenModal)?.screen ?? screen as? LoomScreenHost).map { inside($0.view) } ?? []
+        ((screen as? LoomScreenModal)?.screen ?? screen as? LoomScreenHost).map { inside($0.view) } ?? []
     }
 
     private static func summary(of screen: LoomPresentable) -> [String: AnyHashable] {
@@ -311,11 +284,11 @@ final class StartPages {
     private func functions(of screen: LoomPresentable) -> [String: [String]] {
         var missing: Set<String> = [], answered: Set<String> = [], silent: Set<String> = []
         for view in Self.documents(in: screen) {
-            let libraries = view.context.libraries, unimplemented = Set(libraries.unimplemented), document = view.runtime.document
+            let libraries = view.context.libraries, unimplemented = Set(libraries.unimplemented), document = view.pageDocument
             missing.formUnion(document.functions.filter { !$0.hasPrefix("store.") && (libraries.functions(named: $0).isEmpty || unimplemented.contains($0)) })
             for source in document.sources {
                 let slot = document.state[Int(source.slot)], name = document.functions[Int(source.function)]
-                if view.runtime.value(of: slot.name) == slot.initial { silent.insert(name) } else { answered.insert(name) }
+                if view.value(of: slot.name) == slot.initial { silent.insert(name) } else { answered.insert(name) }
             }
         }
         return ["missing": missing.sorted(), "answered": answered.sorted(), "silent": silent.sorted()]

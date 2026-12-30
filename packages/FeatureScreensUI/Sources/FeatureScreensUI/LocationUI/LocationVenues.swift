@@ -1,9 +1,7 @@
 import TelegramUtils
-import Foundation
 import LoomCore
 import LoomTelegramAPI
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import TelegramEngineBackend
@@ -50,7 +48,7 @@ extension LocationPickerHost {
         }
     }
 
-    private func venueRecords(_ collection: ChatContextResultCollection?, loading: Bool, query: String, cached: Bool = false) -> LoomAppDataUpdate {
+    private func venueRecords(_ collection: ChatContextResultCollection?, loading: Bool, query: String, cached: Bool = false, failed: Bool = false) -> LoomAppDataUpdate {
         var icons: [String: ImageMediaReference] = [:]
         let items: [Value] = (collection?.results ?? []).map { result in
             let id = "\(result.queryId)_\(result.id)"
@@ -64,28 +62,32 @@ extension LocationPickerHost {
             if let type = venue?.type {
                 let key = "venue:\(type)", resource = HttpReferenceMediaResource(url: "https://ss3.4sqi.net/img/categories_v2/\(type)_88.png", size: nil)
                 let icon = TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 60, height: 60), resource: resource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false)
-                icons[key] = .standalone(media: TelegramMediaImage(imageId: MediaId(namespace: 0, id: MediaId.Id(resource.url.hashValue)), representations: [icon], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: []))
+                icons[key] = .standalone(media: TelegramMediaImage(imageId: EngineMedia.Id(namespace: 0, id: EngineMedia.Id.Id(resource.url.hashValue)), representations: [icon], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: []))
                 record["icon"] = .string("media:\(key)")
                 record["type"] = .string(type)
-                record["colorHash"] = .int(Int(persistentHash32(type)))
+                record["colorHash"] = .int(Int(enginePersistentHash32(type)))
             }
             return .record(record)
         }
-        return LoomAppDataUpdate(["loading": .bool(loading), "cached": .bool(cached), "query": .string(query), "items": .list(items)], native: LoomAppDataImages(icons))
+        return LoomAppDataUpdate(["loading": .bool(loading), "cached": .bool(cached), "failed": .bool(failed), "query": .string(query), "items": .list(items)], native: LoomAppDataImages(icons))
     }
 
     private func observeVenues(_ point: PlatformCoordinate?, _ query: String) -> Signal<LoomAppDataUpdate, NoError> {
-        bot.get() |> deliverOnMainQueue |> mapToSignal { [weak self] botId -> Signal<LoomAppDataUpdate, NoError> in
+        bot.get() |> deliverOnMainQueue |> mapToSignal { [weak self] resolved -> Signal<LoomAppDataUpdate, NoError> in
             guard let self else { return .complete() }
-            guard let botId, let point else { return .single(venueRecords(nil, loading: botId == nil, query: "")) }
+            guard let resolved, let point else { return .single(venueRecords(nil, loading: resolved == nil, query: "")) }
+            guard let botId = resolved else { return .single(venueRecords(nil, loading: false, query: query, failed: true)) }
             let key = destination.isStory ? "\(point.latitude),\(point.longitude):\(query)" : query
             if let cached = results[key] { return .single(venueRecords(cached, loading: false, query: query, cached: true)) }
             let request = context.engine.messages.requestChatContextResults(botId: botId, peerId: chatId, query: query, location: .single((point.latitude, point.longitude)), offset: "")
-                |> `catch` { _ -> Signal<RequestChatContextResultsResult?, NoError> in .complete() } |> deliverOnMainQueue
+                |> deliverOnMainQueue
                 |> map { [weak self] result -> LoomAppDataUpdate in
                     guard let self else { return LoomAppDataUpdate(.null) }
                     results[key] = result?.results
                     return venueRecords(result?.results, loading: false, query: query)
+                }
+                |> `catch` { [weak self] _ -> Signal<LoomAppDataUpdate, NoError> in
+                    .single(self?.venueRecords(nil, loading: false, query: query, failed: true) ?? LoomAppDataUpdate(.null))
                 }
             return .single(venueRecords(nil, loading: true, query: query)) |> then(request)
         }

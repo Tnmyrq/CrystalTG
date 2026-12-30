@@ -2,7 +2,7 @@ import Foundation
 import InputDataUI
 import LoomCore
 import LoomTelegram
-import LoomUI
+@_spi(LoomTools) import LoomUI
 import Postbox
 import TelegramCore
 import TelegramTheme
@@ -13,19 +13,20 @@ import LoomCompiler
 final class ChatListLoomSelectionTests: XCTestCase {
     func testUploadProgressKeepsTheMountedActivityIndicator() throws {
         TestTheme.scaledOnce
-        let peer = ChatListLoomBench.sampleUsers(1)[0]
+        let peer = EnginePeer(ChatListLoomBench.sampleUsers(1)[0])
         let list = try KeyboardList(selected: 1, height: 280), view = list.view
         func show(_ input: PeerInputActivity?) { list.show(input, of: peer) }
         show(nil); XCTAssertNil(view.element(id: "chatlist-activity:chat-1"))
         show(.uploadingFile(progress: 1))
-        let first = try XCTUnwrap(view.element(id: "chatlist-activity:chat-1"))
-        let bar = try XCTUnwrap(first.keyframed.first)
+        let id = "chatlist-activity:chat-1", first = try XCTUnwrap(view.element(id: id))
+        func animated() -> [Element] { view.elements(in: id, where: { $0.style.keyframes != nil }) }
+        let bar = try XCTUnwrap(animated().first)
         for progress: Int32 in [15, 50, 98] { show(.uploadingFile(progress: progress)) }
-        XCTAssertTrue(view.element(id: "chatlist-activity:chat-1") === first && first.keyframed.first === bar)
+        XCTAssertTrue(view.element(id: id) === first && animated().first === bar)
         show(.recordingVoice)
-        let recording = try XCTUnwrap(view.element(id: "chatlist-activity:chat-1"))
-        XCTAssertFalse(recording.keyframed.contains { $0 === bar })
-        XCTAssertFalse(recording.keyframed.isEmpty)
+        _ = try XCTUnwrap(view.element(id: id)); let recording = animated()
+        XCTAssertFalse(recording.contains { $0 === bar })
+        XCTAssertEqual(recording.count, 3)
         show(nil); XCTAssertNil(view.element(id: "chatlist-activity:chat-1"))
     }
 
@@ -108,6 +109,30 @@ final class ChatListLoomSelectionTests: XCTestCase {
             let target = try XCTUnwrap(ChatListDropTarget.resolve(in: window, atWindowPoint: point))
             guard case let .peer(peer) = target.item else { return XCTFail("Expected a peer") }
             XCTAssertEqual(peer.id, peers[id]?.id); XCTAssertTrue(target.rect.contains(point))
+        }
+    }
+
+    func testAScreenReaderHearsWhichRowIsOpen() throws {
+        func chosen(_ name: String, _ state: [String: Value]) throws -> [String] {
+            let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "loomb", subdirectory: "Loom"))
+            var context = LoomUIContext(theme: .light, localize: { $0 })
+            context.libraries = LoomTelegramLibraries.registry()
+            let view = LoomView(document: try Document(data: try LoomScreenBuild.binary(at: url, profile: .telegram)), context: context, initialState: state, frame: CGRect(x: 0, y: 0, width: 380, height: 400), trust: .app)
+            view.updateNow()
+            return view.inspectionRows().filter { $0["selected"] as? Bool == true }.compactMap { $0["path"] as? String }
+        }
+        let rows = Value.list(["first", "second"].map { .record(["id": .string($0), "kind": .string("chat"), "title": .string($0), "label": .string($0), "next": .string(""), "swipe": .null]) })
+        let peers = Value.list(["first", "second"].map { .record(["id": .string($0), "title": .string($0), "presence": .null]) })
+        let contacts = Value.record(["ready": .bool(true), "items": peers, "now": .int(100), "timeDifference": .int(0)])
+        let documents: [(String) throws -> [String]] = [
+            { try chosen("chatlist.list", ["rows": .record(["head": .list([]), "pinned": .list([]), "rest": rows]), "selected": .string($0)]) },
+            { try chosen("forum.sidebar.rows", ["rows": rows, "selected": .string($0)]) },
+            { try chosen("contacts.list", ["visible": .bool(true), "data": contacts, "selection": .string($0)]) }
+        ]
+        for paths in documents {
+            let first = try paths("first"), second = try paths("second")
+            XCTAssertEqual([first.count, second.count], [1, 1], "\(first) \(second)")
+            XCTAssertNotEqual(first, second)
         }
     }
 }

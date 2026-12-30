@@ -1,7 +1,6 @@
 import PlatformServices; import Foundation
 import FoundationUtils
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramContext
 import TelegramTheme
@@ -52,9 +51,8 @@ private func searchSponsoredRowMenu(_ adPeer: AdPeer, context: any AccountContex
             report { finished in (request |> afterDisposed(finished)).start() }
         case "adRemove":
             if context.isPremium {
-                _ = context.engine.accountData.updateAdMessagesEnabled(enabled: false).startStandalone()
+                context.sayIfRefused(context.engine.accountData.updateAdMessagesEnabled(enabled: false)) { if $0 { LoomAppUI.toast(L.chat.disableAdTooltip, for: context.window) } }
                 removeAd(adPeer, true)
-                LoomAppUI.toast(L.chat.disableAdTooltip, for: context.window)
             } else {
                 context.showPremium(.no_ads, features: true)
             }
@@ -84,14 +82,15 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
     private let context: Context
     private let target: Target
     private let options: AppSearchOptions
-    private let communityId: PeerId?
-    private let open: (UIChatListEntryId?, MessageId?, Bool) -> Void
+    private let communityId: EnginePeer.Id?
+    typealias Open = (UIChatListEntryId?, EngineMessage.Id?, Bool, @escaping () -> Void) -> Void
+    private let open: Open
     let loomSearch: ChatListSearchLoomResults
     private let loomInput = ValuePromise<ChatListSearchInput>(ignoreRepeated: true)
     private let searchMessagesState = ValuePromise<SearchMessagesCache?>(nil)
     private let globalStorySearchState = Promise<StoryListContext.State?>(nil)
     private let disposable = MetaDisposable()
-    private let globalDisposable = MetaDisposable()
+    private let locationDisposable = MetaDisposable()
     private let refreshGlobalPostSearchStateDisposable = MetaDisposable()
     private let searchMenu = MetaDisposable()
 
@@ -114,7 +113,7 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
     private var scrollupOnNextTransition = false
 
     weak var owningSearchField: ChatListSearchField?
-    var setPeerAsTag: ((Peer?) -> Void)? = nil
+    var setPeerAsTag: ((EnginePeer?) -> Void)? = nil
     let isLoading = Promise<Bool>(false)
     private(set) var searchTags: SearchTags?
     var hasInteractiveLoomResults: Bool { loomSearch.isInteractive }
@@ -131,7 +130,7 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
         screen.analyticsScreen = searchTags?.text != nil ? AnalyticsScreen.searchHashtag : AnalyticsScreen.search
     }
 
-    init(context: Context, open: @escaping (UIChatListEntryId?, MessageId?, Bool) -> Void, options: AppSearchOptions, target: Target, communityId: PeerId? = nil, tags: SearchTags = .init(messageTags: nil, peerTag: nil)) {
+    init(context: Context, open: @escaping Open, options: AppSearchOptions, target: Target, communityId: EnginePeer.Id? = nil, tags: SearchTags = .init(messageTags: nil, peerTag: nil)) {
         self.context = context
         self.open = open
         self.options = options
@@ -139,7 +138,7 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
         self.communityId = communityId
         self.searchTags = tags
         self.loomSearch = ChatListSearchLoomResults(context: context)
-        globalDisposable.set((context.globalPeerHandler.get() |> deliverOnMainQueue).start(next: { [weak self] peerId in
+        locationDisposable.set((context.openChatLocations |> deliverOnMainQueue).start(next: { [weak self] peerId in
             if peerId == nil { self?.loomSearch.clearSelection() }
         }))
         reviseLoomInput()
@@ -147,7 +146,7 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
 
     deinit {
         searchMenu.dispose()
-        globalDisposable.dispose()
+        locationDisposable.dispose()
         disposable.dispose()
         refreshGlobalPostSearchStateDisposable.dispose()
     }
@@ -258,15 +257,16 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
                                             pages: pages, stories: globalStorySearchState.get()) { [weak self] in self?.completePage($0) }
         let appearanceToken = Atomic(value: 0)
         let appearance = appearanceSignal |> map { ($0, appearanceToken.modify { $0 + 1 }) }
-        let stage = screen.viewOnStage |> filter { $0 } |> distinctUntilChanged
-        let items = combineLatest(stage, loomInput.get()) |> mapToSignal { _, input in
-            sources.raw(input) |> map { ($0, input) }
+        let stage = screen.viewOnStage
+        let items = combineLatest(stage |> filter { $0 } |> take(1), loomInput.get()) |> mapToSignal { _, input in
+            sources.raw(input, onStage: stage)
         }
-        let updates = combineLatest(queue: prepareQueue, items, appearance, context.globalPeerHandler.get() |> distinctUntilChanged, HiddenChatsContext.context(for: context.account).visibility)
+        let updates = combineLatest(queue: prepareQueue, items, appearance, context.openChatLocations, HiddenChatsContext.context(for: context.account).visibility)
         |> map { value, appearance, location, visibility in
-            var (output, input) = value
+            var (output, page, input) = value
+            output.payload.page = page
             if case var .record(record) = output.payload.raw {
-                record["mode"] = .string(output.payload.page.rawValue)
+                record["mode"] = .string(page.rawValue)
                 record["visibility"] = ChatListSearchRaw.visibility(visibility)
                 record["appearance"] = .int(appearance.1)
                 output.payload.raw = .record(record)
@@ -376,16 +376,16 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
         payload.messagesByKey[key].flatMap { makeSearchMessageRow($0, context: context, target: target, initialSize: size ?? screen?.atomicSize.with { $0 } ?? .zero) }
     }
 
-    private func searchPeerRowMenu(peer: Peer, chatPeerId: PeerId? = nil, isRecent: Bool, adPeer: AdPeer? = nil) -> Signal<ChatListRowMenu?, NoError> {
+    private func searchPeerRowMenu(peer: EngineRawPeer, chatPeerId: EnginePeer.Id? = nil, isRecent: Bool, adPeer: AdPeer? = nil) -> Signal<ChatListRowMenu?, NoError> {
         let context = self.context
         let remove = isRecent ? SearchPeerMenuRemoval(kind: "recent", perform: {
             _ = context.engine.peers.removeRecentlySearchedPeer(peerId: peer.id).start()
         }) : nil
         let openInWindow = target.isForum ? nil : openPeerInWindow(peer, chatPeerId: chatPeerId, adPeer: adPeer)
-        return searchPeerMenu(peer: peer, context: context, target: target, canPin: true, remove: remove, adPeer: adPeer, openInWindow: openInWindow)
+        return searchPeerMenu(peer: EnginePeer(peer), context: context, target: target, canPin: true, remove: remove, adPeer: adPeer, openInWindow: openInWindow)
     }
 
-    private func openPeerInWindow(_ peer: Peer, chatPeerId: PeerId?, adPeer: AdPeer?) -> () -> Void {
+    private func openPeerInWindow(_ peer: EngineRawPeer, chatPeerId: EnginePeer.Id?, adPeer: AdPeer?) -> () -> Void {
         let context = self.context
         return {
             let openPeerId = chatPeerId ?? peer.id
@@ -414,8 +414,14 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
                 }
                 return
             }
+            let restore = { [weak self, previous = loomSearch.lastSelected, highlightEnabled, marked] in
+                guard let self, valid(), loomSearch.lastSelected == key else { return }
+                self.highlightEnabled = highlightEnabled
+                self.marked = marked
+                self.loomSearch.select(previous)
+            }
             loomSearch.select(key)
-            activateSearchRow(row, payload: payload, forceClose: forceClose)
+            activateSearchRow(row, payload: payload, forceClose: forceClose, restore: restore)
         case "separator":
             if key == "separator.15000", let cached = payload.cachedHashtag {
                 context.bindings.globalSearch(query ?? "", nil, hasResultsForScope ? cached : nil)
@@ -437,9 +443,9 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
             if changed { reviseLoomInput() }
         case "control":
             if isRecent, let rawId = row.peerId {
-                _ = context.engine.peers.removeRecentlySearchedPeer(peerId: PeerId(rawId)).start()
+                _ = context.engine.peers.removeRecentlySearchedPeer(peerId: EnginePeer.Id(rawId)).start()
             } else if let rawId = row.peerId, let peer = payload.renderedPeersById[rawId]?.peer ?? payload.peersById[rawId] {
-                setPeerAsTag?(peer)
+                setPeerAsTag?(EnginePeer(peer))
             }
         case "miniApp":
             if row.kind == "message" {
@@ -465,7 +471,7 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
                 } else if key.hasPrefix("global.") {
                     menu = searchPeerRowMenu(peer: peer, isRecent: false, adPeer: loomSearch.adForKey(key))
                 } else {
-                    menu = searchPeerRowMenu(peer: peer, chatPeerId: row.peerId.map(PeerId.init), isRecent: isRecent)
+                    menu = searchPeerRowMenu(peer: peer, chatPeerId: row.peerId.map(EnginePeer.Id.init), isRecent: isRecent)
                 }
             }
             if let menu { showLoomSearchRowMenu(menu, event: event, valid: valid) }
@@ -475,12 +481,12 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
             let saved = peer.id == top.selfPeer.id
             if action == "popular" {
                 Analytics.shared.send(AnalyticsEvents.searchResultSelect(resultKind: .recent))
-                open(.chatId(.chatList(peer.id), peer.id, -1), nil, false)
+                open(.chatId(.chatList(peer.id), peer.id, -1), nil, false, {})
                 if !saved {
                     _ = context.engine.peers.addRecentlySearchedPeer(peerId: peer.id).start()
                 }
             } else {
-                let type: PopularItemType = saved ? .savedMessages(peer) : .peer(peer, top.unread[peer.id], top.online[peer.id] == true)
+                let type: PopularItemType = saved ? .savedMessages(EnginePeer(peer)) : .peer(EnginePeer(peer), top.unread[peer.id], top.online[peer.id] == true)
                 showLoomSearchRowMenu(popularPeerMenu(for: type, context: context), event: event, valid: valid)
             }
         case "ad":
@@ -560,12 +566,12 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
         return .media
     }
 
-    private func activateSearchRow(_ row: ChatListSearchLoomResults.Placement, payload: ChatListSearchPayload, forceClose: Bool) {
+    private func activateSearchRow(_ row: ChatListSearchLoomResults.Placement, payload: ChatListSearchPayload, forceClose: Bool, restore: @escaping () -> Void) {
         let context = self.context
-        var peer: Peer?
-        var peerId: PeerId?
-        var messageId: MessageId?
-        var message: Message?
+        var peer: EngineRawPeer?
+        var peerId: EnginePeer.Id?
+        var messageId: EngineMessage.Id?
+        var message: EngineRawMessage?
         var isGlobal = false
         var id: UIChatListEntryId?
         var resultKind: AnalyticsEvents.SearchResultSelectResultKind?
@@ -592,17 +598,13 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
             peer = loomSearch.peerForKey(row.key)
             adPeer = loomSearch.adForKey(row.key)
             isRecentApp = row.peerId.map(payload.recentAppIds.contains) ?? false
-            if peer != nil {
-                if row.key == "saved" {
-                    peerId = context.peerId
-                    resultKind = .chat
-                } else if let rawId = row.peerId {
-                    peerId = PeerId(rawId)
-                    isGlobal = row.key.hasPrefix("global.")
-                    resultKind = isGlobal ? .globalPeer : row.key.hasPrefix("recent.") || (row.key.hasPrefix("secret.") && payload.page == .recent) ? .recent : .chat
-                }
-            }
             if let peer {
+                peerId = row.key == "saved" ? context.peerId : row.peerId.map { EnginePeer.Id($0) }
+                if let peerId {
+                    isGlobal = row.key.hasPrefix("global.")
+                    let recent = row.key.hasPrefix("recent.") || (row.key.hasPrefix("secret.") && payload.page == .recent)
+                    resultKind = isGlobal ? .globalPeer : recent ? .recent : .chat
+                }
                 if case .savedMessages = target {
                     id = .chatId(.chatList(peer.id), peer.id, -1)
                 } else if peerIsChannelForum(peer) {
@@ -619,24 +621,12 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
             break
         }
 
-        if let resultKind {
-            Analytics.shared.send(AnalyticsEvents.searchResultSelect(resultKind: resultKind))
+        if let resultKind { Analytics.shared.send(AnalyticsEvents.searchResultSelect(resultKind: resultKind)) }
+        if let peer { _ = context.engine.storeSearchPeer(peer).start() }
+        if let peerId, row.kind != "message" { _ = context.engine.peers.addRecentlySearchedPeer(peerId: peerId).start() }
+        if let query, let peerId, messageId == nil, let postId = context.username(inLink: query, peerId: peerId)?.postId {
+            messageId = EngineMessage.Id(peerId: peerId, namespace: Namespaces.Message.Cloud, id: postId)
         }
-
-        let storedPeer: Signal<PeerId, NoError> = peer.map(context.engine.storeSearchPeer) ?? peerId.map { .single($0) } ?? .complete()
-
-        if let query, let peerId, messageId == nil {
-            if let postId = context.username(inLink: query, peerId: peerId)?.postId {
-                messageId = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: postId)
-            }
-        }
-
-        let recently: Signal<Void, NoError> = if let peerId, row.kind != "message" {
-            context.engine.peers.addRecentlySearchedPeer(peerId: peerId)
-        } else {
-            .single(Void())
-        }
-        _ = combineLatest(storedPeer, recently).start()
 
         highlightEnabled = false
         loomSearch.clearHighlight()
@@ -645,7 +635,7 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
         let close = forceClose || (messageId == nil && !isGlobal && searchTags?.listType == nil)
 
         if let message, let tags = searchTags, tags.publicPosts || tags.myMessages {
-            if AppActions.perform(.chatFocusHashtagSearchMessage, context, (cleanQuery, tags.myMessages, message)) == true {
+            if AppActions.perform(.chatFocusHashtagSearchMessage, context, (cleanQuery, tags.myMessages, .message(message))) == true {
                 return
             }
         }
@@ -654,13 +644,10 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
             context.openProfile(peerId)
             return
         }
-
-        if let adPeer {
-            context.engine.messages.markAdAction(opaqueId: adPeer.opaqueId, media: false, fullscreen: false)
-        }
-
+        if let adPeer { context.engine.messages.markAdAction(opaqueId: adPeer.opaqueId, media: false, fullscreen: false) }
         if let id {
-            open(id, messageId, close)
+            context.bindings.rootNavigation().restoreOnRefusal(restore)
+            open(id, messageId, close, restore)
         }
     }
 
@@ -670,7 +657,6 @@ final class ChatListSearchSession<Context: AccountContextProtocol> {
         case "enter": loomSearch.onStage = true
         case "top": loomSearch.scrollToTop()
         case "leave":
-            isLoading.set(.single(false))
             loomSearch.onStage = false
             pendingReturn = false
             searchMenu.set(nil)

@@ -227,6 +227,50 @@ test "Search suggestions fit below the search bar and use the same viewport" {
     expectCall("ui.chooseSuggestion", args: ["second", false, ""], count: 1)
 }
 
+test "Return and Tab choose the highlighted person in the search by sender" {
+    set(width: 400, highlightOnly: true)
+    handle("update", args: [[["id": "alice", "kind": "peer", "title": "Alice"], ["id": "bob", "kind": "peer", "title": "Bob"]], "mentions", -1, false])
+    handle("navKey", args: ["down"])
+    expect(highlighted == "bob" && selected == "")
+    handle("navKey", args: ["return"])
+    expectCall("ui.chooseSuggestion", args: ["bob", false, ""], count: 1)
+    handle("clear")
+    handle("update", args: [[["id": "alice", "kind": "peer", "title": "Alice"], ["id": "bob", "kind": "peer", "title": "Bob"]], "mentions", -1, false])
+    handle("navKey", args: ["down"])
+    expect(highlighted == "bob" && selected == "")
+    handle("navKey", args: ["tab"])
+    expectCall("ui.chooseSuggestion", args: ["bob", true, ""], count: 1)
+    handle("clear")
+    handle("update", args: [[["id": "carol", "kind": "peer", "title": "Carol"]], "mentions", -1, false])
+    handle("navKey", args: ["return"])
+    expectCall("ui.chooseSuggestion", args: ["carol", false, ""], count: 1)
+    expectCall("ui.pass", count: 0)
+    handle("clear")
+    handle("update", args: [[["id": "carol", "kind": "peer", "title": "Carol"]], "mentions", -1, false])
+    handle("navKey", args: ["escape"])
+    expectCall("ui.pass", count: 1)
+}
+
+test "Return opens the message reached with the arrows from the current match" {
+    set(width: 400, highlightOnly: true)
+    handle("update", args: [[
+        ["id": "a", "kind": "message", "detail": "First"],
+        ["id": "b", "kind": "message", "detail": "Second"],
+        ["id": "c", "kind": "message", "detail": "Third"]
+    ], "searchMessages", 0, true, "query"])
+    handle("navKey", args: ["down"])
+    handle("navKey", args: ["down"])
+    expect(selected == "c")
+    expectCall("ui.revealMinimal", args: ["c", "top"], count: 1)
+    handle("update", args: [rows + [["id": "d", "kind": "message", "detail": "Fourth"]], "searchMessages", 0, false, "query"])
+    handle("placed")
+    expect(selected == "c")
+    expectCall("ui.reveal", count: 0)
+    handle("navKey", args: ["up"])
+    handle("navKey", args: ["return"])
+    expectCall("ui.chooseSuggestion", args: ["b", false, ""], count: 1)
+}
+
 test "Appending search results keeps the selection without revealing it again" {
     set(width: 400, highlightOnly: true)
     handle("update", args: [[["id": "a", "kind": "message", "detail": "First"]], "searchMessages", 0, true, "query"])
@@ -1003,4 +1047,17 @@ test "The chosen command stays while the next letter leaves the same commands" {
     handle("navKey", args: ["return"])
     handle("update", args: [[["id": "start", "kind": "command", "command": "start", "detail": ""], ["id": "stop", "kind": "command", "command": "stop", "detail": ""]], "commands", -1, false, "/st"])
     expectCall("ui.chooseSuggestion", args: ["stop", false, "/stop "], count: 1)
+}
+
+test "the left and right keys mark the suggestion on that side, also in a right-to-left interface" {
+    handle("update", args: [[[
+        "id": "emoji", "kind": "emoji", "height": 40,
+        "plainEmoji": [["action": "emoji:0", "text": "🙂"], ["action": "emoji:1", "text": "😀"]]
+    ]], "emoji", -1, false])
+    handle("navKey", args: ["right"])
+    expect(cell == 1 && element("emoji:0").frame.x < element("emoji:1").frame.x)
+    handle("navKey", args: ["left"])
+    expect(cell == 0)
+    expect(keyForward("right", false) && !keyForward("left", false))
+    expect(keyForward("left", true) && !keyForward("right", true))
 }

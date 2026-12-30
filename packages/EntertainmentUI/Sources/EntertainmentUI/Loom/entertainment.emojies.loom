@@ -33,6 +33,7 @@ state width = 350
 let unicodeRowHeight = 34
 state height = 450
 state cursor = nil
+state hoveredCell = ""
 state message = ""
 state inserting = false
 state inserted = false
@@ -216,6 +217,7 @@ on willAppear() {
 }
 on willDisappear() {
     cursor = nil
+    hoveredCell = ""
     emojiPanel.mediaVisibility("willDisappear")
 }
 on hostWillAppear() {
@@ -225,6 +227,7 @@ on hostWillAppear() {
 on hostWillDisappear() {
     hosted = false
     cursor = nil
+    hoveredCell = ""
     emojiPanel.mediaVisibility("hostWillDisappear")
 }
 on prepare() { emojiPanel.mediaVisibility("prepare") }
@@ -242,7 +245,7 @@ on playAppearance(carried, animateNew) {
 }
 
 on change(name) {
-    if contains(["data", "width", "found", "keywords"], name) { cursor = nil }
+    if contains(["data", "width", "found", "keywords"], name) { cursor = nil; hoveredCell = "" }
     if name == "data" {
         if data.ready { ready = true }
         reconcileTab()
@@ -540,6 +543,8 @@ on toggleSearch() {
     }
 }
 
+func keyStep(name, rightToLeft) = name == "left" || name == "right" ? ((name == "right") != rightToLeft ? 1 : -1) : 0
+
 on moveCursor(name) {
     let cols = unicodeColumns()
     let blocks = filter(pickerSections(), s => s.kind == "unicodeBlock")
@@ -555,7 +560,7 @@ on moveCursor(name) {
     let i = name == "home" ? 0 : name == "end" ? lastRow : clamp((cursor.row ?? (delta < 0 ? lastRow + 1 : -1)) + delta, 0, lastRow)
     let row = rows[i]
     let lastCol = min(cols, count(row.block.items) - row.start) - 1
-    let col = name == "home" ? 0 : name == "end" ? lastCol : clamp((cursor.col ?? 0) + (name == "left" ? -1 : name == "right" ? 1 : 0), 0, lastCol)
+    let col = name == "home" ? 0 : name == "end" ? lastCol : clamp((cursor.col ?? 0) + keyStep(name, env.rtl), 0, lastCol)
     let item = catalog.unicodeCells(row.block, row.start + col, row.start + col + 1)[0]
     cursor = ["row": i, "col": col, "item": item]
     ui.revealMinimal("u." + item.id, delta < 0 || name == "home" ? "bottom" : "top")
@@ -612,7 +617,7 @@ component TabsBar(footer, entries) {
         if footer && !usesPickerStyle() {
             ColorFill(color: tabBorderColor()) {}.frame(height: 1).fillWidth()
         }
-        ScrollView(.horizontal, reveal: activeTab, wheel: "horizontal") {
+        ScrollView(.horizontal, reveal: activeTab, wheel: "pass") {
             Spacer().frame(width: isPopup() ? 4 : 6, height: 36)
             if hasRecentTab() {
                 let selected = activeTab == "recent"
@@ -632,7 +637,7 @@ component TabsBar(footer, entries) {
                 if selected {
                     ZStack {
                         PickerFill(tone: segmentsSelectionTone()).fillWidth().frame(height: 36).matchedGeometry("packsel").animation(duration: 0.2, curve: "easeOut")
-                        PickerClip { ScrollView(.horizontal, reveal: "segTab." + str(activeSegment), wheel: "horizontal") {
+                        PickerClip { ScrollView(.horizontal, reveal: "segTab." + str(activeSegment), wheel: "pass") {
                             for seg in segments key seg.id {
                                 let segSelected = activeSegment == seg.id
                                 ZStack {
@@ -697,7 +702,7 @@ component SearchBar() {
             }
             if showCategories {
                 Spacer()
-                ScrollView(.horizontal, reveal: "cat." + selectedCategory, wheel: "horizontal") {
+                ScrollView(.horizontal, reveal: "cat." + selectedCategory, wheel: "pass") {
                     for cat in categories key cat.id {
                         let isSel = selectedCategory == cat.id
                         ZStack {
@@ -720,12 +725,18 @@ component SearchBar() {
     }.padding(h: 8, v: 8).frame(height: 46).fillWidth().id("searchBar")
 }
 
+func hoverCell(id, over) {
+    if over { hoveredCell = id } else if hoveredCell == id { hoveredCell = "" }
+}
+
 component UnicodeCell(item, isRecent, cellW) {
     let cellId = "u." + item.id
     let order = unicodeOrder(item.emoji, selection)
     ZStack {
         if order != nil || cursor.item.id == item.id {
             PickerFill(tone: "selection").frame(width: 30, height: 30)
+        } else if hoveredCell == cellId {
+            PickerFill(tone: "tab").frame(width: 30, height: 30)
         }
         TintedLabel(text: item.emoji, font: 26).scale(order != nil ? 0.8 : 1)
         if order != nil {
@@ -734,6 +745,7 @@ component UnicodeCell(item, isRecent, cellW) {
     }.frame(width: cellW, height: unicodeRowHeight).pixelCenter().id(cellId)
         .pressScale(0.85).pressOpacity(1)
         .accessibility(item.emoji, role: "button")
+        .onHover { hoverCell(cellId, hovering) }
         .onTap { emit("unicodeTap", item, cellId) }
         .onMenu { emit("unicodeMenu", item, isRecent) }
         .onDrag { if data.canDrag { emojiPanel.dragEmoji("unicode", item.emoji, dx, dy, ended) } }
@@ -796,12 +808,18 @@ component AnimatedSectionBlock(section, order) {
                     let selections = map(items, item => animatedSelection(item, section.isCollectibles, selection))
                     let carried = map(items, item => carriedReactions["a." + section.id + "." + item.id] ?? false)
                     for item, index in items key item.id {
-                        EmojiCell(
-                            sectionId: section.id, packId: visiblePackId(section), isBig: section.isBig, isRecent: section.isRecent,
-                            item: item, order: order, carried: carried[index], cellW: cellW, sel: selections[index],
-                            popupReaction: popupReaction, animatedTint: animatedTint(item, section.isCollectibles),
-                            reactionIsLocked: reactionIsLocked(section.id, item), appearScale: appearScale(), appearDelay: appearDelay(order), appearAt: appearAt
-                        )
+                        let cellId = "a." + section.id + "." + item.id
+                        ZStack {
+                            if hoveredCell == cellId && selections[index].selected == "" {
+                                PickerFill(tone: "tab").frame(width: 30, height: 30)
+                            }
+                            EmojiCell(
+                                sectionId: section.id, packId: visiblePackId(section), isBig: section.isBig, isRecent: section.isRecent,
+                                item: item, order: order, carried: carried[index], cellW: cellW, sel: selections[index],
+                                popupReaction: popupReaction, animatedTint: animatedTint(item, section.isCollectibles),
+                                reactionIsLocked: reactionIsLocked(section.id, item), appearScale: appearScale(), appearDelay: appearDelay(order), appearAt: appearAt
+                            )
+                        }.onHover { if !item.placeholder { hoverCell(cellId, hovering) } }
                     }
                     if more > 0 && row == rowCount - 1 {
                         let moreTitle = "+" + str(more)

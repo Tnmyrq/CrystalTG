@@ -1,7 +1,6 @@
 import Foundation
 import XCTest; import PlatformServices
 import ChatHistoryModel
-import Postbox
 import TelegramCore
 import HostedRows
 import InputDataUI
@@ -44,9 +43,9 @@ private final class FlowSurface: ChatHistoryTestSurface {
         if !morphing.isEmpty { morphSignals.append(morphing) }
     }
 
-    override func surfaceAnimate(distance: CGFloat, from start: CGFloat?, duration: Double, timing: PlatformCurve, completion: @escaping (Bool) -> Void) {
+    override func surfaceAnimate(distance: CGFloat, position: ChatHistoryRowPosition?, from start: CGFloat?, duration: Double, timing: PlatformCurve, completion: @escaping (Bool) -> Void) {
         animations.append((distance, start)); log.append("animate"); distancesBeforeAnimations.append(self.distance); animationDurations.append(duration)
-        surfaceShow(distance: distance)
+        surfaceShow(distance: distance, position: position)
         if completesScrollAnimations { completion(true) }
     }
 
@@ -111,10 +110,10 @@ final class ChatLoomHistoryModelFlowTests: ChatUITestCase {
         XCTAssertNil(bridge.engine.summary.tracking)
 
         let (pipModel, pipSurface) = makeModel(rows: 20, height: 50, viewport: 150), row = pipModel.item(at: 1)
-        let peer = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(1))
-        let msg = MessageId(peerId: peer, namespace: Namespaces.Message.Cloud, id: 1), other = MessageId(peerId: peer, namespace: Namespaces.Message.Cloud, id: 2)
+        let peer = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(1))
+        let msg = EngineMessage.Id(peerId: peer, namespace: Namespaces.Message.Cloud, id: 1), other = EngineMessage.Id(peerId: peer, namespace: Namespaces.Message.Cloud, id: 2)
         var transcription: TranscribeAudioState?, drawsRoundVideo = true
-        let show: (MessageId) -> Bool = { id in InstantVideoPIP.shouldShow(for: id, in: pipModel) { $0 === row ? (msg, transcription, drawsRoundVideo) : nil } }
+        let show: (EngineMessage.Id) -> Bool = { id in InstantVideoPIP.shouldShow(for: id, in: pipModel) { $0 === row ? (msg, transcription, drawsRoundVideo) : nil } }
         XCTAssertTrue(!show(msg) && show(other))
         transcription = .loading; XCTAssertTrue(show(msg)); transcription = .revealed(false); XCTAssertTrue(show(msg)); transcription = .collapsed(false); XCTAssertFalse(show(msg))
         pipSurface.userScroll(toDistance: 75); XCTAssertTrue(pipModel.visibleRect(of: row).height == 25 && show(msg))

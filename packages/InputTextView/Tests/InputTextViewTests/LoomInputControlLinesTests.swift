@@ -5,16 +5,11 @@ import LoomCore
 import LoomUI
 @testable import InputTextView
 
-final class LoomInputControlLinesTests: XCTestCase {
-    override func setUp() {
-        super.setUp()
-        UITestBootstrap.install()
-    }
-
+final class LoomInputControlLinesTests: InputEditorTestCase {
     private func element(_ text: String, lines: Int?) throws -> Element {
         var props: [Prop] = [Prop(.text, .constant(.string(text)))]
         if let lines { props.append(Prop(.lineLimit, .constant(.int(lines)))) }
-        return try XCTUnwrap(LoomRuntime(document: Document(nodes: [Node(kind: .textField, props: props)])).root)
+        return try XCTUnwrap(LoomRustSession(document: Document(nodes: [Node(kind: .textField, props: props)])).root)
     }
 
     func testALineLimitGivesTheTextViewAScrollableMaximumHeight() throws {

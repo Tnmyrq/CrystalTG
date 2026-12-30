@@ -8,7 +8,6 @@ import LockdownMode
 import LocalAnimations
 import LoomCore
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -57,7 +56,7 @@ public final class WebappBrowserController {
         if isHidden { session.account.stateContext().show(self) } else { browser.makeKeyAndOrderFront(nil) }
     }
 
-    public func closeTab() { session.requestCloseTab(nil, checkConfirm: false) }
+    public func closeTab() { session.requestCloseTab(nil, checkConfirm: true) }
     func removeTab(_ unique: BrowserTabData.Unique) { session.removeTab(unique) }
 
     public func show() {
@@ -410,13 +409,13 @@ final class WebappBrowserSession {
         actionsDisposable.add(signal.startStrict(next: { [weak self, weak view, weak anchorView] webapps in
             guard let self, let view, let anchorView else { return }
             var apps: [String: EnginePeer] = [:]
-            var peers: [Peer] = []
+            var peers: [EnginePeer] = []
             let appRecord: (BrowserStateContext.FullState.Recommended) -> Value? = { webapp in
-                guard let user = webapp.peer._asPeer() as? TelegramUser else { return nil }
+                guard case let .user(user) = webapp.peer else { return nil }
                 let id = String(user.id.toInt64())
                 apps[id] = webapp.peer
-                peers.append(user)
-                var record: [String: Value] = ["id": .string(id), "peer": WebAppLoomPeer.model(user)]
+                peers.append(webapp.peer)
+                var record: [String: Value] = ["id": .string(id), "peer": WebAppLoomPeer.model(webapp.peer)]
                 if let count = user.subscriberCount { record["subscribers"] = .int(Int(count)) }
                 if let size = PremiumStatusControl.controlSize(user, false, left: false) {
                     record["status"] = .record(["width": .double(Double(size.width)), "height": .double(Double(size.height))])
@@ -452,19 +451,18 @@ final class WebappBrowserSession {
 
     func pageEntry(for id: String) -> WebappBrowserPageEntry? { uniqueById[id].flatMap { pages[$0] } }
 
-    func makeMedia(_ element: Element) -> LoomNativeControl? {
+    func makeMedia(_ element: any LoomMediaSlot) -> LoomNativeControl? {
         let prefix = "webBrowser:content:"
-        return element.style.image.hasPrefix(prefix) ? WebappBrowserPageControl(entry: pageEntry(for: String(element.style.image.dropFirst(prefix.count)))) : nil
+        return element.image.hasPrefix(prefix) ? WebappBrowserPageControl(entry: pageEntry(for: String(element.image.dropFirst(prefix.count)))) : nil
     }
 
-    func hostedLayer(_ element: Element) -> LoomHostedLayer? { toolbarLottie.hostedLayer(element) }
+    func hostedLayer(_ element: any LoomMediaSlot) -> LoomHostedLayer? { toolbarLottie.hostedLayer(element) }
 
     private func makeRecord(_ snapshot: Snapshot) -> Value {
-        let peers = snapshot.tabs.compactMap { $0.peer?._asPeer() }
+        let peers = snapshot.tabs.compactMap { $0.peer }
         if !peers.isEmpty { images.update(peers) }
         let tabValues: [Value] = snapshot.tabs.map { tab in
             let id = tabId(for: tab.unique)
-            let peer = tab.peer?._asPeer()
             let siteIcon: String
             if tab.external?.isSite == true, let image = tab.external?.favicon {
                 siteIcon = "browserSite:\(id):\(tab.selected ? 1 : 0):\(snapshot.themeVersion):\(snapshot.faviconVersion)"
@@ -482,7 +480,7 @@ final class WebappBrowserSession {
                 "pageTitle": page?.title.map(Value.string) ?? .null,
                 "subtitle": page?.subtitle.map(Value.string) ?? .null,
                 "pageURL": Self.urlRecord(page?.url),
-                "peer": peer.map(Self.peerRecord) ?? .null,
+                "peer": tab.peer.map(Self.peerRecord) ?? .null,
                 "siteIcon": .string(siteIcon),
                 "isSite": .bool(page?.isSite == true),
                 "loadingState": .string(loadingState),
@@ -500,7 +498,7 @@ final class WebappBrowserSession {
     private static func originRecord(_ data: BrowserTabData.Data) -> Value {
         switch data {
         case let .mainapp(peer, _), let .simple(peer, _, _, _), let .webapp(peer, _, _, _, _, _, _, _):
-            return ["kind": "bot", "peer": WebAppLoomPeer.model(peer._asPeer())]
+            return ["kind": "bot", "peer": WebAppLoomPeer.model(peer)]
         case let .straight(_, _, title, _):
             return ["kind": "straight", "title": .string(title)]
         case let .tonsite(url):
@@ -515,9 +513,9 @@ final class WebappBrowserSession {
         return ["host": .string(host), "path": .string(components.path), "query": .string(components.query ?? ""), "fragment": .string(components.fragment ?? "")]
     }
 
-    private static func peerRecord(_ peer: Peer) -> Value {
-        let verification = PremiumStatusControl.controlSize(peer, false, left: true)
-        let status = PremiumStatusControl.controlSize(peer, false, left: false)
+    private static func peerRecord(_ peer: EnginePeer) -> Value {
+        let verification = PremiumStatusControl.controlSize(peer._asPeer(), false, left: true)
+        let status = PremiumStatusControl.controlSize(peer._asPeer(), false, left: false)
         return [
             "id": .string(String(peer.id.toInt64())),
             "emojiStatus": .bool(peer.emojiStatus != nil),
@@ -566,7 +564,7 @@ final class WebappBrowserPageEntry {
     func menuItems() -> Value { page?.menuItems() ?? .list([]) }
     func menuPick(_ id: Value) { page?.menuPick(id) }
     func backPressed() { page?.backButtonPressed() }
-    func reloadPage() { page?.reloadPage() }
+    func reloadPage() { if let page { page.reloadPage() } else if request == nil { cancel?(); cancel = nil; startLoading() } }
     func add(_ tab: BrowserTabData.Data) -> Bool { analyticsOrigin.perform { page?.add(tab) ?? false } }
     func cancelPendingPageActions() { analyticsOrigin.perform { page?.cancelPendingPageActions() } }
     func fullscreenChanged(_ isFullscreen: Bool) { page?.fullscreenChanged(isFullscreen) }
@@ -630,8 +628,8 @@ final class WebappBrowserPageEntry {
 }
 
 private func makeWebViewController(context: any AccountContextProtocol, result: Signal<(RequestWebViewResult, AttachMenuBot?, BotAppSettings?), RequestWebViewError>, data: BrowserTabData.Data, unique: BrowserTabData.Unique, store: @escaping () -> PlatformWebStore, analyticsOrigin: BrowserAnalyticsOrigin, makeLinkManager: @escaping (BrowserTabData.Unique) -> BrowserLinkManager?) -> Signal<WebpageModalPage, RequestWebViewError> {
-    guard let bot = data.peer?._asPeer() else { return .fail(.generic) }
-    let canBeAttach = bot.botInfo?.flags.contains(.canBeAddedToAttachMenu) ?? false
+    guard let bot = data.peer else { return .fail(.generic) }
+    let canBeAttach = bot._asPeer().botInfo?.flags.contains(.canBeAddedToAttachMenu) ?? false
 
     return Signal { subscriber in
         let botData: (RequestWebViewResult, String) -> WebpageModalBotData = {
@@ -672,7 +670,7 @@ private func analyticsMiniAppEntry(_ data: BrowserTabData.Data) -> AnalyticsEven
     }
 }
 
-private final class WebappBrowserPageControl: LoomHostProvider {
+private final class WebappBrowserPageControl: LoomSlotControl {
     private let controller: LoomScreenHost
     private let instantView: InstantViewPage?
     private var appeared = false
@@ -686,7 +684,7 @@ private final class WebappBrowserPageControl: LoomHostProvider {
         instantView = entry?.page as? InstantViewPage
     }
 
-    func update(_ element: Element, theme: LoomTheme, animated: Bool) {
+    func updateSlot(_ slot: any LoomMediaSlot, theme: LoomTheme, animated: Bool) {
         guard !appeared else { return }
         appeared = true
         controller.viewWillAppear(animated)

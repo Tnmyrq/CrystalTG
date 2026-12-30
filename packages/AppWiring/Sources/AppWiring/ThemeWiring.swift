@@ -10,7 +10,6 @@ import LoomSignalBridge
 import LoomTelegram
 import LoomUI
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -154,8 +153,7 @@ public enum AppTheme {
         if presentation.fonts != .system { loomTheme.fontFamily = presentation.fonts }
         loomTheme.setNativeRichTruncationInk(presentation.colors.grayText.cgColor, for: "chatListTopicMain")
         loomTheme.imageScale = imageScale
-        let filter = presentation.contentFilter
-        if !filter.isIdentity { loomTheme.hostTextContentFilter = .init(id: filter, applyBGRA: filter.applyBGRA) }
+        loomTheme.hostTextContentFilter = presentation.hostTextContentFilter
         loomTheme.colors["emptyChatBackground"] = presentation.chatBackground.cgColor
         loomTheme.colors["emptyChatService"] = presentation.chatServiceItemColor.cgColor
         loomTheme.colors["emptyChatServiceText"] = presentation.chatServiceItemTextColor.cgColor
@@ -175,15 +173,14 @@ public enum AppTheme {
             func apply(_ palette: ColorPalette, associated: AssociatedWallpaper? = nil, cached: Wallpaper? = nil) {
                 _ = updateThemeInteractivetly(accountManager: context.sharedContext.accountManager, f: { settings in
                     var settings = settings.withUpdatedPalette(palette).withUpdatedCloudTheme(cloudTheme)
-                    let updated = (palette.isDark ? settings.defaultDark : settings.defaultDay).updateCloud { current in
-                        let wallpaper = associated ?? current?.wallpaper ?? AssociatedWallpaper(cloud: nil, wallpaper: palette.wallpaper.wallpaper)
-                        return DefaultCloudTheme(cloud: cloudTheme, palette: palette, wallpaper: wallpaper)
-                    }
+                    let current = palette.isDark ? settings.defaultDark : settings.defaultDay
+                    let wallpaper = associated ?? current.cloud?.wallpaper ?? AssociatedWallpaper(cloud: nil, wallpaper: palette.wallpaper.wallpaper)
+                    let updated = current.with(\.cloud, DefaultCloudTheme(cloud: cloudTheme, palette: palette, wallpaper: wallpaper))
                     settings = palette.isDark ? settings.withUpdatedDefaultDark(updated) : settings.withUpdatedDefaultDay(updated)
                     if let associated {
                         let active = cached.map { AssociatedWallpaper(cloud: associated.cloud, wallpaper: $0) } ?? associated
-                        settings = settings.withUpdatedDefaultIsDark(palette.isDark).updateWallpaper {
-                            $0.withUpdatedWallpaper(active.wallpaper).withUpdatedAssociated(active)
+                        settings = settings.withUpdatedDefaultIsDark(palette.isDark).updateWallpaper { _ in
+                            ThemeWallpaper(wallpaper: active.wallpaper, associated: active)
                         }.saveDefaultWallpaper()
                     }
                     if let cloudSettings {

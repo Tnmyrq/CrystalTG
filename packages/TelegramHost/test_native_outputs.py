@@ -1,5 +1,6 @@
-"""The new app Rust build folders must not become source inputs."""
+import json
 import os
+import plistlib
 import tempfile
 import time
 import unittest
@@ -41,7 +42,6 @@ class NativeOutputTests(unittest.TestCase):
         self.addCleanup(patches.stop)
 
     def settled(self, fingerprint):
-        # NTFS directory metadata can settle after a freshly-created fixture.
         previous = fingerprint()
         for _ in range(10):
             time.sleep(0.02)
@@ -63,6 +63,74 @@ class NativeOutputTests(unittest.TestCase):
         outputs = build.native_builds(self.engine)
         self.settled(lambda: unchanged.footprint(outputs))
         unchanged.finish(self.record, before, outputs, self.program)
+
+    def test_windows_cached_media_needs_the_runtime_dll_as_well_as_the_import_library(self):
+        with patch.object(build, "SYSTEM", "Windows"), patch.object(build.stamp, "digest", return_value="sources"):
+            for script, name, sources, _ in build.MEDIA_LIBRARIES:
+                with self.subTest(name=name):
+                    inside = "windows" if name == "tinyasr" else ""
+                    folder = (self.root / "core-xprojects" / script).parent / "build" / inside
+                    folder.mkdir(parents=True)
+                    library, runtime = folder / (name + ".lib"), folder / (name + ".dll")
+                    library.touch()
+                    runtime.touch()
+                    build.stamp.finish(folder, "sources")
+                    self.assertTrue(build.rust_library(script, name, sources, inside=inside, build=False))
+                    later = (folder / build.stamp.NAME).stat().st_mtime_ns + 2_000_000_000
+                    os.utime(runtime, ns=(later, later))
+                    self.assertFalse(build.rust_library(script, name, sources, inside=inside, build=False))
+                    runtime.unlink()
+                    self.assertFalse(build.rust_library(script, name, sources, inside=inside, build=False))
+                    with patch.object(build, "bash", side_effect=lambda *_: runtime.write_bytes(b"rebuilt")) as rebuild:
+                        build.rust_library(script, name, sources, inside=inside)
+                        rebuild.assert_called_once_with(script)
+                    build.place(runtime, self.scratch)
+                    self.assertEqual((self.scratch / runtime.name).read_bytes(), b"rebuilt")
+                    self.assertTrue(build.rust_library(script, name, sources, inside=inside, build=False))
+
+    def test_static_rust_libraries_do_not_need_a_runtime_dll(self):
+        with patch.object(build.stamp, "digest", return_value="sources"):
+            for system, script, name, filename in (("Windows", build.BRIDGE[0], "loom_bridge", "loom_bridge.lib"),
+                                                   ("Linux", "tlottie/build.sh", "tlottie", "libtlottie.a")):
+                with self.subTest(system=system), patch.object(build, "SYSTEM", system):
+                    folder = (self.root / "core-xprojects" / script).parent.resolve() / "build"
+                    folder.mkdir(parents=True)
+                    (folder / filename).touch()
+                    build.stamp.finish(folder, "sources")
+                    self.assertTrue(build.rust_library(script, name, "", build=False))
+
+    def test_window_metadata_filters_native_mac_and_linux_dependencies(self):
+        (self.window / "Cargo.lock").write_text("locked")
+        build.WINDOW_WITH_APP.parent.mkdir()
+        explicit = "x86_64-apple-darwin"
+        folder = build.LIBRARY.parent / "native" / "release"
+        folder.mkdir(parents=True)
+        for system, target, expected in (("Darwin", None, "host-tuple"), ("Darwin", explicit, None),
+                                         ("Linux", None, "host-tuple"), ("Windows", None, None)):
+            library = folder / {"Linux": "libloom_gpui.so", "Windows": "loom_gpui.dll", "Darwin": "libloom_gpui.dylib"}[system]
+            library.touch()
+            artifact = json.dumps({"reason": "compiler-artifact", "manifest_path": str(build.WINDOW_WITH_APP), "filenames": [str(library)]})
+            environment = {"CARGO_BUILD_TARGET": target} if target else {}
+            with self.subTest(system=system, target=target), patch.dict(os.environ, environment, clear=True), \
+                 patch.object(build, "SYSTEM", system), patch.object(build, "run", return_value=artifact) as run:
+                self.assertEqual(build.window_library(2), folder)
+                metadata, rustc = run.call_args_list
+                flags = ("--filter-platform", expected) if expected else ()
+                self.assertEqual(metadata.args, ("cargo", "metadata", "--format-version", "1", "--manifest-path", build.WINDOW_WITH_APP, *flags))
+                self.assertEqual(rustc.args[:3], ("cargo", "rustc", "--locked"))
+
+    def test_mac_bundle_copies_the_selected_window_over_a_stale_flat_build(self):
+        selected = build.LIBRARY.parent / "aarch64-apple-darwin/release"
+        for folder in (build.LIBRARY, selected, self.root / "Telegram-Mac", self.root / "Telegram.xcodeproj",
+                       self.scratch / "en.lproj", self.scratch / "Assets.xcassets"):
+            folder.mkdir(parents=True)
+        (self.root / "Telegram-Mac/Info.plist").write_bytes(plistlib.dumps({}))
+        (self.root / "Telegram.xcodeproj/project.pbxproj").write_text("MARKETING_VERSION = 1.0;")
+        (build.LIBRARY / "libloom_gpui.dylib").write_bytes(b"stale")
+        (selected / "libloom_gpui.dylib").write_bytes(b"current")
+        with patch.object(build.mac, "run"), patch.object(build.mac.subprocess, "check_output", return_value="27.0"), patch.object(Path, "symlink_to"):
+            app = build.mac.bundle(self.root, self.scratch, selected, [], "release", None)
+        self.assertEqual((app / "Contents/Frameworks/libloom_gpui.dylib").read_bytes(), b"current")
 
     def test_compiler_versions_and_the_source_scan_can_run_together(self):
         ready = Barrier(3, timeout=5)
@@ -99,6 +167,21 @@ class NativeOutputTests(unittest.TestCase):
                 with self.subTest(tool=tool):
                     with patch.dict(versions, {tool: "new"}):
                         self.assertIsNone(unchanged.program(self.record, self.inputs()))
+
+    def test_only_the_engine_cache_directory_date_can_change_when_restaging(self):
+        cache = self.engine / "cache"
+        cache.mkdir()
+        marker = cache / "unfinished"
+        package = self.engine / "Package.swift"
+        package.write_text("one")
+        os.utime(cache, (1, 1))
+        self.record_build(self.inputs())
+        marker.touch()
+        self.assertIsNone(unchanged.program(self.record, self.inputs()))
+        marker.unlink()
+        self.assertEqual(unchanged.program(self.record, self.inputs()), str(self.program))
+        package.write_text("two")
+        self.assertIsNone(unchanged.program(self.record, self.inputs()))
 
     def test_first_native_build_does_not_change_source_fingerprint(self):
         before = self.inputs()

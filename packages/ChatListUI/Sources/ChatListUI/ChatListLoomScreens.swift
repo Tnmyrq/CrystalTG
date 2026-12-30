@@ -1,32 +1,96 @@
 import Foundation; import ImageDecodeXPC
 import FeatureNavigation
+import HiddenChats
 import InputDataUI
 import LoomCore
+import LoomTelegramAPI
 import LoomUI; import FoundationUtils
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
+import TelegramEngineBackend
 import TelegramMediaImages
 import TelegramScreenBackend
 import TelegramUtils
 
-final class DialogAvatars: LoomBoundLibrary {
-    private let images: LoomImageSource
+final class DialogAvatars: LoomBoundLibrary, LoomPageBackend {
+    private let context: any AccountContextProtocol, savedOrder = MetaDisposable()
     init?(_ arguments: LoomScreenArguments) {
         guard let context = arguments.context else { return nil }
-        images = ChatListLoomRows.dialogAvatars(context)
+        self.context = context
     }
-    func bind(_ screen: inout LoomScreenConfiguration) { screen.images = images }
+    deinit { savedOrder.dispose() }
+    func bind(_ screen: inout LoomScreenConfiguration) { screen.images = ChatListLoomRows.dialogAvatars(context) }
+    func attach(_ screen: LoomScreenController) { _ = screen.hostObject("page") { self } }
+
+    func observe(_ read: LoomReadRequest, _: LoomCall, _: LoomAppDataAccountBackend, _ emit: @escaping (LoomAppDataUpdate) -> Void) -> (() -> Void)? {
+        let context = self.context, account = context.account
+        if case let .savedSearch(query) = read.fields {
+            guard !query.isEmpty else { emit(LoomAppDataUpdate(["query": "", "items": []])); return {} }
+            return (combineLatest(context.engine.messages.searchLocalSavedMessagesPeers(peerId: account.peerId, query: query, indexNameMapping: [:]), HiddenChatsContext.context(for: account).visibility) |> deliverOnMainQueue).start(next: { peers, visibility in
+                let visible = peers.filter { visibility.isVisible($0.id) }
+                emit(LoomAppDataUpdate(["query": .string(query), "items": .list(visible.map { LoomAppDataInviteRecords.peerName($0, id: $0.id.toInt64(), avatar: $0.id.avatarName) })], native: visible.map { $0._asPeer() }))
+            }).dispose
+        }
+        guard case .savedDialogs = read.fields else { return nil }
+        let dialogs = chatListViewForLocation(chatListLocation: .savedMessagesChats(peerId: account.peerId), location: .Initial(0, nil), filter: nil, account: account)
+        let updates = combineLatest(dialogs, HiddenChatsContext.context(for: account).visibility) |> deliverOnPrepareQueue |> map { update, visibility -> LoomAppDataUpdate in
+            let list = visibility.apply(to: update.list)
+            let rows = list.items.map { item -> Value in
+                .record(ChatListRowItem.dialogFields(peer: item.renderedPeer.peer?._asPeer(), peerId: item.renderedPeer.peerId, messages: item.messages.map { $0._asMessage() }, renderedPeer: item.renderedPeer, pinned: item.chatListIndex.pinningIndex != nil, muted: item.isMuted, context: context))
+            }
+            let peers = list.items.compactMap { $0.renderedPeer.peer?._asPeer() }
+            return LoomAppDataUpdate(["ready": true, "items": .list(rows), "accountPeerId": .peerKey(account.peerId), "privateSpace": .bool(visibility.isPrivate), "clock": ChatListRowItem.dialogClock], native: peers)
+        }
+        return (updates |> deliverOnMainQueue).start(next: emit).dispose
+    }
+
+    func perform(_ action: LoomActionRequest, _: LoomCall, _ backend: LoomAppDataAccountBackend) -> Bool {
+        if case let .reorderSaved(values) = action.fields {
+            guard !context.isFrozen else { return true }
+            let order = values.compactMap { Int64($0.text) }, ids = Set(order), accountId = context.account.peerId, engine = context.engine
+            guard ids.count == values.count else { return true }
+            savedOrder.set((engine.peers.getForumChannelPinnedTopics(id: accountId) |> castError(SetForumChannelTopicPinnedError.self) |> mapToSignal { current -> Signal<Never, SetForumChannelTopicPinnedError> in
+                guard ids.isSubset(of: Set(current)) else { return .complete() }
+                var available = order.makeIterator()
+                return engine.peers.setForumChannelPinnedTopics(id: accountId, threadIds: current.map { ids.contains($0) ? available.next() ?? $0 : $0 })
+            }).start())
+            return true
+        }
+        return Self.performSaved(action, backend, context: context)
+    }
+    func write(_ write: LoomWriteRequest, _ call: LoomCall, _ backend: LoomAppDataAccountBackend) -> Bool {
+        guard case let .toggleSavedPin(inputId) = write.fields else { return false }
+        guard !context.isFrozen, let id = backend.peerId(inputId) else { call.fail("failed"); return true }
+        backend.complete(call, context.engine.peers.toggleForumChannelTopicPinned(id: context.account.peerId, threadId: id.toInt64()), error: { if case let .limitReached(limit) = $0 { return String(limit) }; return "failed" })
+        return true
+    }
+
+    static func performSaved(_ action: LoomActionRequest, _ backend: LoomAppDataAccountBackend, context: any AccountContextProtocol) -> Bool {
+        let inputId: String
+        switch action.fields {
+        case .unhideSaved(let id), .deleteSaved(let id): inputId = id
+        default: return false
+        }
+        guard !context.isFrozen, let id = backend.peerId(inputId) else { return true }
+        if action.operation == .unhideSaved {
+            let hidden = HiddenChatsContext.context(for: context.account)
+            if hidden.current.privatePeerIds?.contains(id) == true { context.sayIfRefused(hidden.unhide([id])) }
+        } else {
+            _ = context.engine.peers.removeForumChannelThread(id: context.account.peerId, threadId: id.toInt64()).startStandalone()
+            AppActions.perform(.chatCloseDeletedSavedChat, context, id.toInt64())
+        }
+        return true
+    }
 }
 
 final class CreationPhoto: LoomBoundLibrary {
     let context: any AccountContextProtocol
-    private let media: LoomMediaImages, complete: ((PeerId) -> Void)?, publish: ((Value) -> Void)?
+    private let media: LoomMediaImages, complete: ((EnginePeer.Id) -> Void)?, publish: ((Value) -> Void)?
     private let loading = MetaDisposable()
     private var selection: (key: String, data: Data)?
     private var picking = false
-    var missing: [(PeerId, AddChannelMemberError)] = []
+    var missing: [(EnginePeer.Id, AddChannelMemberError)] = []
     private weak var page: LoomScreenController?
 
     init?(_ arguments: LoomScreenArguments) {
@@ -44,7 +108,7 @@ final class CreationPhoto: LoomBoundLibrary {
 
     func finish(_ result: Value) {
         guard let complete, let raw = Int64(result.text) else { return }
-        DispatchQueue.main.async { complete(PeerId(raw)) }
+        DispatchQueue.main.async { complete(EnginePeer.Id(raw)) }
     }
 
     private func discard() {
@@ -108,16 +172,16 @@ final class CreationPhoto: LoomBoundLibrary {
             default:
                 if case let .list(items) = value, items.count == 2, let raw = Int64(items[0].text),
                    let selection, items[1].text == LoomMediaImages.name(selection.key) {
-                    uploadAvatar(selection.data, context: context, peerId: PeerId(raw), channel: complete != nil)
+                    uploadAvatar(selection.data, context: context, peerId: EnginePeer.Id(raw))
                 }
                 publish?(value)
-                if case let .list(items) = value, let raw = items.first.flatMap({ Int64($0.text) }) { context.openPrivacyLimited(PeerId(raw), missing) }
+                if case let .list(items) = value, let raw = items.first.flatMap({ Int64($0.text) }) { context.openPrivacyLimited(EnginePeer.Id(raw), missing) }
             }
         }
     }
 }
 
-private func uploadAvatar(_ data: Data, context: any AccountContextProtocol, peerId: PeerId, channel: Bool) {
+private func uploadAvatar(_ data: Data, context: any AccountContextProtocol, peerId: EnginePeer.Id) {
     let engine = context.engine
     let path = NSTemporaryDirectory() + "tg_avatar_" + String(arc4random64()) + ".jpg"
     guard (try? data.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil else { return }
@@ -126,6 +190,6 @@ private func uploadAvatar(_ data: Data, context: any AccountContextProtocol, pee
         mapResourceToAvatarSizes(engine: engine, resource: resource, representations: representations)
     }) |> afterDisposed { removeFile(at: path) } |> deliverOnMainQueue
     _ = upload.startStandalone(error: { [weak context] _ in
-        if channel, let context { LoomAppUI.toast(L.unscoped.unknownError, for: context.window) }
+        if let context { LoomAppUI.toast(L.unscoped.unknownError, for: context.window) }
     })
 }

@@ -5,7 +5,6 @@ import ChatCore
 import ChatInputPanel
 import StoryViewerPolicy
 import ColorPalette
-import Postbox
 import TelegramCore
 import SwiftSignalKit
 import InputTextView
@@ -29,8 +28,8 @@ final class StoryInputBar {
     private static let stats = LoomShape.builder(["hasStory", "seenCount", "reactedCount", "forwardCount",
                                                   "sharable", "hasOwnReaction", "reaction", "reactionAnimated", "wideInput", "emojiState", "seen"])
     private var seenAvatars: (any LoomPeerAvatarSource)?
-    private var seenPeerIds: [PeerId] = []
-    private var viewerPeers: [Peer] = []
+    private var seenPeerIds: [EnginePeer.Id] = []
+    private var viewerPeers: [EnginePeer] = []
     private var reaction: StoryInputReactionLayer?
     private var reactionSerial = 0
     private(set) var reactionAnimated = false
@@ -169,7 +168,7 @@ final class StoryInputBar {
         }
         let peers = viewerPeers
         let data: Value = .record(["peers": .list(peers.enumerated().map { index, peer in
-            .record(["index": .int(index), "name": .string(peer.displayTitle)])
+            .record(["index": .int(index), "name": .string(peer._asPeer().displayTitle)])
         })])
         let items = LoomMenuHost.items(StoryViewerLoomMenus.name, bundle: .module, data: data, handler: "viewers", custom: { fields in
             guard let index = fields["index"]?.asInt, peers.indices.contains(index), let title = fields["title"]?.asString else { return [] }
@@ -185,14 +184,14 @@ final class StoryInputBar {
     }
 
     func controlAnchor(id: String) -> LoomPresentationHost {
-        let frame = inputFrame(id: id) ?? screen.view.element(id: id).map { screen.view.rect(of: $0) } ?? bounds
+        let frame = inputFrame(id: id) ?? screen.view.pageRect(id: id) ?? bounds
         return screen.view.popoverAnchor(frame: frame, slot: id)
     }
 
     func inputFrame(id: String) -> CGRect? {
         guard id == "reply.action" || id == "reply.attach" || id == "live.action" || id == "live.like" else { return nil }
         let path = id.split(separator: ".")
-        guard case let .record(bar)? = screen.view.runtime.value(of: "bar"), bar["ready"]?.isTruthy == true,
+        guard case let .record(bar)? = screen.view.value(of: "bar"), bar["ready"]?.isTruthy == true,
               case let .record(mode)? = bar[String(path[0])],
               case let .record(frame)? = mode[String(path[1])],
               let x = frame["x"]?.asDouble, let y = frame["y"]?.asDouble,
@@ -215,9 +214,8 @@ final class StoryInputBar {
     }
 
     func composerPlan(_ name: String, result: String, _ arguments: [Value]) -> Value? {
-        let runtime = screen.view.runtime
-        guard runtime.handle(name, arguments) else { return nil }
-        return runtime.value(of: result)
+        guard screen.view.dispatch(name, arguments) else { return nil }
+        return screen.view.value(of: result)
     }
 
     func publish(_ data: Value) {
@@ -227,7 +225,7 @@ final class StoryInputBar {
     }
 
     func animateAppearing() {
-        _ = screen.handle("appear", [])
+        _ = screen.handle("animateAppearing", [])
     }
 
     private func refresh(animated: Bool, state: StoryInteraction.State? = nil) {
@@ -245,10 +243,10 @@ final class StoryInputBar {
             let ids = visible.map { $0.id }
             if ids != seenPeerIds {
                 seenPeerIds = ids
-                viewerPeers = visible.map { $0._asPeer() }
+                viewerPeers = visible
                 let avatars = seenAvatars ?? LoomPeerAvatars.make(account: arguments.context.account, fallback: nil, placeholderFont: { _ in .avatar(14) })
                 seenAvatars = avatars
-                avatars.replacePeers(Array(viewerPeers.reversed()))
+                avatars.replacePeers(visible.reversed().map { $0._asPeer() })
             }
         }
         publishStats(state)
@@ -263,7 +261,7 @@ final class StoryInputBar {
                                 seenPeerIds.reversed().map { LoomPeerAvatars.name($0) }.loomValue))
     }
 
-    func setArguments(_ arguments: StoryArguments?, groupId: PeerId?) {
+    func setArguments(_ arguments: StoryArguments?, groupId: EnginePeer.Id?) {
         self.arguments = arguments
         if let composer {
             composer.setArguments(arguments, groupId: groupId)

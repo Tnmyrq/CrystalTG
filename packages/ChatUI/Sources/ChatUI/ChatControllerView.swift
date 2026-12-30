@@ -4,7 +4,6 @@ import LoomCore
 import LoomUI
 import Foundation; import FoundationUtils
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import ChatHeaderPanels
 import InputTextView
@@ -45,8 +44,8 @@ extension ChatControllerView {
         textInputSuggestionsView?.updateRect(animated: animated)
     }
 
-    func screenPlan() -> LoomRecord? {
-        screenLayout?.request("resolve", screenFacts)
+    func screenPlan(for facts: [Value]? = nil) -> LoomRecord? {
+        screenLayout?.request("resolve", facts ?? screenFacts)
     }
 
     /// On a wide page the document keeps the messages and the composer in a column in the middle.
@@ -94,14 +93,14 @@ public final class ChatControllerView: ChatInputDelegate {
 
     let inputContextHelper:InputContextHelper
     public let bubblesView: ChatHeaderBubblesView
-    var historyLoading: Bool { view.runtime.value(of: "historyLoading")?.isTruthy == true }
+    var historyLoading: Bool { view.value(of: "historyLoading")?.isTruthy == true }
     var searchInteractions:ChatSearchInteractions!
     let header:ChatHeaderController
     let chatInteraction: ChatInteraction
 
     var topicTabs: ChatHeaderState.MonoforumData?
     var monoforumHorizontalData: ChatHeaderState.MonoforumData?
-    var forumSidebarOpen: Bool { view.runtime.value(of: "sidebarOpen")?.isTruthy == true }
+    var forumSidebarOpen: Bool { view.value(of: "sidebarOpen")?.isTruthy == true }
     var onForumSidebarToggle: ((Bool) -> Void)?
 
     var transcriptionLoom: ChatVoiceTranscriptionLoom?
@@ -126,7 +125,7 @@ public final class ChatControllerView: ChatInputDelegate {
         self.chatInteraction = chatInteraction
         header = ChatHeaderController(chatInteraction)
         inputContextHelper = InputContextHelper(chatInteraction: chatInteraction)
-        inputContextHelper.launchSendFlight = { [weak chatInteraction] in chatInteraction?.launchMediaSendFlight($0, $1, $2) }
+        inputContextHelper.launchSendFlight = { [weak chatInteraction] in chatInteraction?.launchMediaSendFlight($0, $1, $2, $3) }
 
         guard let host = ChatScreenLoomHost(context: chatInteraction.interactionContext, frame: frameRect, chatTheme: theme, page: page) else {
             fatalError("chat screen did not open")
@@ -154,7 +153,7 @@ public final class ChatControllerView: ChatInputDelegate {
         inputView = ChatInputView(frame: initial?.rect("input") ?? .zero, chatInteraction: chatInteraction, scene: host.composer)
 
         let sharedContext = chatInteraction.interactionContext.sharedContext
-        host.watchSecurity(serviceChat: chatInteraction.peerId == PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(777000)), activeCall: { sharedContext.hasActiveCall }, back: { [weak self] in
+        host.watchSecurity(serviceChat: chatInteraction.peerId == EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(777000)), activeCall: { sharedContext.hasActiveCall }, back: { [weak self] in
             self?.bubblesView.backHandler?()
         }, confirm: { [weak self] title, text, button, confirmed in
             guard let window = self?.window else { return }
@@ -232,7 +231,7 @@ public final class ChatControllerView: ChatInputDelegate {
     }
 
     private var isPlaced: Bool {
-        guard !bubblesView.awaitsLayout, let placed, placed.facts == screenFacts, let plan = screenPlan() else { return false }
+        guard !bubblesView.awaitsLayout, let placed, placed.facts == screenFacts, let plan = screenPlan(for: placed.facts) else { return false }
         return plan.keys.allSatisfy { plan[$0] == placed.screen[$0] }
     }
 
@@ -261,7 +260,7 @@ public final class ChatControllerView: ChatInputDelegate {
     }
 
     public var responder: LoomFocusTarget? {
-        return inputView.responder
+        (screenHost.view.runtime.value(of: "barSearch")?.isTruthy == true ? header.searchResponder : nil) ?? inputView.responder
     }
 
     func applyChatTheme() {

@@ -54,14 +54,14 @@ public enum LoomDeveloperHooks {
     }
 }
 
-private final class LoomDeveloperAssistantControl: LoomHostProvider {
+private final class LoomDeveloperAssistantControl: LoomSlotControl {
     var nativeHost: LoomHost { controller.view }
     private let controller: LoomScreenHost
     private var didRequestFocus = false
 
     init(_ controller: LoomScreenHost) { self.controller = controller }
 
-    func update(_ element: Element, theme: LoomTheme, animated: Bool) {
+    func updateSlot(_ slot: any LoomMediaSlot, theme: LoomTheme, animated: Bool) {
         guard !didRequestFocus else { return }
         didRequestFocus = true
         controller.focusHostedInput()
@@ -97,7 +97,7 @@ final class LoomDeveloperWorkspace {
     let history: LoomDeveloperHistory
     private static let feedbackDocument = try? LoomScreenSource.bundled(id: "developer.workspace.feedback", bundle: .module).bundledDocument()
     private lazy var feedbackRuntime = Self.feedbackDocument.map {
-        LoomRuntime(document: $0, environment: LoomStrings.shared, trust: .app)
+        LoomRule(document: $0, environment: LoomStrings.shared, trust: .app)
     }
     private var toast: Value = .null
     private var toastRevision = 0
@@ -344,8 +344,7 @@ final class LoomDeveloperWorkspace {
     }
 
     func undoTitle(_ change: String, _ value: Value) -> String {
-        feedbackRuntime?.handle("undo", [.string(change), value])
-        return feedbackRuntime?.value(of: "text")?.asString ?? ""
+        feedbackRuntime?.run("undo", [.string(change), value], reading: "text")?.asString ?? ""
     }
 
     func showFlash(_ file: String, failure: String? = nil) {
@@ -459,8 +458,7 @@ final class LoomDeveloperWorkspace {
             }
         }
         let name = kind == .addon ? project?.name ?? "" : LoomDeveloperKind.id(key)
-        feedbackRuntime?.handle("assistant", [.string(name), editedCopyTitle.map(Value.string) ?? .null])
-        let title = feedbackRuntime?.value(of: "text")?.asString ?? ""
+        let title = feedbackRuntime?.run("assistant", [.string(name), editedCopyTitle.map(Value.string) ?? .null], reading: "text")?.asString ?? ""
         let request = LoomDeveloperAssistantRequest(
             key: "loom-developer:" + key,
             title: title, chipLabel: title,
@@ -475,7 +473,7 @@ final class LoomDeveloperWorkspace {
             },
             greeting: feedbackRuntime?.value(of: "greeting")?.asString
         )
-        guard let previousSize = assistantController?.view.bounds.size ?? feedbackRuntime?.pointSize(of: "assistantSize") else { return }
+        guard let previousSize = assistantController?.view.bounds.size ?? feedbackRuntime?.value(of: "assistantSize")?.positivePointSize else { return }
         assistantController?.view.removeFromSuperview()
         assistantController = nil
         assistantRevision += 1
@@ -743,14 +741,8 @@ extension LoomDeveloperWorkspace: LoomWorkspaceEditing {
         case let .item(.copyToolSetup, client): _ = LoomDeveloperMCPLaunch.copy(client)
         case .operation(.addToClaude):
             let result = LoomDeveloperMCPLaunch.addToClaudeDesktop()
-            LoomDeveloperMCPLaunch.claudeAdded = result == .added || result == .alreadyAdded
             workspace.publish()
-            switch result {
-            case .added: workspace.showToast("setupAdded")
-            case .alreadyAdded: workspace.showToast("setupAlreadyAdded")
-            case .notInstalled: workspace.showToast("setupMissing")
-            case .unreadable, .failed: workspace.showToast("setupFailed")
-            }
+            workspace.showToast(result.feedback.toast)
         #else
         case .setToolsEnabled, .item(.removeTool, _), .item(.copyToolSetup, _), .operation(.addToClaude): break
         #endif

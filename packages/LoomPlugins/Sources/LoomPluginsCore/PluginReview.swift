@@ -71,8 +71,8 @@ package struct LoomPluginReview {
                 return fields
             }
             let fields = Set(documents.flatMap(\.exprs).flatMap(\.code).compactMap { instruction -> String? in
-                guard case let .field(site) = instruction else { return nil }
-                return site.name
+                guard case let .field(name) = instruction else { return nil }
+                return name
             })
             if fields.contains("peerId"), fixtureFields.contains(where: { $0["peerId"] != nil }) {
                 used.formUnion(requested.intersection(["messages.read", "chats.read"]))
@@ -327,8 +327,7 @@ package struct LoomPluginReview {
             guard entries.indices.contains(index) else { complete(trace); return }
             guard ProcessInfo.processInfo.systemUptime < deadline else {
                 trace.limited = true
-                complete(trace)
-                return
+                return complete(trace)
             }
             let entry = entries[index]
             guard let document = package.document(entry.document) else { run(index + 1); return }
@@ -357,7 +356,10 @@ package struct LoomPluginReview {
                 }
             }
             let context = fixtureContext(entry).value(grants.contains)
-            let engine = LoomRuntime(document: document, initialState: ["context": context], lazy: false, libraries: libraries, trust: .user)
+            guard let engine = LoomHeadlessPage.open(document: document, initialState: ["context": context], lazy: false, libraries: libraries, trust: .user) else {
+                trace.limited = true
+                return run(index + 1)
+            }
             if let kind = entry.point.eventKind { trace.operations.insert(kind.sourceName) }
             engine.activateSources()
             _ = engine.handle("invoke", [context])
@@ -377,13 +379,12 @@ package struct LoomPluginReview {
         run(0)
     }
 
-    private static func settle(_ engine: LoomRuntime, deadline: TimeInterval, turns: Int = 0, complete: @escaping () -> Void) {
-        if engine.pendingAwaitCount > 0, turns < 8, ProcessInfo.processInfo.systemUptime < deadline {
-            DispatchQueue.main.async { settle(engine, deadline: deadline, turns: turns + 1, complete: complete) }
-        } else { complete() }
+    private static func settle(_ engine: LoomRustSession, deadline: TimeInterval, turns: Int = 0, complete: @escaping () -> Void) {
+        guard engine.pendingAwaitCount > 0, turns < 8, ProcessInfo.processInfo.systemUptime < deadline else { return complete() }
+        DispatchQueue.main.async { settle(engine, deadline: deadline, turns: turns + 1, complete: complete) }
     }
 
-    private static func sampleControls(in engine: LoomRuntime, deadline: TimeInterval) -> Bool {
+    private static func sampleControls(in engine: LoomRustSession, deadline: TimeInterval) -> Bool {
         var visited = Set<Int32>()
         var stack = [engine.root!]
         while !stack.isEmpty, ProcessInfo.processInfo.systemUptime < deadline {

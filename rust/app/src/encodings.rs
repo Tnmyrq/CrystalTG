@@ -77,7 +77,7 @@ mod tests {
 
     fn answer_bytes(answer: LoomBridgeAnswer) -> Option<Vec<u8>> {
         let text = format!("{answer:?}");
-        if !text.ends_with("state: 0 }") {
+        if answer.state != 0 {
             return None;
         }
         let id: u64 = text.split(['{', ':', ',']).nth(2)?.trim().parse().ok()?;
@@ -125,10 +125,7 @@ mod tests {
         assert!(!charset_page(204, &[], &mut [0; 4]));
 
         let input = [b"WINDOWS-1251".as_slice(), b"\xcf\xf0\xe8"].concat();
-        assert_eq!(
-            answer_bytes(decode_charset(12, &input)).unwrap(),
-            "При".as_bytes()
-        );
+        assert_eq!(answer_bytes(decode_charset(12, &input)).unwrap(), "При".as_bytes());
         assert!(answer_bytes(decode_charset(100, &input)).is_none());
         assert!(answer_bytes(decode_charset(u64::MAX, &input)).is_none());
         let unknown = [b"UNKNOWN".as_slice(), b"abc"].concat();

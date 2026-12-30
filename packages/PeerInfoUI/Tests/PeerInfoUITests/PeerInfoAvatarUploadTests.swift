@@ -3,7 +3,6 @@ import Foundation
 @testable import InputDataUI
 import Colors
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import XCTest
@@ -11,12 +10,12 @@ import XCTest
 
 final class PeerInfoAvatarUploadTests: XCTestCase {
     func testGroupAndChannelVideoPreparationProgressAndCancellation() {
-        let peer = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(4))
+        let peer = EnginePeer.Id(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(4))
         for arguments: PeerInfoManagedArguments<EntryTestContext> in [testGroupArgs(peerId: peer), testChannelArgs(peerId: peer)] { checkVideoProgress(arguments) }
     }
 
     func testUserVideoPreparationSeparatesSuggestionAndUploadState() {
-        let peer = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(54))
+        let peer = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(54))
         let arguments = testUserArgs(peerId: peer)
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         let suggestions = ValuePipe<VideoAvatarState>()
@@ -49,7 +48,22 @@ final class PeerInfoAvatarUploadTests: XCTestCase {
         uploads.putNext(.start(thumb: path)); wait(for: [prepared], timeout: 5)
         uploads.putNext(.progress(0.6)); wait(for: [progressed], timeout: 5)
         uploads.putNext(.error); wait(for: [cleared], timeout: 5)
+        XCTAssertEqual(notices, ["error", "error"])
         XCTAssertNotNil((arguments.state as? UserInfoState)?.suggestingPhotoState)
+    }
+
+    func testRefusedGroupAndChannelPhotoIsReported() {
+        let peer = EnginePeer.Id(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(4))
+        for arguments: PeerInfoManagedArguments<EntryTestContext> in [testGroupArgs(peerId: peer), testChannelArgs(peerId: peer)] {
+            let reported = expectation(description: "reported")
+            var notices: [String] = []
+            arguments.pageNotice = { kind, _ in notices.append(kind); reported.fulfill() }
+            let source = ValuePipe<VideoAvatarState>()
+            arguments.updateVideo(source.signal())
+            source.putNext(.error)
+            wait(for: [reported], timeout: 5)
+            XCTAssertEqual(notices, ["error"])
+        }
     }
 
     private func checkVideoProgress(_ arguments: PeerInfoManagedArguments<EntryTestContext>) {

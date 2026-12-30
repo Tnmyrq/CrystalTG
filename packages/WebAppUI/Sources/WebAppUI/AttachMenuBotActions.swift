@@ -1,7 +1,6 @@
 import AppAnalytics
 import Foundation
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import Strings
 import TelegramTheme
@@ -30,7 +29,8 @@ func openWebBot(_ bot: AttachMenuBot, context: any AccountContextProtocol, analy
         showModalAlert(for: context.hostWindow, data: data, completion: { _ in
             decision.resolve {
                 _ = origin.preserving(context.engine.messages.acceptAttachMenuBotDisclaimer(botId: bot.peer.id)).start()
-                installAttachMenuBot(context: context, peer: bot.peer._asPeer(), analyticsContext: origin.context, completion: {
+                context.sayIfRefused(installAttachMenuBot(context: context, peer: bot.peer._asPeer(), analyticsContext: origin.context), answered: {
+                    guard $0 else { return }
                     if installBot {
                         LoomAppUI.toast(L.webApp.attachSuccess(bot.peer._asPeer().displayTitle), for: context.hostWindow)
                     }
@@ -47,6 +47,6 @@ func openWebBot(_ bot: AttachMenuBot, context: any AccountContextProtocol, analy
     }
 }
 
-public func openJoinChatBotWebView(context: any AccountContextProtocol, botId: PeerId, url: String?, queryId: Int64, joinedPeerId: PeerId?, analyticsContext: AnalyticsContext?) {
+public func openJoinChatBotWebView(context: any AccountContextProtocol, botId: EnginePeer.Id, url: String?, queryId: Int64, joinedPeerId: EnginePeer.Id?, analyticsContext: AnalyticsContext?) {
     BrowserStateContext.get(context).openJoinChatWebView(botId: botId, url: url, queryId: queryId, peerId: joinedPeerId, analyticsContext: analyticsContext)
 }

@@ -6,7 +6,6 @@ import InputDataUI
 import LoomCore
 import LoomTelegramAPI
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -34,7 +33,7 @@ public final class PickerMediaSession: LoomBoundLibrary, LoomAppDataHost {
 
     public func observe(_ request: LoomReadRequest, call: LoomCall, update: @escaping (Value) -> Void) -> () -> Void {
         if request.operation == .gifRestriction {
-            let banned = chat.chatInteraction.flatMap { bannedPermission(from: $0.presentationPeer, for: .banSendGifs, cachedData: $0.presentationCachedData) }
+            let banned = chat.chatInteraction.flatMap { bannedPermission(from: $0.presentationPeer?.restrictionPeer, for: .banSendGifs, cachedData: $0.presentationCachedData) }
             update(["ban": banned.map { ["untilDate": .int(Int($0.until)), "personal": .bool($0.personal)] } ?? .null,
                     "canSchedule": .bool(chat.chatInteraction?.presentationCanSchedule == true)])
             return {}
@@ -43,7 +42,7 @@ public final class PickerMediaSession: LoomBoundLibrary, LoomAppDataHost {
             update(.null)
             return {}
         }
-        let saved = PickerEmojiData.orderedMedia(context.account.postbox, listId: Namespaces.OrderedItemList.CloudRecentGifs)
+        let saved = PickerEmojiData.orderedMedia(context.engine, listId: Namespaces.OrderedItemList.CloudRecentGifs)
         return (saved |> deliverOnMainQueue).start(next: { [weak self] entries in
             var page = AnimationPage()
             for entry in entries { page.append(entry.media._parse(), type: "gif", photo: false, media: true) }
@@ -102,7 +101,7 @@ public final class PickerMediaSession: LoomBoundLibrary, LoomAppDataHost {
     public func attach(_ screen: LoomScreenController) {
         screen._frameRect = NSMakeRect(0, 0, 350, 350)
         categories.set((context.engine.stickers.emojiSearchCategories(kind: .emoji) |> deliverOnMainQueue).start(next: { [weak screen] categories in
-            screen?.set("groups", categories.pickerRows)
+            screen?.set("groups", categories?.pickerRows ?? [])
         }))
         lifecycle.attach(release: { [weak self, weak screen] in
             self?.request("", nil)
@@ -173,8 +172,8 @@ private final class AnimationPlayback: EntertainmentHostedPageControl, LoomNativ
 
     func setPlayable(_ playable: Bool) { gif.setPlayable(playable) }
 
-    override func update(_ element: Element, theme: LoomTheme, animated: Bool) {
-        let size = element.frame.size
+    override func updateSlot(_ slot: any LoomMediaSlot, theme: LoomTheme, animated: Bool) {
+        let size = slot.frame.size
         guard size.width > 0, size.height > 0, size != self.size else { return }
         self.size = size
         gif.update(with: reference, size: size, context: context)

@@ -13,12 +13,7 @@ import LoomUI
 import LoomSignalBridge; import FoundationUtils; import Colors; import TelegramTheme
 @testable import ChatUI
 
-final class ChatAssistantRowsTests: XCTestCase {
-    override class func setUp() {
-        super.setUp()
-        UITestBootstrap.install()
-    }
-
+final class ChatAssistantRowsTests: ChatUITestCase {
     private let me = makeChatTestUser(id: PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(100)), firstName: "Me")
     private let assistant = TelegramUser(id: PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(9_990_777_001)), accessHash: nil, firstName: "AI", lastName: "Assistant", username: nil, phone: nil, photo: [], botInfo: BotUserInfo(flags: [], inlinePlaceholder: nil), restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
 
@@ -101,12 +96,14 @@ extension ChatHistoryMediaModeTests {
         let missing = file.appendingPathExtension("missing")
         board.writeFileURLs([file])
         XCTAssertEqual(editor.readEditorSelection(from: board), true)
+        runMain { !previews.isEmpty }
         XCTAssertEqual(previews, [[file]])
         previews.removeAll()
         board.writeFileURLs([file, missing, file])
         board.setData(pdf, forType: .pdf)
         board.setString("a caption", forType: .string)
         editor.pasteSelection { XCTFail("Expected the existing files") }
+        runMain { !previews.isEmpty }
         XCTAssertEqual(previews, [[file, file]])
         board.writeFileURLs([missing])
         board.setData(pdf, forType: .pdf)
@@ -116,6 +113,7 @@ extension ChatHistoryMediaModeTests {
         board.copy("a://caption")
         board.setData(pdf, forType: .pdf)
         XCTAssertEqual(editor.readEditorSelection(from: board), true)
+        runMain { previews.count == 2 }
         XCTAssertTrue(texts.isEmpty)
         XCTAssertEqual(previews.count, 2)
         let scan = try XCTUnwrap(previews.dropFirst().first?.first)

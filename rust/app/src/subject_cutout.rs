@@ -23,8 +23,7 @@ fn open(_: u64, input: &[u8]) -> LoomBridgeAnswer {
             }
             let width = usize::try_from(u64::from_le_bytes(input[0..8].try_into().ok()?)).ok()?;
             let height = usize::try_from(u64::from_le_bytes(input[8..16].try_into().ok()?)).ok()?;
-            let row_bytes =
-                usize::try_from(u64::from_le_bytes(input[16..24].try_into().ok()?)).ok()?;
+            let row_bytes = usize::try_from(u64::from_le_bytes(input[16..24].try_into().ok()?)).ok()?;
             let flags = u64::from_le_bytes(input[24..32].try_into().ok()?);
             if flags & !3 != 0 {
                 return None;
@@ -73,14 +72,7 @@ fn read(id: u64, input: &[u8]) -> LoomBridgeAnswer {
         if session.cancelled.load(Ordering::Acquire) {
             return Some(vec![2]);
         }
-        let photo = Photo::new(
-            &session.pixels,
-            session.width,
-            session.height,
-            session.row_bytes,
-            session.is_bgra,
-        )
-        .ok()?;
+        let photo = Photo::new(&session.pixels, session.width, session.height, session.row_bytes, session.is_bgra).ok()?;
         match photo.subjects(session.point, || session.cancelled.load(Ordering::Acquire)) {
             Err(Refusal::Cancelled) => Some(vec![2]),
             Err(Refusal::Layout) => None,
@@ -118,20 +110,9 @@ fn cut(id: u64, input: &[u8]) -> LoomBridgeAnswer {
             Arc::clone(slot.as_ref()?)
         };
         let wanted: Vec<u32> = chunks.iter().map(|&c| u32::from_le_bytes(c)).collect();
-        let photo = Photo::new(
-            &session.pixels,
-            session.width,
-            session.height,
-            session.row_bytes,
-            session.is_bgra,
-        )
-        .ok()?;
+        let photo = Photo::new(&session.pixels, session.width, session.height, session.row_bytes, session.is_bgra).ok()?;
         subjects
-            .cut(
-                &photo,
-                |label| wanted.contains(&label),
-                || session.cancelled.load(Ordering::Acquire),
-            )
+            .cut(&photo, |label| wanted.contains(&label), || session.cancelled.load(Ordering::Acquire))
             .ok()
     })
 }
@@ -153,7 +134,7 @@ mod tests {
     fn id(answer: LoomBridgeAnswer) -> Option<u64> {
         let text = format!("{answer:?}");
         let id = text.split(['{', ':', ',']).nth(2)?.trim().parse().ok()?;
-        text.ends_with("state: 0 }").then_some(id)
+        (answer.state == 0).then_some(id)
     }
 
     #[test]
@@ -166,7 +147,7 @@ mod tests {
         input.extend_from_slice(&[255u8; 64]);
         let session = id(open(0, &input)).unwrap();
         assert!(cancel(session, &[], &mut []));
-        assert!(format!("{:?}", read(session, &[])).ends_with("state: 0 }"));
-        assert!(!format!("{:?}", cut(session, &[])).ends_with("state: 0 }"));
+        assert!(read(session, &[]).state == 0);
+        assert!(cut(session, &[]).state != 0);
     }
 }

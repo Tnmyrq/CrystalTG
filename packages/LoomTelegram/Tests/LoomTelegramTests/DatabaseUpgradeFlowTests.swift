@@ -13,23 +13,21 @@ final class DatabaseUpgradeFlowTests: XCTestCase {
 
     private final class Sink: LoomRuntimeDelegate {
         var events: [String] = []
-        func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) { events.append(name) }
-        func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {}
+        func loomRuntime(_ runtime: LoomRustSession, emitted name: String, args: [Value]) { events.append(name) }
+        func loomRuntimeNeedsFlush(_ runtime: LoomRustSession) {}
     }
 
-    private func makeRuntime(reduceMotion: Bool = false) throws -> (LoomRuntime, Sink) {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { root.deleteLastPathComponent() }
-        let source = try String(contentsOf: root.appendingPathComponent("InputDataUI/Sources/InputDataUI/Loom/passcode.database-upgrade.loom"), encoding: .utf8)
+    private func makeRuntime(reduceMotion: Bool = false) throws -> (LoomRustSession, Sink) {
+        let file = featureLoomFile("InputDataUI/Sources/InputDataUI/Loom/passcode.database-upgrade.loom")
         let libraries = LoomTelegramLibraries.registry()
-        let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app).encoded())
+        let doc = try Document(data: compileFeatureLoom(file, libraries: libraries).encoded())
         let environment = DefaultEnvironment(strings: [
             "Telegram.UpgradeDatabase.Title": "Optimizing Database",
             "Telegram.UpgradeDatabase.Text": "Telegram needs to optimize its database.",
             "Opmize.DatabaseView.KeepOpen": "Keep Telegram open.",
         ])
         LoomStandardLibrary.reduceMotionOverride = reduceMotion
-        let runtime = LoomRuntime(document: doc, environment: environment, libraries: libraries, trust: .app)
+        let runtime = LoomRustSession(document: doc, environment: environment, libraries: libraries, trust: .app)
         let sink = Sink()
         runtime.delegate = sink
         runtime.activateSources()

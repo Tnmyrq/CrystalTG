@@ -1,17 +1,14 @@
-import ChatCore; import LoomUI
+import ChatCore; import LoomUI; import ChatUI
 import PlatformServices
 import Foundation
 import TelegramCore
 import TelegramEngineBackend
 import TelegramScreenBackend
-import ChatUI
 import CallsUI
 import StoriesUI
-import FoundationUtils
 import Postbox
 import SwiftSignalKit
 import ThemeSettings
-import InputView
 import WebAppUI
 import AppAnalytics
 import LockdownMode
@@ -50,15 +47,6 @@ public struct LinkResolver {
 
     func wallet(_ open: (any WalletLinks) -> Void) {
         if let wallet = AppLinks.shared.wallet { open(wallet) } else { LoomAppUI.toast(L.inAppLinks.walletUnavailable, for: window) }
-    }
-}
-
-public extension TelegramEngine.Messages {
-    func loadChatMessage(_ id: MessageId) -> Signal<Message?, GetMessagesError> {
-        getMessagesLoadIfNecessary([id]) |> mapToSignal { result -> Signal<Message?, GetMessagesError> in
-            guard case let .result(messages) = result else { return .complete() }
-            return .single(messages.first)
-        } |> take(1)
     }
 }
 
@@ -208,7 +196,7 @@ public func execute(inapp: inAppLink, window: PlatformWindow? = nil, closesWindo
 private enum ResolvedLinkPeerError {
     case doesntExists
     case privateAccess
-    case generic
+    case missing(MissingThread)
 }
 
 private func resolveLinkPeerSignal(username: String, context: any AppAccountContext) -> Signal<Peer, ResolvedLinkPeerError> {
@@ -226,8 +214,11 @@ private func resolveLinkPeerSignal(username: String, context: any AppAccountCont
 }
 
 private func showResolvedLinkPeerError(_ error: ResolvedLinkPeerError, window: PlatformWindow) {
-    guard error != .generic else { return }
-    LoomAppUI.toast(error == .doesntExists ? L.alert.userDoesntExists : L.alert.privateChannelAccessError, for: window)
+    switch error {
+    case .doesntExists: LoomAppUI.toast(L.alert.userDoesntExists, for: window)
+    case .privateAccess: LoomAppUI.toast(L.alert.privateChannelAccessError, for: window)
+    case let .missing(thread): thread.say(in: window)
+    }
 }
 
 private func executeExternalLink(_ link: String, needConfirm: Bool, window: PlatformWindow?, analyticsContext: AnalyticsContext?, afterComplete: @escaping (Bool) -> Void) {
@@ -334,7 +325,9 @@ extension LinkResolver {
         case let .stickerPack(_, .emoji(name), peerId): context.showStickerPacks([.emoji(.name(name))], peerId: peerId, in: window)
         case let .confirmPhone(_, phone, hash): confirmPhone(phone, hash: hash)
         case let .unsupportedScheme(link, path):
-            if path == "plugin" || path == "plugins" { return afterComplete(AppLinks.shared.plugin(link, context)) }
+            if path == "plugin" || path == "plugins" {
+                return afterComplete(AppLinks.shared.handlesPluginLinks && TelegramLoomPlugins.existing(context)?.interface.openLink(link) == true)
+            }
             _ = pending(context.engine.resolve.getDeepLinkInfo(path: path)).start(next: { info in
                 if let info { updateAppAsYouWish(text: info.message, updateApp: info.updateApp, context: context) }
             })
@@ -424,7 +417,8 @@ private extension LinkResolver {
     func openPeer(_ peer: Peer, messageId: MessageId?, action: ChatInitialAction?, forceProfile: Bool, origin inheritedOrigin: InAppLinkOrigin, callback: @escaping LinkPeerOpener) {
         let origin = inheritedOrigin.restricting(context: context, peerId: peer.id)
         origin.perform {
-            guard peerIsChannelForum(peer) else {
+            let isAlbum = if case .album = action { true } else { false }
+            guard peerIsChannelForum(peer), !forceProfile, !isAlbum else {
                 let hasText = if case .inputText = action { true } else { false }
                 var id = peer.id
                 if case .direct = action { id = (peer as? TelegramChannel)?.linkedMonoforumId ?? id }
@@ -433,28 +427,29 @@ private extension LinkResolver {
                 }
                 return
             }
-            let current = chatSession(context.bindings.rootNavigation().controller)
-            let voice: ChatInitialAction? = if case .joinVoiceChat = action { action } else { nil }
-            if messageId == nil, let voice, let current, current.chatLocation.peerId == peer.id, current.mode == .history || current.mode.isTopicMode {
-                LoomModals.closeAll(in: window)
-                context.window.makeKeyAndOrderFront(nil)
-                current.chatInteraction.invokeInitialAction(action: voice)
-                return
-            }
-            LoomModals.closeAll(in: window)
-            guard let messageId else {
-                let reusing = current?.chatLocation == ChatLocation.peer(peer.id)
-                ForumUI.open(peer.id, addition: true, context: context, initialAction: reusing ? nil : voice, analyticsContext: origin.context)
-                return
-            }
-            _ = origin.preserving(pending(context.engine.messages.loadChatMessage(messageId))).start(next: { message in
-                guard let thread = message?.threadId else { return }
-                let focus = thread == Int64(messageId.id) ? nil : messageId
-                let ready = ForumUI.openTopic(thread, peerId: peer.id, context: context, messageId: focus, animated: true, addition: true, analyticsContext: origin.context)
-                _ = origin.preserving(ready |> take(1)).start(next: { opened in
-                    if !opened { ForumUI.open(peer.id, addition: true, context: context, analyticsContext: origin.context) }
+            LoomModals.closeAll(in: window) { origin.perform {
+                let current = chatSession(context.bindings.rootNavigation().controller)
+                let voice: ChatInitialAction? = if case .joinVoiceChat = action { action } else { nil }
+                if messageId == nil, let voice, let current, current.chatLocation.peerId == peer.id, current.mode == .history || current.mode.isTopicMode {
+                    context.window.makeKeyAndOrderFront(nil)
+                    current.chatInteraction.invokeInitialAction(action: voice)
+                    return
+                }
+                guard let messageId else {
+                    let reusing = current?.chatLocation == ChatLocation.peer(peer.id)
+                    ForumUI.open(peer.id, addition: true, context: context, initialAction: reusing ? nil : voice, analyticsContext: origin.context)
+                    return
+                }
+                _ = origin.preserving(pending(context.engine.messages.loadChatMessage(messageId))).start(next: { message in
+                    guard let message else { return MissingThread.message.say(in: window) }
+                    guard let thread = message.threadId else { return }
+                    let focus = thread == Int64(messageId.id) ? nil : messageId
+                    let ready = ForumUI.openTopic(thread, peerId: peer.id, context: context, messageId: focus, animated: true, addition: true, initialAction: action, analyticsContext: origin.context)
+                    _ = origin.preserving(ready |> take(1)).start(next: { opened in
+                        if !opened { ForumUI.open(peer.id, addition: true, context: context, analyticsContext: origin.context) }
+                    })
                 })
-            })
+            } }
         }
     }
 
@@ -464,7 +459,7 @@ private extension LinkResolver {
         let threadSignal: Signal<(ThreadInfo, Peer), ResolvedLinkPeerError> = firstPeer |> mapToSignal { peer in
             let messageId = MessageId(peerId: peer.id, namespace: Namespaces.Message.Cloud, id: threadId)
             let infoSignal: Signal<ThreadInfo, FetchChannelReplyThreadMessageError> = fetchAndPreloadReplyThreadInfo(context: context, subject: peer.isChannel ? .channelPost(messageId) : .groupMessage(messageId))
-            return (infoSignal |> map { ($0, peer) }) |> mapError { _ in .generic }
+            return (infoSignal |> map { ($0, peer) }) |> mapError { _ in .missing(peer.isChannel ? .post : peerIsChannelForum(peer) ? .topic : .message) }
         }
         _ = origin.preserving(pending((threadSignal |> deliverOnMainQueue) |> take(1))).start(next: { result, peer in
             openComments(result, peer: peer, threadId: threadId, commentId: commentId, origin: origin)

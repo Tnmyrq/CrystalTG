@@ -1,7 +1,6 @@
 import InputDataUI
 import Foundation; import LoomCore; import LoomUI; import PlatformServices
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import TelegramUtils
 import ChatHistoryModel
@@ -23,18 +22,18 @@ extension ChatController {
                 return
             }
             switch self.mode {
-            case .history, .thread, .customChatContents:
+            case .history, .thread, .pinned, .customChatContents:
                 self.jump(to: target, from: fromId, state)
             case .scheduled:
                 self.navigationController?.back()
                 ChatController.binding(self.navigationController?.controller)?.chatInteraction.focusMessageId(fromId, target, state)
-            case .pinned, .customLink, .preview:
+            case .customLink, .preview:
                 break
             }
         }
     }
 
-    private func jump(to target: ChatFocusTarget, from fromId: MessageId?, _ state: TableScrollState) {
+    private func jump(to target: ChatFocusTarget, from fromId: EngineMessage.Id?, _ state: TableScrollState) {
         guard let loader else { return }
         let innerId: AnyHashable?
         switch fromId.flatMap({ messageInCurrentHistoryView($0) })?.replyAttribute?.innerSubject {
@@ -66,7 +65,7 @@ extension ChatController {
             if isOpen, let navigation = self?.navigationController {
                 LoomScreens.open("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64())), "additional": .bool(true)],
                                  native: ["focus": target as Any], presentation: .push, navigation: navigation)
-            } else if !isOpen, let text = ChatControllerToasts.text(["kind": .string("quoteUnavailable"), "peer": ChatControllerToasts.peer(peer?._asPeer())]) {
+            } else if !isOpen, let text = ChatControllerToasts.text(["kind": .string("quoteUnavailable"), "peer": ChatControllerToasts.peer(peer)]) {
                 LoomAppUI.toast(text, for: context.window)
             }
         }))

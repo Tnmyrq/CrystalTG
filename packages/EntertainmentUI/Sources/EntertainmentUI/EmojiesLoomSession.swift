@@ -12,7 +12,6 @@ import InputView
 import LoomCore
 import LoomTelegram
 import LoomUI
-import Postbox
 import Strings
 import SwiftSignalKit
 import PlatformServices
@@ -30,8 +29,8 @@ public final class EmojiesPanel {
     }
 
     public private(set) var interactions: EntertainmentInteractions?
-    public private(set) var peerId: PeerId?
-    private(set) var supergroupId: PeerId?
+    public private(set) var peerId: EnginePeer.Id?
+    private(set) var supergroupId: EnginePeer.Id?
     public private(set) var selectedItems: [EmojiesSectionRowItem.SelectedItem]
     public private(set) var externalTopic: (title: String, iconColor: Int32)?
     public var closeCurrent: (() -> Void)?
@@ -46,7 +45,7 @@ public final class EmojiesPanel {
         update(interactions, peerId: chatInteraction.peerId, supergroup: chatInteraction.peer.flatMap { $0.isSupergroup ? $0.id : nil })
     }
 
-    fileprivate func update(_ interactions: EntertainmentInteractions?, peerId: PeerId, supergroup: PeerId? = nil) {
+    fileprivate func update(_ interactions: EntertainmentInteractions?, peerId: EnginePeer.Id, supergroup: EnginePeer.Id? = nil) {
         self.interactions = interactions
         self.peerId = peerId
         self.supergroupId = supergroup
@@ -139,7 +138,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
             if loadsReactionPacksFirst { view?.lazyMargin = 0.5 }
         }
     }
-    private var groupPackPeerId: PeerId??
+    private var groupPackPeerId: EnginePeer.Id??
     private var isAppearing = false
     private var isHostVisible = false
     private let groupPackPromise = Promise<(StickerPackCollectionInfo, [StickerPackItem])?>(nil)
@@ -155,7 +154,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
     private let glassSurface: Bool
     private let bottomInset: CGFloat
     private let dataLifecycle: EmojiesDataLifecycle
-    private let collectionsCache = Atomic(value: [ItemCollectionId: PickerEmojiData.CachedPack]())
+    private let collectionsCache = Atomic(value: [EngineItemCollectionId: PickerEmojiData.CachedPack]())
     private var statusTask: MetaDisposable?
     private weak var searchResults: EmojiSearchContext?
     private let onStage = ValuePromise<Bool>(true, ignoreRepeated: true)
@@ -172,7 +171,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
     private let linkedPack = Atomic(value: false)
     private var frame = EmojiesFrame()
     private var foundFrame = EmojiesFrame()
-    private var hostItems: [MediaId: EmojiesItem] = [:]
+    private var hostItems: [EngineMedia.Id: EmojiesItem] = [:]
     private var segments: Value?
     private let fileResolver = EmojiesFileResolver(capacity: 384)
     private var cachedTheme: TelegramPresentationTheme { presentation ?? theme }
@@ -211,6 +210,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
     public func attach(_ screen: LoomScreenController) {
         guard let arguments else { return }
         self.arguments = nil
+        if presentation !== theme { screen.presentationOverride = presentation }
         if let analyticsScreen { screen.analyticsScreen = analyticsScreen }
         if let chat: any ChatInteractionProtocol = arguments.native("chatInteraction") {
             if let interactions = EntertainmentPanel.binding(context.bindings.entertainment())?.interactions {
@@ -218,7 +218,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
             }
             screen.analyticsScreen = .chatInputEmoji
         } else if arguments.state["input"] == true || mode == .selectAvatar || mode == .backgroundIcon {
-            let peerId = arguments.state["peerId"]?.asInt.map { PeerId(Int64($0)) } ?? context.peerId
+            let peerId = arguments.state["peerId"]?.asInt.map { EnginePeer.Id(Int64($0)) } ?? context.peerId
             let interactions = EntertainmentInteractions(mode == .selectAvatar ? .stickers : .emoji, peerId: peerId)
             interactions.bindPicker(screen)
             panel.update(interactions, peerId: peerId)
@@ -326,7 +326,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
         interactions?.sendEmoji(emoji, rectInWindow(elementId: elementId, call: call))
     }
 
-    private func item(_ id: MediaId) -> EmojiesItem? {
+    private func item(_ id: EngineMedia.Id) -> EmojiesItem? {
         frame.items[id] ?? foundFrame.items[id] ?? hostItems[id]
     }
 
@@ -439,7 +439,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
         } else if action == "saveAll" {
             let packId = section.info.id
             FeatureFilePanelsHooks.filePanel(with: [], canChooseDirectories: true, for: context.window, completion: { [context] paths in
-                let dataSignal: Signal<[String?], NoError> = context.account.postbox.transaction { PickerEmojiData.contents($0, packId, 0) } |> mapToSignal { allItems in
+                let dataSignal: Signal<[String?], NoError> = EntertainmentHooks.emojiPackContents(context.engine, packId, 0) |> mapToSignal { allItems in
                     combineLatest(allItems.map {
                         PickerEmojiData.resourceData(context.engine, file: $0.file._parse()) |> mapToSignal { data in
                             if let data {
@@ -522,12 +522,12 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
         guard let view, let window = view.window, let root = view.layer,
               let scroll = view.firstScroll(), !frames.isEmpty else { return [:] }
         let viewport = view.rect(of: scroll)
-        var sources: [MediaId: (StickerFrame, CGRect)] = [:]
+        var sources: [EngineMedia.Id: (StickerFrame, CGRect)] = [:]
         for (source, screenFrame) in frames where sources[source.fileId] == nil {
             sources[source.fileId] = (source, view.convert(window.convertFromScreen(screenFrame), from: nil))
         }
         var carried: [String: ReactionCarry] = [:]
-        view.runtime.root.forEachDescendant { cell in
+        view.forEachDescendant { cell in
             guard !sources.isEmpty, cell.style.id.hasPrefix("a."),
                   let media = cell.layoutChildren.first(where: { $0.kind == .media }),
                   case let .item(item, _)? = mediaSpec(for: media.style.image)?.kind,
@@ -542,13 +542,13 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
         return carried
     }
 
-    private func hostedKey(for element: Element) -> String {
-        let image = element.style.image
-        guard panel.carryReactions != nil, let cell = element.layoutParent, cell.style.id.hasPrefix("a.") else { return image }
-        return image + ":" + cell.style.id
+    private func hostedKey(for element: any LoomMediaSlot) -> String {
+        let image = element.image
+        guard panel.carryReactions != nil, let cell = element.containerId, cell.hasPrefix("a.") else { return image }
+        return image + ":" + cell
     }
 
-    func makeHostedLayer(for element: Element) -> LoomHostedLayer? {
+    func makeHostedLayer(for element: any LoomMediaSlot) -> LoomHostedLayer? {
         let key = hostedKey(for: element)
         let playback = playbackPlans[context.isLite(.emoji) ? 1 : 0]
         #if DEBUG
@@ -564,13 +564,13 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
             #endif
             return pooled
         }
-        guard let spec = mediaSpec(for: element.style.image) else { return nil }
+        guard let spec = mediaSpec(for: element.image) else { return nil }
         #if DEBUG
         hostedCreates &+= 1
         #endif
         let layer = EmojiesHostedLayer(account: context.account, inlinePacksContext: context.inlinePacksContext, resolver: fileResolver, spec: spec, playback: playback)
-        if let slot = element.appKitLayer, let view {
-            layer.update(element, size: slot.bounds.size, theme: view.theme)
+        if let size = element.mountedSize, let view {
+            layer.updateSlot(element, size: size, theme: view.theme)
         }
         if hostedPool.updateValue(layer, forKey: key) == nil {
             hostedPoolOrder.append(key)
@@ -684,7 +684,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
         default: break
         }
         view = (call.origin as? LoomView) ?? view
-        fileResolver.load = PickerEmojiData.loadFiles(context.account.postbox)
+        fileResolver.load = PickerEmojiData.loadFiles(context.engine)
         groupPackPeerId = nil
         chatUpdated()
         startPipeline()
@@ -725,7 +725,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
             _ = removeAnimatedUsedEmoji(fileId, postbox: store).startStandalone()
         case .setFocusEmoji(let inputItemId):
             guard let fileId = lookupItem(inputItemId)?.fileId else { return }
-            PickerEmojiData.setFocusIntentStatus(fileId.id, postbox: store)
+            PickerEmojiData.setFocusIntentStatus(fileId.id, engine: engine)
         case .installSets(let inputIds):
             for key in inputIds {
                 guard let (info, attached, minimum) = prepareInstall(key.text) else { continue }
@@ -733,9 +733,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
                 if let attached {
                     items = .single(attached)
                 } else {
-                    items = store.transaction { transaction -> [StickerPackItem] in
-                        PickerEmojiData.contents(transaction, info.id, minimum)
-                    } |> mapToSignal { cached -> Signal<[StickerPackItem], NoError> in
+                    items = EntertainmentHooks.emojiPackContents(engine, info.id, minimum) |> mapToSignal { cached -> Signal<[StickerPackItem], NoError> in
                         if !cached.isEmpty, cached.count >= minimum { return .single(cached) }
                         return engine.stickers.loadedStickerPack(reference: .id(id: info.id.id, accessHash: info.accessHash), forceActualized: false)
                             |> filter { if case .fetching = $0 { return false }; return true } |> take(1)
@@ -844,12 +842,12 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
         let defaults = rules.extraSource == "iconStatus" ? PickerEmojiData.packItems(engine, reference: .iconStatusEmoji) |> take(1) : .single([])
         let topics = rules.extraSource == "forumTopic" ? PickerEmojiData.packItems(engine, reference: .iconTopicEmoji) : .single([])
         let extras = combineLatest(queue: prepareQueue, categories, effects, defaults, topics, groupPackPromise.get())
-        let peer = engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: engine.account.peerId)) |> map { $0?._asPeer() }
+        let peer = engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: engine.account.peerId))
         let account = combineLatest(queue: prepareQueue, peer, context.reactions.stateValue, recentUsedEmoji(postbox: postbox))
         let loading = catalogLoading.load(mode: mode, defersFullSet: defersFullSetUntilShown, hasLists: !rules.orderedLists.isEmpty)
 
         let installed: (Int) -> Signal<EmojiesInstalledView, NoError> = { limit in
-            PickerEmojiData.observeCollections(postbox, cache: cache, names: rules.orderedLists, limit: limit, templates: rules.templateOnly) |> map { entries, lists in
+            PickerEmojiData.observeCollections(engine, cache: cache, names: rules.orderedLists, limit: limit, templates: rules.templateOnly) |> map { entries, lists in
                 EmojiesInstalledView(packs: entries.map { info, first, _, items in
                     EmojiesPack(kind: .installed, info: info, items: items.map { EmojiesItem(light: $0, collectionId: info.id) }, first: first)
                 }, lists: lists)
@@ -905,7 +903,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
         dataDisposable.set(makeData())
     }
 
-    private typealias Account = (peer: Peer?, reactions: AvailableReactions?, recent: RecentUsedEmoji)
+    private typealias Account = (peer: EnginePeer?, reactions: AvailableReactions?, recent: RecentUsedEmoji)
     private typealias Extras = (categories: EmojiSearchCategories?, effects: AvailableMessageEffects?, defaults: [StickerPackItem], topics: [StickerPackItem], group: PickerEmojiData.Group?)
 
     private static func frame(_ view: EmojiesInstalledView, _ featuredPacks: [FeaturedStickerPackItem], budget: Int, _ account: Account, _ extras: Extras,
@@ -930,7 +928,7 @@ public final class EmojiesLoomSession: LoomBoundLibrary, LoomAppDataHost {
         }
         let expirationDate: Int32? = peer?.emojiStatus?.expirationDate
         frame.fields["previewBudget"] = .int(budget)
-        frame.fields["categories"] = categories.pickerRows
+        frame.fields["categories"] = categories?.pickerRows ?? []
         frame.fields["messageEffects"] = .list((effects?.messageEffects ?? []).map { effect in
             ["hasAnimation": .bool(effect.effectAnimation != nil), "item": frame.add(EmojiesItem(file: effect.effectSticker._parse()))]
         })
@@ -1056,9 +1054,8 @@ private struct EmojiesPlayback {
     static func load(mode: String) -> [Self] {
         let fallback = Array(repeating: paused, count: 2)
         guard let document else { return fallback }
-        let runtime = LoomRuntime(document: document, trust: .app)
-        guard runtime.handle("loadEmojiPlayback", [.string(mode)]),
-              let variants = runtime.value(of: "emojiPlaybackVariants")?.asList, variants.count == 2 else { return fallback }
+        let runtime = LoomRule(document: document, trust: .app)
+        guard let variants = runtime.run("loadEmojiPlayback", [.string(mode)], reading: "emojiPlaybackVariants")?.asList, variants.count == 2 else { return fallback }
         return variants.map { decode($0) ?? paused }
     }
 
@@ -1085,7 +1082,7 @@ private struct EmojiesPlayback {
     }
 }
 
-private final class EmojiesHostedLayer: LoomLayerProvider {
+private final class EmojiesHostedLayer: LoomSlotLayer {
     private var rootLayer: SimpleLayer?
     var nativeContent: LoomHostLayer {
         if let rootLayer { return rootLayer }
@@ -1197,12 +1194,12 @@ private final class EmojiesHostedLayer: LoomLayerProvider {
         }
     }
 
-    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
-        update(element, size: size, theme: theme)
+    func updateSlot(_ element: any LoomMediaSlot, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
+        updateSlot(element, size: size, theme: theme)
     }
 
-    func update(_ element: Element, size: CGSize, theme: LoomTheme) {
-        let tint = theme.colorOrNil(element.style.foreground) ?? theme.colors["text"]
+    func updateSlot(_ slot: any LoomMediaSlot, size: CGSize, theme: LoomTheme) {
+        let tint = theme.colorOrNil(slot.foreground) ?? theme.colors["text"]
         guard size.width > 0, size.height > 0, lastSize != size || installedTint != tint else { return }
         lastSize = size
         installedTint = tint

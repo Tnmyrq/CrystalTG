@@ -1,6 +1,8 @@
 import Foundation
+import InputDataUI
 import LoomCore
 import LoomSignalBridge
+import LoomTelegram
 import LoomUI
 import PlatformServices
 import XCTest
@@ -9,7 +11,7 @@ import LoomAppKit
 #endif
 import TelegramCore
 import TelegramTheme
-import Postbox
+import InputTextView
 import RichTextEditorCore
 @testable import RichTextEditorViews
 @testable import ChatUI
@@ -60,7 +62,7 @@ final class ChatRichTextMarkerTests: XCTestCase {
         XCTAssertEqual(alignments.map(buttonRowAlignment(from:)), [.justify, .left, .center, .right])
         XCTAssertEqual(alignments.map { instantPageRowAlignment(from: buttonRowAlignment(from: $0)) }, alignments)
 
-        let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(5_000_000_000))
+        let peerId = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(5_000_000_000))
         XCTAssertTrue(plainEntities(blocks("tg://user?id=5000000000")).contains { $0.type == .TextMention(peerId: peerId) })
         XCTAssertTrue(plainEntities(blocks("tg://timestamp?t=1800000000")).contains { if case let .FormattedDate(_, value) = $0.type { return value == 1_800_000_000 }; return false })
 
@@ -107,9 +109,8 @@ extension ChatHistoryMediaModeTests {
 
         let interaction = ChatInteraction(chatLocation: .peer(context.peerId), context: context, mode: .history)
         let mediaPreview = try XCTUnwrap(ChatRichDraftEditorMount())
-        mediaPreview.maxContentHeight = 700
-        let mediaCanvas = try XCTUnwrap(mediaPreview.editorResponder as? LoomView)
-        let mediaRoot = mediaPreview.screen.view
+        mediaPreview.maxContentHeight = { 700 }
+        let mediaCanvas = try XCTUnwrap(mediaPreview.editorResponder as? LoomView), mediaRoot = mediaPreview.screen.view
         let window = UITestBootstrap.window(size: CGSize(width: 420, height: 700), deferred: false)
         defer { window.close() }
         window.mount(mediaRoot)
@@ -135,7 +136,15 @@ extension ChatHistoryMediaModeTests {
         try layoutPreview(280, height: mediaPreview.relayout(width: 280))
         XCTAssertNil(single.superview); XCTAssertEqual(single.runtime.value(of: "media")?.isTruthy, false); XCTAssertEqual(editableTiles(in: mediaEditor).count, 2)
 
-        let draft = richTextOutgoing(from: mediaPage)
+        let draft = richTextOutgoing(from: mediaPage), kept = mediaPreview.currentOutgoing()
+        var pasted: [URL] = []
+        interaction.presentPreviewSender = { urls, _, _, _ in pasted = urls }
+        context.playbackWindow = window; defer { context.playbackWindow = nil }
+        XCTAssertTrue(Platform.current.pasteboard.writeFileURLs([URL(fileURLWithPath: #filePath)]))
+        XCTAssertEqual((mediaCanvas.documentTextInput as? DocumentCanvasSession)?.performCommand("paste:"), true)
+        runMain { !pasted.isEmpty }
+        XCTAssertEqual(pasted.map(\.lastPathComponent), ["ChatRichTextMarkerTests.swift"])
+        XCTAssertEqual(mediaPreview.currentOutgoing(), kept)
         for startsBlank in [false, true] {
             ChatLoomHistoryList.themeContext = { _ in startsBlank ? nil : .init(theme: .light, localize: { $0 }) }
             let session = EditorSession(context: context, initialDocument: nil, initialDraft: draft)
@@ -168,11 +177,54 @@ extension ChatHistoryMediaModeTests {
         }
     }
 
+    func testTheFieldOfAnArticleGrowsWhenItsRoomIsKnownLater() throws {
+        UITestBootstrap.install()
+        installChatInputPanelHooksIfNeeded()
+        let context = try makeLoomContext(), field = TextView_Interactions(), chat = ChatInteraction(chatLocation: .peer(context.peerId), context: context, mode: .history)
+        let composer = try XCTUnwrap(ChatInputDocumentComposer(frame: CGRect(x: 0, y: 0, width: 400, height: 50), chatInteraction: chat, textInteractions: field))
+        composer.setRichDraft(editableMediaPage(), theme: theme)
+        let draft = try XCTUnwrap(composer.richDraftPreview)
+        XCTAssertEqual(draft.relayout(width: 320), 40)
+        field.max_height = 500
+        XCTAssertGreaterThan(draft.relayout(width: 320), 200)
+    }
+
+    @available(macOS 12, *)
+    func testTheArticleEditorAsksOnlyBeforeItDropsAChangedMessage() throws {
+        UITestBootstrap.install()
+        let context = try sharedCardAccount()
+        ChatLoomScreens.register()
+        var calls: [Value] = [], ui = LoomUIContext(theme: .light, localize: { $0 })
+        ui.libraries = LoomTelegramLibraries.registry()
+        for name in ["ui.publish", "ui.confirm"] { ui.libraries.implementAction(name) { args, _ in calls.append(args[0]) } }
+        let text = RichText.concat([.plain("Sent 😀 日本 "), .bold(.plain("bold")), .url(text: .plain("link"), url: "https://telegram.org", webpageId: nil), .fixed(.plain("code")), .marked(.plain("mark")), .superscript(.plain("2")), .textSpoiler(text: .plain("hidden")), .formula(latex: "x")])
+        let cell = InstantPageTableCell(text: text, header: true, alignment: .center, verticalAlignment: .middle, colspan: 1, rowspan: 1)
+        let sent = richTextOutgoing(from: InstantPage(blocks: [
+            .heading(text: text, level: 2), .paragraph(text), .preformatted(text: .plain("let x = 1"), language: "swift"),
+            .pullQuote(text: text, caption: text), .blockQuote(blocks: [.paragraph(text)], caption: text, collapsed: true),
+            .list(items: [.text(text, nil, nil), .text(text, nil, true)], ordered: true),
+            .table(title: .empty, rows: [.init(cells: [cell, cell]), .init(cells: [cell, cell])], bordered: true, striped: false, compact: false), .paragraph(.empty)
+        ], media: [:], isComplete: true, rtl: false, url: "", views: nil)), photos = richTextOutgoing(from: editableMediaPage()), message = makeChatTestMessage(stableId: 1, id: EngineMessage.Id(peerId: context.peerId, namespace: Namespaces.Message.Cloud, id: 1), timestamp: 1)
+        for (editing, draft) in [(message, (photos.blocks + sent.blocks, photos.media)), (message, nil), (nil, nil)] as [(EngineRawMessage?, (blocks: [RichTextOutgoingBlock], media: [String: EngineMedia])?)] {
+            let session = EditorSession(context: context, initialDocument: nil, initialDraft: draft, editing: editing.map(EngineMessage.init)), canvas = session.editor.canvas
+            let modal = try XCTUnwrap(LoomScreens.modal("chat.rich_editor", environment: LoomUIEnvironment { ui }, account: context, state: ["isEditing": .bool(session.isEditing)], native: ["session": session]))
+            _ = modal.screen.view
+            session.handleAppear()
+            session.editor.view.frame = NSRect(x: 0, y: 0, width: 360, height: 700)
+            session.editor.view.layoutSubtreeIfNeeded()
+            for change in [{}, { canvas.insert(" more", replacing: NSRange(location: NSNotFound, length: 0)) }, { canvas.undoManager?.undo() }] as [() -> Void] {
+                change()
+                modal.screen.onPublish?("close")
+            }
+        }
+        XCTAssertEqual(calls, ["discard", "confirmDiscard", "discard", "discard", "confirmDiscard", "discard", "cancel", "cancel", "cancel"])
+    }
+
     private func editableMediaPage() -> InstantPage {
         let caption = InstantPageCaption(text: .empty, credit: .empty)
         let photos = (1...3).map { index in
             let id = Int64(9_640_000 + index)
-            return TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: id), representations: [TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 400, height: 200), resource: LocalFileMediaResource(fileId: id), progressiveSizes: [], immediateThumbnailData: nil)], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+            return TelegramMediaImage(imageId: EngineMedia.Id(namespace: Namespaces.Media.LocalImage, id: id), representations: [TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 400, height: 200), resource: LocalFileMediaResource(fileId: id), progressiveSizes: [], immediateThumbnailData: nil)], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
         }
         let blocks = photos.map { InstantPageBlock.image(id: $0.imageId, caption: caption, url: nil, webpageId: nil, spoiler: false) }
         return InstantPage(blocks: [blocks[0], .collage(items: Array(blocks.dropFirst()), caption: caption)], media: Dictionary(uniqueKeysWithValues: photos.map { ($0.imageId, EngineMedia($0)) }), isComplete: true, rtl: false, url: "", views: nil)

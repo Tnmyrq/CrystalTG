@@ -47,19 +47,11 @@ impl<'a> Reader<'a> {
     }
 
     fn opt_str(&mut self) -> Option<Option<&'a str>> {
-        if self.bool()? {
-            Some(Some(self.str()?))
-        } else {
-            Some(None)
-        }
+        if self.bool()? { Some(Some(self.str()?)) } else { Some(None) }
     }
 
     fn opt_i64(&mut self) -> Option<Option<i64>> {
-        if self.bool()? {
-            Some(Some(self.i64()?))
-        } else {
-            Some(None)
-        }
+        if self.bool()? { Some(Some(self.i64()?)) } else { Some(None) }
     }
 
     fn str_list(&mut self) -> Option<Vec<&'a str>> {
@@ -140,14 +132,7 @@ pub fn analytics(_: u64, input: &[u8]) -> LoomBridgeAnswer {
             let link = r.bool()?;
             let kinds = r.str_list()?;
             kinds_storage.push(kinds);
-            raw.push(Raw {
-                start,
-                end,
-                timestamp,
-                sender,
-                sender_title,
-                link,
-            });
+            raw.push(Raw { start, end, timestamp, sender, sender_title, link });
         }
         if !r.rest.is_empty() {
             return None;
@@ -168,23 +153,15 @@ pub fn analytics(_: u64, input: &[u8]) -> LoomBridgeAnswer {
         }
         let batch = Batch::new(text, &messages)?;
         let stats = batch.analytics(from..=to, max_messages, top_words);
-        let mut out = Vec::with_capacity(
-            512 + stats.days.len() * 24 + stats.senders.len() * 48 + stats.top_words.len() * 24,
-        );
+        let mut out = Vec::with_capacity(512 + stats.days.len() * 24 + stats.senders.len() * 48 + stats.top_words.len() * 24);
         push_u64(&mut out, stats.scanned as u64);
         out.push(u8::from(stats.truncated));
         match stats.earliest {
-            Some(v) => {
-                out.push(1);
-                push_i64(&mut out, v);
-            }
+            Some(v) => { out.push(1); push_i64(&mut out, v); }
             None => out.push(0),
         }
         match stats.latest {
-            Some(v) => {
-                out.push(1);
-                push_i64(&mut out, v);
-            }
+            Some(v) => { out.push(1); push_i64(&mut out, v); }
             None => out.push(0),
         }
         push_u64(&mut out, stats.days.len() as u64);
@@ -260,15 +237,7 @@ pub fn rank(_: u64, input: &[u8]) -> LoomBridgeAnswer {
             let link = r.bool()?;
             let kinds = r.str_list()?;
             kinds_storage.push(kinds);
-            raw.push(Raw {
-                start,
-                end,
-                timestamp,
-                peer,
-                title,
-                id,
-                link,
-            });
+            raw.push(Raw { start, end, timestamp, peer, title, id, link });
         }
         if !r.rest.is_empty() {
             return None;
@@ -301,10 +270,7 @@ pub fn rank(_: u64, input: &[u8]) -> LoomBridgeAnswer {
         push_u64(&mut out, page.scanned as u64);
         out.push(u8::from(page.truncated));
         match page.next_offset {
-            Some(v) => {
-                out.push(1);
-                push_u64(&mut out, v as u64);
-            }
+            Some(v) => { out.push(1); push_u64(&mut out, v as u64); }
             None => out.push(0),
         }
         push_u64(&mut out, page.terms.len() as u64);
@@ -325,6 +291,38 @@ pub fn rank(_: u64, input: &[u8]) -> LoomBridgeAnswer {
     })
 }
 
+pub fn thread_tree(id: u64, input: &[u8]) -> LoomBridgeAnswer {
+    bytes(|| {
+        if id != 0 { return None; }
+        let mut r = Reader { rest: input };
+        let root = r.str()?;
+        let depth = r.i64()?;
+        let most = r.i64()?;
+        let count = r.len()?;
+        if count > r.rest.len() / 17 { return None; }
+        let mut messages = Vec::with_capacity(count);
+        for _ in 0..count {
+            messages.push(telegram_message_search::Answer { id: r.str()?, reply_to: r.opt_str()?, timestamp: r.i64()? });
+        }
+        if !r.rest.is_empty() { return None; }
+        let result = telegram_message_search::thread(&messages, root, depth, most)?;
+        let mut out = Vec::with_capacity(25 + 48 * result.nodes.len());
+        push_u64(&mut out, result.root.map_or(u64::MAX, |index| index as u64));
+        push_u64(&mut out, result.nodes.len() as u64);
+        push_u64(&mut out, result.depth as u64);
+        out.push(u8::from(result.truncated));
+        for node in result.nodes {
+            push_u64(&mut out, node.message as u64);
+            push_u64(&mut out, node.parent.map_or(u64::MAX, |index| index as u64));
+            push_u64(&mut out, node.depth as u64);
+            push_u64(&mut out, node.replies as u64);
+            push_u64(&mut out, node.children.len() as u64);
+            for index in node.children { push_u64(&mut out, index as u64); }
+        }
+        Some(out)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,7 +330,7 @@ mod tests {
 
     fn answer_id(answer: LoomBridgeAnswer) -> Option<u64> {
         let text = format!("{answer:?}");
-        if !text.ends_with("state: 0 }") {
+        if answer.state != 0 {
             return None;
         }
         text.split(['{', ':', ',']).nth(2)?.trim().parse().ok()
@@ -382,4 +380,35 @@ mod tests {
         assert_eq!(sr.len(), Some(1));
         assert!(answer_id(rank(0, &req[..req.len() - 1])).is_none());
     }
+
+    #[test]
+    fn thread_wire_preserves_duplicate_nodes_and_rejects_truncation() {
+        let mut req = Vec::new();
+        push_str(&mut req, "1");
+        push_i64(&mut req, 4);
+        push_i64(&mut req, 100);
+        push_u64(&mut req, 3);
+        for (id, parent, timestamp) in [("1", None, 0), ("2", Some("1"), 4), ("2", Some("1"), 1)] {
+            push_str(&mut req, id);
+            if let Some(parent) = parent { req.push(1); push_str(&mut req, parent); } else { req.push(0); }
+            push_i64(&mut req, timestamp);
+        }
+        let result = answer_id(thread_tree(0, &req)).unwrap();
+        let bytes = find::<Vec<u8>>(result).unwrap();
+        let mut r = Reader { rest: &bytes };
+        assert_eq!(r.u64(), Some(0));
+        assert_eq!(r.len(), Some(3));
+        assert_eq!(r.len(), Some(1));
+        assert_eq!(r.bool(), Some(false));
+        assert_eq!(r.len(), Some(0));
+        assert_eq!(r.u64(), Some(u64::MAX));
+        assert_eq!(r.len(), Some(0));
+        assert_eq!(r.len(), Some(2));
+        assert_eq!(r.len(), Some(2));
+        assert_eq!(r.len(), Some(2));
+        assert_eq!(r.len(), Some(1));
+        assert!(answer_id(thread_tree(0, &req[..req.len()-1])).is_none());
+        assert!(answer_id(thread_tree(1, &req)).is_none());
+    }
+
 }

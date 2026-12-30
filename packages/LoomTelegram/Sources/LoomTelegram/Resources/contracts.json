@@ -295,7 +295,7 @@
     },
     "TextFieldFrame": {
       "family": "control", "version": 3, "protected": false,
-      "summary": "The chrome of a one-line text field: the fill, underline, focus mark and placeholder around the native input. The input arrives through slot input(fill, hint): the implementation passes the fill it wants behind the typed text (the built-in look passes \"surface\", a design that draws its own frame passes the transparent \"#00000000\", since a field reads a theme key the theme lacks, such as \"clear\", as \"surface\") and the placeholder the native field shows (the built-in passes placeholder; a design that draws its own floating label passes \"\" and draws placeholder itself). focused is true while the input has the keyboard, error while its text is over its limit, filled while it holds text, composer for a message comment area next to its own send buttons, which designs that underline form fields leave unlined. inline marks a field in a list of fields (poll options) whose placeholder stays inside the field as its hint: a design with a floating label shows the placeholder there instead and keeps its line. rich marks a rich editor host slot whose native text origin aligns with the slot's leading edge.",
+      "summary": "The chrome of a one-line text field: the fill, underline, focus mark and placeholder around the native input. The input arrives through slot input(fill, hint): the implementation passes the fill it wants behind the typed text (the built-in look passes \"surface\", a design that draws its own frame passes the transparent \"#00000000\", since a field reads a theme key the theme lacks, such as \"clear\", as \"surface\") and the placeholder the native field shows (the built-in passes placeholder; a design that draws its own floating label passes \"\" and draws placeholder itself). focused is true while the input has the keyboard, error while its text is over its limit, filled while it holds text, composer for a message comment area next to its own send buttons, which designs that underline form fields leave unlined. inline marks a field in a list of fields (poll options) whose placeholder stays inside the field as its hint: a design with a floating label shows the placeholder there instead, and may leave out the line of an inline field that is also rich. rich marks a rich editor host slot whose native text origin aligns with the slot's leading edge.",
       "parameters": ["focused = false", "error = false", "composer = false", "placeholder = \"\"", "filled = false", "inline = false", "rich = false"],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "focused: true, placeholder: \"Group name\""
@@ -707,7 +707,7 @@
     },
     "ModalChromeHeader": {
       "family": "modal", "version": 2, "protected": true,
-      "summary": "header.corner gives the outer radius, zero in full screen. header.hasActions marks a standard action footer. The title bar of every modal window: the title, an optional subtitle and badge, and the left (close or back) and right buttons",
+      "summary": "header.corner gives the outer radius, zero in full screen. header.surface names a screen's own ground under the title bar, as wallet does, and is nil elsewhere. header.hasActions marks a standard action footer. The title bar of every modal window: the title, an optional subtitle and badge, and the left (close or back) and right buttons",
       "parameters": ["header", "height", "titleOpacity"],
       "events": {"headerButton": [1]}, "ids": ["modal.header", "modal.title"], "roles": ["staticTextValue"], "sizes": {"modal.header": {"height": "height"}},
       "sample": "header: [\"title\": \"Edit Folder\", \"subtitle\": \"\", \"left\": [\"kind\": \"chrome\", \"image\": \"modal.left\", \"label\": \"Close\", \"width\": 36, \"title\": \"\", \"close\": true], \"right\": [\"kind\": \"text\", \"title\": \"Done\", \"label\": \"Done\", \"width\": 0, \"close\": false], \"badge\": [\"text\": \"NEW\"]], height: 56, titleOpacity: 1"
@@ -2286,7 +2286,7 @@
     "StickerSearchStatus": {
       "family": "chat", "version": 1, "protected": false,
       "summary": "The loading and empty state over sticker search results.",
-      "parameters": ["searchLoading", "search", "category", "columns"],
+      "parameters": ["searchLoading", "search", "category", "columns", "side = 60"],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "searchLoading: nil, search: nil, category: nil, columns: 5"
     },
@@ -2652,8 +2652,8 @@
     },
     "TransactionAmountText": {
       "family": "wallet", "version": 1, "protected": true,
-      "summary": "A transaction amount: the integral part and the smaller fraction, semibold, in the amount's ink (a theme colour key).",
-      "parameters": ["integral", "fraction", "ink"],
+      "summary": "A transaction amount: the integral part and the smaller fraction, semibold, in the amount's ink (a theme colour key). decimal is the decimal sign of a currency amount, empty for a count.",
+      "parameters": ["integral", "fraction", "ink", "decimal"],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "integral: \"+12\", fraction: \".50\", ink: \"green\""
     },
@@ -3125,13 +3125,6 @@
       "parameters": ["b"],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "b: [\"av\": \"peer:1\", \"star\": \"icon.star\", \"text\": \"5\", \"w\": 40, \"h\": 16]"
-    },
-    "StoryHeaderRuns": {
-      "family": "stories", "version": 1, "protected": false,
-      "summary": "Measured runs of the story header, captions and music line, on a base font size that keeps their line height equal to the measured one.",
-      "parameters": ["spans", "size"],
-      "events": {}, "ids": [], "roles": [], "sizes": {},
-      "sample": "spans: [[\"text\": \"2 hours ago\", \"size\": 11, \"color\": \"white\"]], size: 11"
     },
     "StoryTemperature": {
       "family": "stories", "version": 1, "protected": false,
@@ -4177,6 +4170,13 @@
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "id: nil, text: nil"
     },
+    "PeerGiftsCollectionStrip": {
+      "family": "stars", "version": 1, "protected": false,
+      "summary": "The horizontally scrolling row of collection tabs above the gifts of a profile around caller content, centred while the tabs are narrower than width. The caller owns the tabs, their ids and reordering.",
+      "parameters": ["width"],
+      "events": {}, "ids": [], "roles": [], "sizes": {},
+      "sample": "width: 392"
+    },
     "PeerGiftsCollectionChip": {
       "family": "stars", "version": 1, "protected": false,
       "summary": "A gift collection chip in a profile's gifts: All, Add or a collection with its emoji, selected or not.",
@@ -5018,6 +5018,63 @@
       "parameters": ["note"],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "note: nil"
+    },
+    "WalletHomeScreen": {
+      "family": "wallet", "version": 1, "protected": true,
+      "summary": "The scrolling ground of the wallet home, with the space below the content.",
+      "parameters": [],
+      "events": {}, "ids": [], "roles": [], "sizes": {},
+      "sample": ""
+    },
+    "WalletHomeTop": {
+      "family": "wallet", "version": 1, "protected": true,
+      "summary": "The upper part of the wallet home: banners, the card, its buttons, staking and account protection.",
+      "parameters": [],
+      "events": {}, "ids": [], "roles": [], "sizes": {},
+      "sample": ""
+    },
+    "WalletHomeStakingCard": {
+      "family": "wallet", "version": 1, "protected": true,
+      "summary": "The staking offer of the wallet home, or the staked amount with its yearly reward when staked is set.",
+      "parameters": ["title", "detail", "staked = false"],
+      "events": {"walletHomeStaking": [0], "menu": [1]}, "ids": ["staking"], "roles": ["button"], "sizes": {},
+      "sample": "title: \"Earn 15% per year\", detail: \"Withdraw any time\", staked: false"
+    },
+    "WalletHomeListTitle": {
+      "family": "wallet", "version": 1, "protected": true,
+      "summary": "What separates the transactions of the wallet home from the part above when there are no tabs: a gap, or the title in text.",
+      "parameters": ["text"],
+      "events": {}, "ids": [], "roles": [], "sizes": {},
+      "sample": "text: \"Transactions\""
+    },
+    "WalletHomeList": {
+      "family": "wallet", "version": 1, "protected": true,
+      "summary": "The ground of the transactions on the wallet home; clip is off while a transfer is being sent.",
+      "parameters": ["clip = true"],
+      "events": {}, "ids": [], "roles": [], "sizes": {},
+      "sample": "clip: true"
+    },
+    "WalletHomeRowText": {
+      "family": "wallet", "version": 1, "protected": true,
+      "summary": "A line of a transaction row on the wallet home: the title, what happened, the reason it failed, or the date. The walletRowText token gives the size the lines below the title are measured with.",
+      "parameters": ["text", "kind = \"title\"", "lines = 1"],
+      "allowedValues": {"kind": ["title", "subtitle", "failed", "date"]},
+      "events": {}, "ids": [], "roles": [], "sizes": {},
+      "sample": "text: \"Incoming transfer\", kind: \"subtitle\", lines: 1"
+    },
+    "WalletHomeNote": {
+      "family": "wallet", "version": 1, "protected": true,
+      "summary": "The note about hidden small transactions. It is placed twice: after the list, and with pinned over the whole window; a skin draws it in one place and leaves room in the other.",
+      "parameters": ["text", "pinned = false"],
+      "events": {}, "ids": [], "roles": [], "sizes": {},
+      "sample": "text: \"Transactions under 0.1 Grams are hidden.\", pinned: false"
+    },
+    "WalletHomeFact": {
+      "family": "wallet", "version": 1, "protected": true,
+      "summary": "One of the facts about the wallet shown while there are no transactions: an icon, a title and a text.",
+      "parameters": ["icon", "title", "text"],
+      "events": {}, "ids": [], "roles": [], "sizes": {},
+      "sample": "icon: \"icon.Wallet_InfoFast\", title: \"Instant transfers\", text: \"Send Grams in a second.\""
     },
     "WalletHomeTabs": {
       "family": "wallet", "version": 1, "protected": true,
@@ -6478,8 +6535,8 @@
     },
     "WalletTxRowFrame": {
       "family": "wallet", "version": 1, "protected": true,
-      "summary": "A transaction row of the wallet home: press highlight and rounded first and last corners.",
-      "parameters": ["alignment", "topRadius", "bottomRadius"],
+      "summary": "A transaction row of the wallet home: press highlight, rounded first and last corners, and a separator below when divided.",
+      "parameters": ["alignment", "topRadius", "bottomRadius", "divided = false"],
       "allowedValues": {"alignment": ["topLeading", "top", "topTrailing", "leading", "center", "trailing", "bottomLeading", "bottom", "bottomTrailing"]},
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "alignment: nil, topRadius: nil, bottomRadius: nil"
@@ -7754,7 +7811,7 @@
       "family": "chat", "version": 1, "protected": false,
       "summary": "Header action and back glyphs.",
       "parameters": ["icon", "width", "height", "id = \"\"", "close = false", "variant = \"action\""],
-      "allowedValues": {"variant": ["action", "back"], "id": ["call", "forum", "panel", "search", "menu", "done", "infoActive", "groupCall", "infoPanel", "pinnedList", "pinnedClose"]},
+      "allowedValues": {"variant": ["action", "back"], "id": ["call", "forum", "panel", "search", "menu", "done", "infoActive", "groupCall", "infoPanel", "pinnedList", "pinnedClose", "searchOlder", "searchNewer", "searchFrom", "searchCalendar"]},
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "id: \"menu\", icon: \"icon.chatHeaderMore\", width: 20, height: 20"
     },
@@ -7806,8 +7863,8 @@
     },
     "ChatThemeTileChrome": {
       "family": "chat", "version": 1, "protected": false,
-      "summary": "Chat theme preview tile chrome: a centered spinner while the preview loads, the forwarded content, an optional emoji and avatar below the thumbnail, and a rounded border that is accent and thicker when selected. The caller owns sizing, accessibility, ids and actions.",
-      "parameters": ["loading", "showEmoji", "emoji", "avatar", "selected", "borderWidth"],
+      "summary": "Chat theme preview tile chrome: a centered spinner while the preview loads, the No Theme caption with its cross when empty is true, the forwarded thumbnail, the sticker slot or an emoji over it, an optional owner avatar, and a rounded border that is accent and thicker when selected. The caller owns sizing, accessibility, ids and actions.",
+      "parameters": ["loading", "showEmoji", "emoji", "avatar", "selected", "borderWidth", "empty = false"],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "loading: false, showEmoji: true, emoji: \"🎄\", avatar: \"\", selected: true, borderWidth: 2"
     },
@@ -8228,7 +8285,7 @@
     "ChatListSearchSectionBar": {
       "family": "chatList", "version": 1, "protected": false,
       "summary": "The full-width section separator bar in chat list search: a horizontal row with 10 point side padding on the surface fill at the given height. It draws the section title as given (the built-in look uppercases it); the content slot holds what follows the title, such as its optional button. The caller owns the id, actions and accessibility.",
-      "parameters": ["height", "title = \"\"", "smooth = false"],
+      "parameters": ["height", "title = \"\"", "smooth = false", "language = \"\""],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "height: 30, title: \"Recent\""
     },
@@ -8340,10 +8397,31 @@
     },
     "ChatThemeSelectorPanel": {
       "family": "chat", "version": 1, "protected": false,
-      "summary": "The backing of the chat theme selector panel: the card surface under a 20 point glass layer with shadow, border and forced blur, around caller content. The caller owns size, margin, ids, actions and accessibility.",
+      "summary": "The Select Theme panel of a chat: the card surface under a 20 point glass layer with shadow, border and forced blur, around caller content, chatThemePanelHeight high with its 12 point margins. The caller owns ids, actions and accessibility.",
       "parameters": [],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": ""
+    },
+    "ChatThemeSelectorHeader": {
+      "family": "chat", "version": 1, "protected": false,
+      "summary": "The top row of the Select Theme panel: close (cancel), the title, who else gets the theme (peer) and the Colorful switch (colorful). tiles is the number of tiles in the strip below.",
+      "parameters": ["peer", "bubbled", "tiles = 0"],
+      "events": {"cancel": [0], "colorful": [0]}, "ids": ["cancel", "colorful"], "roles": ["button", "switch"], "sizes": {},
+      "sample": "peer: \"Alice\", bubbled: true, tiles: 9"
+    },
+    "ChatThemeSelectorStrip": {
+      "family": "chat", "version": 1, "protected": false,
+      "summary": "The horizontally scrolling row of theme tiles in the Select Theme panel around caller content; it reveals the tile with the id selected. A tile is 10 points larger than the chatThemePreviewWidth and chatThemePreviewHeight tokens. tiles is their number.",
+      "parameters": ["selected", "tiles = 0"],
+      "events": {}, "ids": [], "roles": [], "sizes": {},
+      "sample": "selected: \"none\", tiles: 9"
+    },
+    "ChatThemeSelectorActions": {
+      "family": "chat", "version": 1, "protected": false,
+      "summary": "The bottom row of the Select Theme panel: Apply Theme (apply) when another theme is selected, Reset to Default (removeWallpaper) when the chat has a wallpaper of its own, and Choose a Wallpaper (wallpaper).",
+      "parameters": ["apply = false", "reset = false"],
+      "events": {"apply": [0], "removeWallpaper": [0], "wallpaper": [0]}, "ids": ["removeWallpaper", "wallpaper"], "roles": ["button"], "sizes": {},
+      "sample": "apply: false, reset: true", "variants": ["apply: true, reset: false"]
     },
     "GiftingAvatarPortrait": {
       "family": "stars", "version": 1, "protected": false,
@@ -8411,7 +8489,7 @@
     },
     "WidgetChoiceFrame": {
       "family": "chatList", "version": 1, "protected": false,
-      "summary": "The 90 by 30 capsule of an appearance choice in the empty-chat widget, in the host's fill and border",
+      "summary": "The 30 point high capsule of an appearance choice in the empty-chat widget, in the host's fill and border",
       "parameters": ["fill", "border", "width"],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "fill: \"surface\", border: \"accent\", width: 1.66"
@@ -8540,7 +8618,7 @@
     "MediaMonthHeader": {
       "family": "list", "version": 1, "protected": false,
       "summary": "Month heading with its full row height and margins for a shared media grid or list. The caller owns the row ID and sticky behaviour.",
-      "parameters": ["text", "ink", "fill", "tinted = false", "grid = false"],
+      "parameters": ["text", "ink", "fill", "tinted = false", "grid = false", "language = \"\""],
       "events": {}, "ids": [], "roles": [], "sizes": {},
       "sample": "text: \"November 2026\", ink: \"secondary\", fill: \"clear\", tinted: false, grid: true"
     },

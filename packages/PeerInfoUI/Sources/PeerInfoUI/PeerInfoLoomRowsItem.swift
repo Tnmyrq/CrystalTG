@@ -1,7 +1,6 @@
 import Foundation; import PlatformServices
 import HostedRows
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramTheme
 import TelegramContext
@@ -11,7 +10,7 @@ import InputView
 import LoomCore
 import LoomSignalBridge
 import LoomUI
-import InlineStickerLayer
+import InlineText
 
 final class PeerInfoLoomRowsItem: PeerInfoRowItem {
     let rows: [PeerInfoRowItem]
@@ -133,8 +132,8 @@ final class PeerInfoLoomRowsItem: PeerInfoRowItem {
         return legacyActionIds.isEmpty || rows.allSatisfy { $0 is PersonalChannelRowItem || $0 is UnofficialWarningItem }
     }
 
-    var avatarPeer: Peer? {
-        communityRow?.peer ?? rows.lazy.compactMap { ($0 as? PersonalChannelRowItem)?.peer._asPeer() }.first
+    var avatarPeer: EnginePeer? {
+        communityRow?.peer ?? rows.lazy.compactMap { ($0 as? PersonalChannelRowItem)?.peer }.first
     }
 
     override func makeSize(_ width: CGFloat, oldWidth: CGFloat = 0) -> Bool {
@@ -230,11 +229,11 @@ final class PeerInfoLoomRowsItem: PeerInfoRowItem {
         }
     }
 
-    func readDocumentHeights(_ element: (String) -> Element?) -> Bool {
+    func readDocumentHeights(_ rowFrame: (String) -> CGRect?) -> Bool {
         var changed = false
         for (index, row) in rows.enumerated() {
             guard row is TextAndLabelItem || row is PeerInfoLocationRowItem || row is PeerInfoActionRowItem || row is UnofficialWarningItem,
-                  let frame = element(row is PeerInfoActionRowItem || row is UnofficialWarningItem ? rowId(at: index) : localRowId(index))?.frame,
+                  let frame = rowFrame(row is PeerInfoActionRowItem || row is UnofficialWarningItem ? rowId(at: index) : localRowId(index)),
                   frame.height > 0, row.documentHeight != frame.height else { continue }
             row.documentHeight = frame.height
             changed = true

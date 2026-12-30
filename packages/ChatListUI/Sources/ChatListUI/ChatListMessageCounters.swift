@@ -58,26 +58,14 @@ final class ChatListMessageCounters {
     }
 
     static func visibleThreads(in view: LoomView, item: (String) -> EngineChatList.Item?) -> Set<PeerAndThreadId> {
-        guard let scroll = view.firstScroll() else { return [] }
-        var frame = view.absoluteFrame(scroll)
-        let top = max(scroll.contentInsetTop, view.scrollerInsets.top)
-        frame.origin.y += top
-        frame.size.height = max(0, frame.height - top - scroll.contentInsetBottom)
-        let viewport = frame.intersection(view.visibleRect)
-        guard !viewport.isEmpty else { return [] }
         var result = Set<PeerAndThreadId>()
-        for list in view.runtime.lazyForEaches {
-            guard let rows = list.lazyRows else { continue }
-            for index in list.renderedRange where rows.indices.contains(index) {
-                guard let row = rows[index], let content = row.layoutChildren.first,
-                      !view.absoluteFrame(content).intersection(viewport).isEmpty,
-                      let key = row.key.asString, let chat = item(key) else { continue }
-                let peerId = chat.renderedPeer.peerId
-                guard peerId.namespace != Namespaces.Peer.SecretChat else { continue }
-                result.insert(PeerAndThreadId(peerId: peerId, threadId: nil))
-                if case let .forum(threadId) = chat.id {
-                    result.insert(PeerAndThreadId(peerId: peerId, threadId: threadId))
-                }
+        for row in view.visibleRows(within: ChatListLoomBody.rowScope) {
+            guard let key = row.key.asString, let chat = item(key) else { continue }
+            let peerId = chat.renderedPeer.peerId
+            guard peerId.namespace != Namespaces.Peer.SecretChat else { continue }
+            result.insert(PeerAndThreadId(peerId: peerId, threadId: nil))
+            if case let .forum(threadId) = chat.id {
+                result.insert(PeerAndThreadId(peerId: peerId, threadId: threadId))
             }
         }
         return result

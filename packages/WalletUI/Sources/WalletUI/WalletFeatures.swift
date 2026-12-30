@@ -4,13 +4,30 @@ import InputDataUI
 import LoomCore
 import LoomTelegramAPI
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 import TelegramEngineBackend
 import TelegramUtils
 import WalletContext
+
+@available(macOS 10.15, *)
+public extension WalletContext {
+    var settingsBalance: Signal<Int64?, NoError> {
+        state |> map { state in
+            guard case .wallet = state.phase else { return nil }
+            return state.balance.currentValue
+        } |> distinctUntilChanged
+    }
+
+    var refreshedBalance: Signal<Int64?, NoError> {
+        Signal { subscriber in
+            let refresh = self.refreshBalance()
+            let state = self.state.start(next: { subscriber.putNext($0.balance.currentValue) })
+            return ActionDisposable { state.dispose(); refresh.dispose() }
+        }
+    }
+}
 
 @available(macOS 10.15, *)
 public final class WalletFeatures: LoomBackendFeatures {

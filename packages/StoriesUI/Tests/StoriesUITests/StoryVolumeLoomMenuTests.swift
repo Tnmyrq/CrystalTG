@@ -3,18 +3,10 @@ import LoomCore
 import LoomUI
 import LoomAppKit; import FoundationUtils; import Colors
 import XCTest
+import UITestSupport
 @testable import StoriesUI
-import LoomTelegram
-import LoomCompiler
 
 final class StoryVolumeLoomMenuTests: XCTestCase {
-    private func bundledDocument() throws -> Document {
-        let package = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let url = package.appendingPathComponent("Sources/StoriesUI/Loom/stories.viewer-volume.loomb")
-        return try Document(data: try LoomScreenBuild.binary(at: url, profile: .telegram))
-    }
-
     private func pointer(_ type: NSEvent.EventType, fraction: CGFloat, in slider: LoomView) throws -> NSEvent {
         let window = try XCTUnwrap(slider.window)
         let point = slider.convert(NSPoint(x: 34 + 7 + 139 * fraction, y: 6 + 13), to: nil)
@@ -23,7 +15,7 @@ final class StoryVolumeLoomMenuTests: XCTestCase {
     }
 
     func testBundledSliderKeepsBetaLayoutAndSnapsOnlyPointerChanges() throws {
-        let document = try bundledDocument()
+        let document = try storyDocument("stories.viewer-volume")
         let context = LoomUIContext(theme: .light, localize: { $0 })
         var amounts: [Float] = []
         let view = StoryVolumeLoomMenu.makeContent(document, context: context, value: 0.25) { amounts.append($0) }
@@ -64,9 +56,10 @@ final class StoryVolumeLoomMenuTests: XCTestCase {
     }
 
     func testNamedVolumePanelDoesNotPauseTheStory() throws {
-        let document = try bundledDocument()
+        let document = try storyDocument("stories.viewer-volume")
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 500))
-        let window = show(host)
+        let window = TestWindow.make(host.bounds.size, titled: true)
+        window.contentView = host; defer { window.close() }
         let presenter = LoomMenuPresenter(entries: [.init(title: "", enabled: false)],
             style: .init(backdrop: .veil, dark: false, fill: CGColor(gray: 1, alpha: 1))) { _ in
             StoryVolumeLoomMenu.makeContent(document, context: .init(theme: .light, localize: { $0 }), value: 0.5) { _ in }
@@ -75,13 +68,11 @@ final class StoryVolumeLoomMenuTests: XCTestCase {
         presenter.onLevel = { view, _ in volumeView = view }
         presenter.name = StoryVolumeLoomMenu.make(volume: 0.5) { _ in }.name
         presenter.blocksParentInput = true
-        defer {
-            presenter.close()
-        }
+        defer { presenter.close() }
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 80, y: 300),
             modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let parent = try XCTUnwrap(window as? PointerWindow); parent.hostsMenu = true; defer { parent.hostsMenu = false }
         presenter.show(event: event, from: host)
-
         let menuFrame = try XCTUnwrap(presenter.menuFrame)
         XCTAssertEqual(menuFrame.size, NSSize(width: 240, height: 78))
         let content = try XCTUnwrap(volumeView)

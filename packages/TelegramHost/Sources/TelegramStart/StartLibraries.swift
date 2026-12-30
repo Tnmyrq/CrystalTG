@@ -4,7 +4,6 @@ import Foundation
 import InputDataUI
 import InputTextView
 import Localization
-import LockdownDialogs
 import LoomCore
 import LoomTelegram
 import LoomTelegramAPI
@@ -34,7 +33,7 @@ final class StartLibraries {
     }()
 
     static func connectInterface(_ libraries: LoomLibraries, window: PortableWindow) {
-        LoomInterfaceActions.install(libraries, host: LoomInterfaceHost(window: { [unowned window] in AppCall.account($0)?.window ?? window }, account: AppCall.account, menu: { [unowned libraries] _ in (context(libraries), LoomMediaControl.menuFactory(StartContext.current)) }, opens: { [unowned window] id, _ in
+        LoomInterfaceActions.install(libraries, host: LoomInterfaceHost(window: AppCall.stageWindow, account: AppCall.account, menu: { [unowned libraries] _ in (context(libraries), LoomMediaControl.menuFactory(StartContext.current)) }, opens: { [unowned window] id, _ in
             guard LoomScreenRegistry.entry(id) == nil else { return false }
             unavailable(in: window)
             return true
@@ -44,10 +43,6 @@ final class StartLibraries {
     static func registry(backend: @escaping (LoomCall, LoomAppDataScope) -> (any LoomAppDataBackend)?) -> LoomLibraries {
         let libraries = LoomTelegramLibraries.registry()
         AppData.install(libraries, backend: backend)
-        libraries.implementSource("device.systemName") { _, _, update in
-            update(.string(Platform.current.application.deviceModelName))
-            return {}
-        }
         return libraries
     }
 
@@ -56,13 +51,10 @@ final class StartLibraries {
         let channel = "portable"
         AppHooks.install { StartContext.current }
         AppHooks.installCrashReportCard(channel: channel)
-        LockdownDialogsLoomScreens.applyImageRestriction()
-        data = LoomAppDataAppBackend(accountManager: shared.accountManager, hooks: LoomAppDataAppHooks(
-            theme: AppData.theme, locale: AppData.locale,
+        data = AppData.application(shared,
             info: { LoomAppInfo(name: StartIdentity.name, channel: channel, liquidGlass: Platform.current.glass.available) },
-            copy: { AppData.copy($0, toast: $1, call: $2) }, liteModeChanged: AppData.liteModeChanged,
             update: updates?.states ?? .single(LoomAppUpdate(status: "uptodate")), updateAction: { [weak updates, weak shared] in updates?.perform($0, accounts: shared?.activeAccountPostboxes ?? .single([])) }, features: .single(["assistantTab": false, "plugins": true, "loomDeveloper": false]), autostart: StartServices.autostart,
-            systemProxy: shared.systemProxy, skins: AppData.skins, passlocked: shared.isPasscodeLocked))
+            systemProxy: shared.systemProxy)
     }
 
     func unavailable() { Self.unavailable(in: window) }

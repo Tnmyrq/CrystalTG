@@ -10,8 +10,10 @@ meta returnKey = "primary"
 meta focusState = "focused"
 
 import account
+import time
 import typedName from "telegram:typedName"
 import ui
+import "telegram:refusals"
 
 state firstName = ""
 state lastName = ""
@@ -20,10 +22,15 @@ state last = ""
 state saving = false
 state invalid = false
 state focused = ""
+state opened = false
+state unsaved = false from ui.unsaved(hasDraft())
+
+func hasDraft() = opened && typedName.person(first, last) != typedName.person(firstName, lastName)
 
 on appear() {
     first = firstName
     last = lastName
+    opened = true
 }
 on appeared() { ui.focus("firstName") }
 on cancel() { if !saving { ui.done() } }
@@ -32,14 +39,20 @@ on primary() {
     let name = typedName.person(first, last)
     invalid = name.first == ""
     if invalid { ui.focus("firstName"); return }
-    if name == typedName.person(firstName, lastName) { ui.done(); return }
+    let original = typedName.person(firstName, lastName)
+    if name == original { ui.done(); return }
+    let lastChanged = name.last != original.last || trim(first) == ""
     saving = true
+    var reply = nil
     try {
-        await account.updateProfile(name.first, name.last, nil)
+        reply = await race(account.updateProfile(name.first != original.first ? name.first : nil, lastChanged ? name.last : nil, nil), time.sleep(saveReplyTimeout))
+    } catch err { reply = err }
+    let outcome = saveReplyOutcome(reply)
+    if outcome.saved {
         ui.done(["firstName": name.first, "lastName": name.last])
-    } catch err {
+    } else {
         saving = false
-        if err != "cancelled" { ui.alert(l10n("UnknownError")) }
+        if outcome.showError { ui.alert(l10n("UnknownError")) }
     }
 }
 

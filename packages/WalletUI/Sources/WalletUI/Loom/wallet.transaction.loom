@@ -86,7 +86,8 @@ state data = [
 state artwork = nil from app.playbackState("collectible")
 state accentInk = [0, 0, 0, 1] from theme.components(.accent)
 state commentInput = ""
-state commentInitialized = false
+state openedComment = nil
+state unsaved = false from ui.unsaved(hasDraft())
 state commentExpanded = false
 state lockFrames = nil
 state lockPresented = false
@@ -95,7 +96,7 @@ state headerTitle = ""
 state sheetWidth = 360
 state sheetFill = "card"
 state headed = true
-state moreButton = ["image": "icon.chatActionsActive", "label": "VoiceOver.Common.More", "hidden": true]
+state moreButton = ["image": "theme:Icon_ChatActions:text", "label": "VoiceOver.Common.More", "hidden": true]
 state primaryButton = ["title": "Wallet.TransactionController.Ok", "enabled": true]
 state elasticity = ""
 state opened = ["pending": true, "started": 0, "ends": 0, "remaining": 0]
@@ -184,6 +185,7 @@ func longCommentLayout(comment, incoming, scale) = comment == nil ? nil : [
     "expanded": longCommentGeometry(comment.expanded, incoming, scale)
 ]
 func showsCommentInput(d) = d.isPreview && !isTerminal(d)
+func hasDraft() = showsCommentInput(data) && data.previewOperation != "submitting" && openedComment != nil && commentInput != openedComment
 func lockEnabled(d) = (d.previewOperation == "ready" || d.previewOperation == "preparing") && !d.isAuthorizingComment
 func commentLockFrames(encrypted, animate) {
     let end = encrypted ? 29 : 10
@@ -304,11 +306,11 @@ on change(name) {
         amountStatusOrigin = amountHero(data, contentWidth(data)).statusPlace ?? amountStatusOrigin
         headerTitle = usesCollectibleModalHeader(data) ? "" : usesGiftReceipt(data) ? giftOperationTitle(data.details.gift, false, locale.decimalSeparator, locale.groupingSeparator)
             : l10n(data.isPreview ? "Wallet.TransactionController.Confirmation" : "Wallet.TransactionController.Transaction")
-        moreButton = ["image": "icon.chatActionsActive", "label": "VoiceOver.Common.More", "hidden": data.isPreview]
+        moreButton = ["image": "theme:Icon_ChatActions:text", "label": "VoiceOver.Common.More", "hidden": data.isPreview]
         primaryButton = ["title": transactionButtonTitle(data), "enabled": primaryButtonEnabled(data)]
-        if !commentInitialized {
-            commentInitialized = true
-            commentInput = data.comment
+        if openedComment == nil {
+            openedComment = data.comment ?? ""
+            commentInput = openedComment
         }
         if showsCommentInput(data) && !data.hasCollectible {
             if lockFrames != nil && lockFrames.encrypted != data.encryptComment {
@@ -361,7 +363,7 @@ on rightButton() {
         items = items + [["id": "whats_gram", "title": l10n("Wallet.TransactionController.WhatIsGram"), "icon": "menu_show_info"]]
     }
     if count(items) > 0 {
-        ui.menu("headerMenu", items)
+        ui.menu("headerMenu", items, "", ["glassAnchor": "modal.right"])
     }
 }
 

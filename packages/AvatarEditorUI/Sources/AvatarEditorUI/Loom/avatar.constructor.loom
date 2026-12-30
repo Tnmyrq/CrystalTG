@@ -39,6 +39,7 @@ state premiumCard = nil
 state hovered = ""
 state resolved = false
 state dragFrom = nil
+state unsaved = false from ui.unsaved(hasDraft())
 
 on windowSize(width, height) { modalSize = [min(540, width), min(540, height)] }
 func cardWidth() = viewport.width > 0 ? min(modalSize[0], viewport.width) : modalSize[0]
@@ -119,7 +120,16 @@ func effectSize(card, sticker) = card.effectDimensions == nil
     ? ["width": 0, "height": 0]
     : fitted(card.effectDimensions, sticker.width * 1.5, sticker.height * 1.5)
 
-func gradientSwatches() = count(data.gradients ?? []) > 0 ? data.gradients : gradients
+func defaultGradients() = [
+    ["id": "g0", "colors": [16746590, 16732522]],
+    ["id": "g1", "colors": [16764266, 16754780]],
+    ["id": "g2", "colors": [8565247, 6709247]],
+    ["id": "g3", "colors": [10542718, 5557096]],
+    ["id": "g4", "colors": [5500374, 2673079]],
+    ["id": "g5", "colors": [7525885, 2793201]],
+    ["id": "g6", "colors": [14721779, 14051821]],
+]
+func gradientSwatches() = count(data.gradients ?? []) > 0 ? data.gradients : (count(gradients) > 0 ? gradients : defaultGradients())
 func emojiSource(emojis) = emojis.matching != nil ? "matching" : "first"
 func stickerSource(stickers) = stickers.saved != nil ? "saved" : (stickers.recent != nil ? "recent" : (stickers.installed != nil ? "installed" : nil))
 func rowsForPatterns(patterns) {
@@ -130,6 +140,9 @@ func rowsForPatterns(patterns) {
 on request(args) {
     try { await ui.request(args) } catch _ {}
 }
+
+func hasDraft() = !resolved && (color != "g1" || optionE != "e" || optionS != "s" || optionM != "t" || emojiFile != nil || stickerFile != nil
+    || (seeded && monogram != initials(data.names)) || zoom != 1.0 || ox != 0.0 || oy != 0.0)
 
 on change(name) {
     if name == "data" {
@@ -211,6 +224,12 @@ on primary() {
 }
 
 on submit(id) { emit("primary") }
+
+on closeButton() {
+    if hasDraft() { ui.confirm("discarded", l10n("ChatList.Filter.Discard.Header"), l10n("ChatList.Filter.Discard.Text"), l10n("ChatList.Filter.Discard.OK")) }
+    else { ui.done() }
+}
+on discarded() { ui.done() }
 
 on key(name) {
     if name == "escape" && premium != nil {
@@ -296,7 +315,7 @@ component Backgrounds() {
         VStack(spacing: 0, alignment: .leading) {
             Spacer().frame(height: 35)
             Caption(text: l10n("Avatar.Background.PlainGradient"))
-            ScrollView(.horizontal) {
+            ScrollView(.horizontal, wheel: "pass") {
                 HStack(spacing: 10) {
                     for swatch in gradientSwatches() key swatch.id {
                         Swatch(swatch: swatch, selected: swatch.id == color)
@@ -398,7 +417,7 @@ component RightPane() {
             HStack(spacing: 0) {
                 Spacer()
                 SheetIconButton(image: "icon.glassClose")
-                    .onTap { ui.done() }.accessibility(l10n("VoiceOver.Common.Close")).id("close")
+                    .onTap { emit("closeButton") }.accessibility(l10n("VoiceOver.Common.Close")).id("close")
             }.padding(trailing: 10).frame(height: 50).fillWidth()
             Separator().frame(height: 1).fillWidth()
         }

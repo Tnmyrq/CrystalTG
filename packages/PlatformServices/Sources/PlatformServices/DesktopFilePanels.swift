@@ -2,7 +2,8 @@ import Dispatch
 import Foundation
 
 public final class DesktopFilePanels: OpenPanelPhotoPicker {
-    public let choosesFoldersWithFiles = false
+    public var prefersMediaPicker = false
+    public var choosesFoldersWithFiles = false
     private let registry: DesktopFilePanelRegistry
     private let mimeTypeLookup: (String) -> String?
     private let filenameExtensionLookup: (String) -> String?
@@ -12,12 +13,12 @@ public final class DesktopFilePanels: OpenPanelPhotoPicker {
 
     public init(
         deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
-        observeParentClose: @escaping (AnyObject, @escaping () -> Void) -> PlatformObservation?,
-        mimeType: @escaping (String) -> String?,
-        filenameExtension: @escaping (String) -> String?,
+        observeParentClose: @escaping (AnyObject, @escaping () -> Void) -> PlatformObservation? = { _, _ in nil },
+        mimeType: @escaping (String) -> String? = { _ in nil },
+        filenameExtension: @escaping (String) -> String? = { _ in nil },
         resolveHost: @escaping (PlatformPanelHost) -> PlatformPanelHost = { $0 },
         startOpen: @escaping (PlatformOpenPanelRequest, PlatformPanelHost, DesktopFilePanel<[URL]>) -> Void,
-        startSave: @escaping (PlatformSavePanelRequest, PlatformPanelHost, DesktopFilePanel<URL>) -> Void
+        startSave: @escaping (PlatformSavePanelRequest, PlatformPanelHost, DesktopFilePanel<URL>) -> Void = { _, _, panel in panel.complete(.failed) }
     ) {
         self.registry = DesktopFilePanelRegistry(deliver: deliver, observeParentClose: observeParentClose)
         self.mimeTypeLookup = mimeType
@@ -45,13 +46,14 @@ public final class DesktopFilePanels: OpenPanelPhotoPicker {
     }
 
     public func cancelAll() { registry.cancelAll() }
+    public func isOpen(over window: AnyObject) -> Bool { registry.isOpen(over: window) }
 }
 
 public final class DesktopFilePanelRegistry {
     private let deliver: (@escaping () -> Void) -> Void
     private let observeParentClose: (AnyObject, @escaping () -> Void) -> PlatformObservation?
     private let lock = NSLock()
-    private var active: [ObjectIdentifier: PlatformPanel] = [:]
+    private var active: [ObjectIdentifier: (panel: PlatformPanel, window: () -> AnyObject?)] = [:]
 
     public init(deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
                 observeParentClose: @escaping (AnyObject, @escaping () -> Void) -> PlatformObservation?) {
@@ -62,7 +64,7 @@ public final class DesktopFilePanelRegistry {
     deinit { cancelAll() }
 
     public func cancelAll() {
-        let panels = lock.withLock { Array(active.values) }
+        let panels = lock.withLock { active.values.map(\.panel) }
         panels.forEach { $0.cancel() }
     }
 
@@ -70,10 +72,12 @@ public final class DesktopFilePanelRegistry {
                                completion: @escaping (PlatformPanelResult<Value>) -> Void,
                                start: (DesktopFilePanel<Value>) -> Void) -> PlatformPanel {
         let panel = DesktopFilePanel<Value> { [weak self, deliver] panel, outcome in
-            self?.forget(panel)
+            self?.lock.withLock { self?.active[ObjectIdentifier(panel)] = nil }
             deliver { completion(outcome) }
         }
-        lock.withLock { active[ObjectIdentifier(panel)] = panel }
+        var parent: AnyObject?
+        if case let .sheet(window) = host { parent = window }
+        lock.withLock { active[ObjectIdentifier(panel)] = (panel, { [weak parent] in parent }) }
         if case let .sheet(window) = host, let observation = observeParentClose(window, { [weak panel] in panel?.cancel() }) {
             panel.keep(observation)
         }
@@ -84,9 +88,7 @@ public final class DesktopFilePanelRegistry {
         return panel
     }
 
-    private func forget(_ panel: PlatformPanel) {
-        lock.withLock { active[ObjectIdentifier(panel)] = nil }
-    }
+    public func isOpen(over window: AnyObject) -> Bool { lock.withLock { active.values.contains { $0.window() === window } } }
 }
 
 public final class DesktopFilePanel<Value>: PlatformPanel {

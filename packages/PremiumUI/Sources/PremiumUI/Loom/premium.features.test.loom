@@ -132,3 +132,22 @@ test "the upload slide shows the Premium file size" {
     expect(element("more_upload").exists)
     expect(resolvedLimits().uploadBytes == 4194304000)
 }
+
+test "the arrow keys turn the pages the way they point, also in a right-to-left interface" {
+    set(page: 1)
+    handle("key", args: ["right"])
+    expect(current() == 2 && dir == "pushFromRight")
+    handle("key", args: ["left"])
+    expect(current() == 1 && dir == "pushFromLeft")
+    expect(keyForward("right", false) && !keyForward("left", false))
+    expect(keyForward("left", true) && !keyForward("right", true))
+}
+
+test "limits of a thousand or more are written with a separator" {
+    set(accountLimits: ["free": ["channels": 500, "captionLength": 1024], "max": ["channels": 1000, "captionLength": 4096]])
+    expect(limitRows()[0].free == "500")
+    expect(limitRows()[0].premium == "1,000")
+    expect(limitRows()[0].info == "Join up to 1,000 channels and large groups")
+    expect(limitRows()[6].free == "1,024")
+    expect(limitRows()[6].premium == "4,096")
+}

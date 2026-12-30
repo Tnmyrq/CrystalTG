@@ -16,6 +16,10 @@ extension ChatListFilter {
         return false
     }
 
+    public var folderId: Int32 { isAllChats ? -1 : id }
+
+    public var entities: [MessageTextEntity] { if case let .filter(_, title, _, _) = self { title.entities } else { [] } }
+
     public var title: String {
         if case let .filter(_, title, _, _) = self { return title.text }
         return L.chatList.filterAllChats
@@ -128,7 +132,7 @@ public func chatListViewForLocation(chatListLocation: ChatListControllerLocation
                     id: .chatList(sourceId),
                     index: .chatList(ChatListIndex(pinningIndex: item.pinnedIndex.flatMap(UInt16.init), messageIndex: mappedMessageIndex)),
                     topMessage: item.topMessage,
-                    readCounters: EnginePeerReadCounters(incomingReadId: 0, outgoingReadId: 0, count: Int32(item.unreadCount), markedUnread: false),
+                    readCounters: EnginePeerReadCounters(incomingReadId: 0, outgoingReadId: 0, count: Int32(item.unreadCount), markedUnread: item.markedUnread),
                     draft: sourceId == account.peerId ? draft : nil,
                     peer: sourcePeer
                 )

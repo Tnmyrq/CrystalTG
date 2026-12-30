@@ -32,7 +32,7 @@ extension XCTestCase {
         return result
     }
 
-    func person(_ id: Int64) -> PeerId { PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(id)) }
+    func person(_ id: Int64) -> EnginePeer.Id { EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(id)) }
 
     func signIn(_ id: Int64, to account: UnauthorizedAccount, of manager: AccountManager<TelegramAccountManagerTypes>, state: PreferencesEntry? = nil) {
         let user = TelegramUser(id: person(id), accessHash: nil, firstName: "Person \(id)", lastName: nil, username: nil, phone: id == 2 ? "15550100" : nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
@@ -234,14 +234,13 @@ final class SeveralAccountsTests: OfflineAccountsTestCase {
         let pages = LoomNavigationHost(LoomScreenHost(frame: .zero), window)
         context.bindings = AccountContextBindings(rootNavigation: { pages })
         addTeardownBlock { context.cleanup() }
-        let usual = Platform.current
-        Platform.install(Platform.headless(capturePermissions: HeadlessCapturePermissions(statuses: [.audio: .granted])))
-        addTeardownBlock { Platform.install(usual) }
+        install(Platform.headless(capturePermissions: HeadlessCapturePermissions(statuses: [.audio: .granted])))
         InputDataUIHooks.install(mainWindow: { [window] in window }, loomEnvironment: { _ in environment })
         TelegramPeerAvatars.install()
         installCalls()
         AppHooks.install { nil }
         AppHooks.installChat()
+        (Platform.current.captureDevices as? HeadlessCaptureDevices)?.microphones = [HeadlessMicrophoneInput(uniqueID: "microphone")]
         let calling = ChatNavigationHooks.startPhoneCall(context, person(9), false)
         defer { calling.dispose() }
         let song = folder.appendingPathComponent("song.mp3")

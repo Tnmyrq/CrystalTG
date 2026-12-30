@@ -17,6 +17,7 @@ state data = ["ready": false, "items": []] from storage.exceptions()
 state editing = false
 state bar = ["hidden": true]
 state menuId = ""
+state removing = [:]
 
 func peerTitle(p) = p.user == nil ? ((p.title ?? "") == "" ? " " : p.title)
     : people.longName(p.user)
@@ -27,7 +28,7 @@ func keepMenu() = [
     ["title": l10n("Timer.Days_other", 1), "id": 86400, "icon": "menu_autodelete_1d"],
     ["title": l10n("Timer.Weeks_other", 1), "id": 604800, "icon": "menu_autodelete_1w"],
     ["title": l10n("Timer.Months_other", 1), "id": 2678400, "icon": "menu_autodelete_1m"],
-    ["title": l10n("Timer.Forever"), "id": 2147483647, "icon": "menu_forever"],
+    ["title": l10n("Timer.Never"), "id": 2147483647, "icon": "menu_forever"],
     ["separator": true],
     ["title": l10n("StorageExceptions.Remove"), "id": 0, "destructive": true, "icon": "menu_delete"]
 ]
@@ -59,7 +60,11 @@ on add() {
     let picked = await ui.pickStorageExceptions(category, map(data.items, "id"))
     if picked != nil && count(picked) > 0 { storage.addExceptions(picked) }
 }
-on removeAllConfirmed() { storage.removeExceptions(map(filter(data.items, e => inCategory(e)), "id")) }
+on removeAllConfirmed() {
+    let targets = filter(data.items, e => inCategory(e) && removing[e.id] != nil && first(removing[e.id]).timeout == e.timeout)
+    removing = [:]
+    if count(targets) > 0 { storage.removeExceptions(map(targets, "id")) }
+}
 
 SettingsScreen {
     if data.ready {
@@ -88,7 +93,10 @@ SettingsScreen {
                     Icon(name: "icon.generalDelete").padding(top: 2)
                     RowTitle(text: l10n("StorageExceptions.RemoveAll"), color: "red").padding(leading: 10)
                     Spacer()
-                }.onTap { ui.confirm("removeAllConfirmed", nil, l10n("StorageExceptions.RemoveAll.Confirm"), l10n("Alert.Yes")) }
+                }.onTap {
+                    removing = groupBy(items, "id")
+                    ui.confirm("removeAllConfirmed", nil, l10n("StorageExceptions.RemoveAll.Confirm"), l10n("Alert.Yes"))
+                }
             }
         }
     }

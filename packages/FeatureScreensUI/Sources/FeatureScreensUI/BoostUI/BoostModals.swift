@@ -1,24 +1,15 @@
 import FeatureNavigation
-import Foundation
 import InputDataUI
-import LoomCore
 import LoomTelegram
-import LoomUI
-import Postbox
-import Colors; import FoundationUtils
-import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import TelegramEngineBackend
-import TelegramScreenBackend
 import TelegramTheme
-import TelegramUtils
 
 final class BoostsOverview: LoomBoundLibrary {
-    private let context: any AccountContextProtocol, peer: Peer, boosts: ChannelBoostStatus, arguments: LoomScreenArguments
+    private let context: any AccountContextProtocol, peer: EngineRawPeer, boosts: ChannelBoostStatus, arguments: LoomScreenArguments
 
     init?(_ arguments: LoomScreenArguments) {
-        guard let context = arguments.context, let peer = arguments.native("peer", as: Peer.self),
+        guard let context = arguments.context, let peer = arguments.native("peer", as: EngineRawPeer.self),
               let boosts = arguments.native("boosts", as: ChannelBoostStatus.self) else { return nil }
         (self.context, self.peer, self.boosts, self.arguments) = (context, peer, boosts, arguments)
     }
@@ -26,7 +17,7 @@ final class BoostsOverview: LoomBoundLibrary {
     func bind(_ screen: inout LoomScreenConfiguration) {
         let myStatus: MyBoostStatus? = arguments.native("myStatus"), source: BoostChannelSource = arguments.native("source") ?? .basic
         (screen.images as? LoomPeerAvatarSource)?.update([peer]); screen.environment = InputDataUIHooks.loomEnvironment(arguments.native("theme") ?? theme)
-        let location: String? = if case let .peer(id)? = context.globalLocationId { String(id.toInt64()) } else { nil }
+        let location: String? = if case let .peer(id)? = context.openChatLocation { String(id.toInt64()) } else { nil }
         let status = BoostStatusFacts(level: boosts.level, count: boosts.boosts, floor: boosts.currentLevelBoosts, next: boosts.nextLevelBoosts, boosted: boosts.boostedByMe,
                                       slots: (myStatus?.boosts ?? []).map { .init(id: $0.slot, peerId: $0.peer.map { String($0.id.toInt64()) }) })
         let facts = BoostOverviewFacts(

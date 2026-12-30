@@ -1,7 +1,6 @@
 import Foundation; import PlatformServices; import Colors; import FoundationUtils
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import TelegramMedia
 import TelegramMediaResources
 import InputDataUI
@@ -16,7 +15,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
     private final class PreviewInk {
         let layer: SimpleLayer
         let sticker: InlineStickerItemLayer
-        let fileId: MediaId
+        let fileId: EngineMedia.Id
 
         init(context: any AccountContextProtocol, reaction: ContextReaction, frame: CGRect, radius: CGFloat) {
             layer = SimpleLayer()
@@ -28,7 +27,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
             } else {
                 sticker = InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext,
                                                  emoji: .init(fileId: reaction.fileId, file: nil, emoji: clown), size: frame.size)
-                fileId = MediaId(namespace: Namespaces.Media.CloudFile, id: reaction.fileId)
+                fileId = EngineMedia.Id(namespace: Namespaces.Media.CloudFile, id: reaction.fileId)
             }
             sticker.isPlayable = false
             sticker.frame = frame.size.bounds
@@ -42,7 +41,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
         }
     }
 
-    fileprivate final class ReactionInk: LoomHostedArtwork {
+    fileprivate final class ReactionInk: LoomSlotArtwork {
         private let preview: PreviewInk
         private let player: LottieLayerPlayer?
         private let context: any AccountContextProtocol
@@ -51,7 +50,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
         private let downloads = DisposableSet()
         private let selectData = MetaDisposable()
         private let appearData = MetaDisposable()
-        private let states = MetaDisposable()
+        private var artworkReady = false
         private let createdAt = Date().timeIntervalSince1970
         private var data: Data?
         private var key: String?
@@ -81,22 +80,25 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
             }
 
             for file in [reaction.selectedAnimation, reaction.appearAnimation].compactMap({ $0 }) {
-                downloads.add(fetchedMediaResource(mediaBox: context.account.postbox.mediaBox, userLocation: .other, userContentType: .sticker,
-                                                   reference: .standalone(resource: file.resource)).start())
+                downloads.add(context.engine.resources.fetch(reference: .standalone(resource: file.resource),
+                                                             userLocation: .other, userContentType: .sticker).start())
             }
         }
 
         func beginPreload() {
+            preview.sticker.contentDidUpdate = { [weak self] _ in self?.showArtwork() }
+            if preview.sticker.contents != nil { showArtwork() }
             guard let player else { return }
-            states.set(player.state.start(next: { [weak self] state in
-                self?.event("clipState", [.string(String(describing: state))])
-            }))
-            let signal = reaction.selectAnimation(context) |> mapToSignal { [context] file in
+            player.onFirstFrame = { [weak self] in
+                self?.preview.layer.removeFromSuperlayer()
+                self?.showArtwork()
+            }
+            let signal = reaction.selectAnimation |> mapToSignal { [context] file in
                 if let resource = file.resource as? LocalBundleResource, let path = resource.path {
-                    return .single(MediaResourceData(path: path, offset: 0, size: 0, complete: true))
+                    return .single(EngineMediaResource.ResourceData(path: path, availableSize: 0, isComplete: true))
                 }
-                return context.account.postbox.mediaBox.resourceData(file.resource, attemptSynchronously: true)
-            } |> filter { $0.complete } |> deliverOnMainQueue
+                return context.engine.resources.data(resource: EngineMediaResource(file.resource), attemptSynchronously: true)
+            } |> filter { $0.isComplete } |> deliverOnMainQueue
 
             selectData.set(signal.start(next: { [weak self] resource in
                 guard let self, let data = resource.read() else { return }
@@ -107,8 +109,8 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
 
         func requestAppearance() {
             guard let file = reaction.selectedAnimation else { return }
-            let signal = context.account.postbox.mediaBox.resourceData(file.resource, attemptSynchronously: true)
-                |> filter { $0.complete } |> take(1) |> deliverOnMainQueue
+            let signal = context.engine.resources.data(resource: EngineMediaResource(file.resource), attemptSynchronously: true)
+                |> filter { $0.isComplete } |> take(1) |> deliverOnMainQueue
             appearData.set(signal.start(next: { [weak self] resource in
                 guard let self, let data = resource.read() else { return }
                 let age = Date().timeIntervalSince1970 - self.createdAt
@@ -151,9 +153,12 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
             return host as? LoomView
             #endif
         }
-        func removePreview(after interval: Double) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + interval) { [weak self] in
-                self?.preview.layer.removeFromSuperlayer()
+        private func showArtwork() {
+            guard !artworkReady else { return }
+            artworkReady = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.hostLoomView?.handle("artworkLoaded", [.string(self.itemKey)])
             }
         }
 
@@ -174,18 +179,13 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
         }
 
         func carryFrames() -> (lottie: StickerFrame?, preview: StickerFrame?) {
-            let rendered: StickerFrame?
-            if let player, let frame = player.frameLayer, frame.superlayer === player.layer, frame.contents != nil {
-                rendered = StickerFrame(fileId: preview.fileId, layer: frame, playback: player)
-            } else {
-                rendered = nil
-            }
-            return (rendered, preview.collect())
+            guard let player, let frame = player.frameLayer, frame.superlayer === player.layer, frame.contents != nil else { return (nil, preview.collect()) }
+            return (StickerFrame(fileId: preview.fileId, layer: frame, playback: player), preview.collect())
         }
 
         func mount(in panel: LoomView?) { preview.sticker.superview = panel }
 
-        override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
+        override func arrangeSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, theme: LoomTheme) {
             player?.updateBackingScale(scale.animationScale)
         }
 
@@ -193,12 +193,11 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
             downloads.dispose()
             selectData.dispose()
             appearData.dispose()
-            states.dispose()
         }
     }
 
-    fileprivate final class Cells: LoomRuntimeDelegate {
-        let runtime: LoomRuntime
+    fileprivate final class Cells {
+        let session: LoomRule
         var styles: [Value] = []
         var values: [Int: ReactionInk] = [:]
         var pendingAppear: Set<Int> = []
@@ -235,10 +234,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
                     "alt": .string(alt),
                 ])
             }
-            var glass = false
-            if #available(macOS 26.0, *), System.liquidGlass, System.liquidGlassAvailable {
-                glass = true
-            }
+            let glass = if #available(macOS 26.0, *) { System.liquidGlass && System.liquidGlassAvailable } else { false }
             state = [
                 "items": .list(items),
                 "glass": .bool(glass && !compact), "compact": .bool(compact),
@@ -246,9 +242,9 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
                 "lite": .bool(isLite(.blur)),
                 "canAddLarge": .bool(false),
             ]
-            runtime = LoomRuntime(document: ContextAddReactionsListView.stripDocument, initialState: ["items": .list(items), "compact": .bool(compact), "liteEmoji": .bool(context.isLite(.emoji))], trust: .app)
-            runtime.delegate = self
-            runtime.handle("preparePlayers")
+            session = LoomRule(document: ContextAddReactionsListView.stripDocument, initialState: ["items": .list(items), "compact": .bool(compact), "liteEmoji": .bool(context.isLite(.emoji))], trust: .app)
+            session.onEmit = { [weak self] in self?.receive($0, $1) }
+            session.handle("preparePlayers")
         }
 
         func configure(_ view: LoomView) {
@@ -260,7 +256,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
         }
 
         func appearVisible(in view: LoomView) {
-            for key in view.runtime.value(of: "seen")?.asList ?? [] {
+            for key in view.value(of: "seen")?.asList ?? [] {
                 if let key = key.asString, let index = keys.firstIndex(of: key) { appear(index, lite: context.isLite(.emoji)) }
             }
         }
@@ -269,7 +265,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
             guard let index = keys.firstIndex(of: key) else { return }
             switch name {
             case "hover":
-                if let ink = values[index] { runtime.handle("hoverPlayback", [.int(index), ink.playback, .bool(context.isLite(.emoji))]) }
+                if let ink = values[index] { session.handle("hoverPlayback", [.int(index), ink.playback, .bool(context.isLite(.emoji))]) }
             case "play": appear(index, lite: context.isLite(.emoji))
             case "quick": context.reactions.updateQuick(list[index].value)
             default: break
@@ -287,7 +283,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
                 if let ink = cells.values[index] { return ink }
                 let context = self.context
                 let ink = ReactionInk(context: context, reaction: self.list[index], itemKey: self.keys[index], style: style) { [weak cells] name, arguments in
-                    cells?.runtime.handle(name, [.int(index)] + arguments)
+                    cells?.session.handle(name, [.int(index)] + arguments)
                 }
                 ink.mount(in: self.panel)
                 cells.values[index] = ink
@@ -308,8 +304,8 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
             let candidates: [Value] = available.map { item in
                 .record(["index": .int(item.index), "lottie": .bool(item.frames.lottie != nil), "preview": .bool(item.frames.preview != nil)])
             }
-            runtime.handle("collectFrames", [.list(candidates)])
-            guard let choices = runtime.value(of: "carryChoices")?.asList else { return [] }
+            session.handle("collectFrames", [.list(candidates)])
+            guard let choices = session.value(of: "carryChoices")?.asList else { return [] }
             return zip(available, choices).compactMap { item, choice in
                 switch choice.asString {
                 case "lottie": return item.frames.lottie
@@ -319,10 +315,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
             }
         }
 
-        func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {}
-        func loomRuntimeWillScheduleActions(_: LoomRuntime) {}
-
-        func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {
+        private func receive(_ name: String, _ args: [Value]) {
             if name == "players" {
                 styles = args.first?.asList ?? []
                 return
@@ -341,8 +334,6 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
                 ink.replay()
             case "previewSpring":
                 ink.spring()
-            case "removePreview":
-                if let delay = args.dropFirst().first?.asDouble { ink.removePreview(after: delay) }
             default:
                 break
             }
@@ -353,7 +344,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
                 pendingAppear.insert(index)
                 return
             }
-            runtime.handle("visibleAppearance", [.int(index), .bool(lite)])
+            session.handle("visibleAppearance", [.int(index), .bool(lite)])
         }
     }
 
@@ -365,7 +356,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
 
     private static let panelDocument = document("chat.reactions.panel")
     private static let stripDocument = document("chat.reactions.strip")
-    private static let sizing = LoomRuntime(document: stripDocument, trust: .app)
+    private static let sizing = LoomRule(document: stripDocument, trust: .app)
     private let screen: LoomEmbeddedScreen?
     private let cells: Cells
     private let usesGlass: Bool
@@ -377,7 +368,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
                             addLarge: ((MessageReaction.Reaction, NSRect?) -> Void)? = nil, canSendReactions: @escaping () -> Bool = { true },
                             revealReactions: ((StickerFrameSource) -> Void)? = nil, prepareReveal: (() -> Void)? = nil,
                             presentation: TelegramPresentationTheme = theme, hasBubble: Bool = true,
-                            aboveText: LoomAttributedText? = nil, message: Message? = nil, parentWindow: PlatformWindow? = nil) -> LoomView {
+                            aboveText: LoomAttributedText? = nil, message: EngineMessage? = nil, parentWindow: PlatformWindow? = nil) -> LoomView {
         let view = LoomView(document: panelDocument, frame: frame, trust: .app, rendersInitially: false)
         view.backgroundToken = "clear"
         view.acceptsFocus = false
@@ -403,7 +394,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
 
     private func stickerFrameSource() -> StickerFrameSource? {
         guard let panelView = cells.panel else { return nil }
-        let rowY = screen.flatMap { screen in screen.view.element(id: "showMore").map { screen.view.rect(of: $0).minY } }
+        let rowY = screen.flatMap { screen in screen.view.pageRect(id: "showMore")?.minY }
         return StickerFrameSource(view: panelView, rowY: rowY, collect: { [weak self] in self?.collect() ?? [] },
                                   revealDidStart: { [weak self] in self?.revealDidStart() })
     }
@@ -412,7 +403,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
                  add: @escaping (MessageReaction.Reaction, Bool, NSRect?) -> Void,
                  addLarge: ((MessageReaction.Reaction, NSRect?) -> Void)?, canSendReactions: @escaping () -> Bool,
                  revealReactions: ((StickerFrameSource) -> Void)?, prepareReveal: (() -> Void)?, presentation: TelegramPresentationTheme,
-                 hasBubble: Bool, aboveText: LoomAttributedText?, message: Message?, parentWindow: PlatformWindow?) {
+                 hasBubble: Bool, aboveText: LoomAttributedText?, message: EngineMessage?, parentWindow: PlatformWindow?) {
         let frameRect = view.frame
         self.prepareReveal = prepareReveal
         let cells = Cells(context: context, list: list, compact: message != nil && LoomSkinHost.token("messageMenuLayout", screen: "chat.message.menu") == 1)
@@ -455,7 +446,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
             if !self.isAppearing, view.superview === self.cells.panel {
                 view.frame = size.bounds
             }
-            view.runtime.set("size", .list([.double(Double(size.width)), .double(Double(size.height))]))
+            view.set("size", .list([.double(Double(size.width)), .double(Double(size.height))]))
             view.updateNow()
         }
 
@@ -467,7 +458,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
         screen.externalScroll = { [weak screen] event in
             guard let screen else { return false }
             screen.handle("wheel", [.double(Double(event.deltaX)), .double(Double(event.deltaY))])
-            return screen.view.runtime.value(of: "wheelConsumed")?.isTruthy == true
+            return screen.view.value(of: "wheelConsumed")?.isTruthy == true
         }
         screen.onEvent = { [weak self] event, arguments in
             guard let self else { return }
@@ -548,7 +539,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
     public func panelWidth(for menuWidth: @autoclosure () -> CGFloat) -> CGFloat? {
         guard cells.state["compact"]?.isTruthy == true else { return nil }
         screen?.handle("measureMenu", [.double(Double(menuWidth()))])
-        return screen?.view.runtime.value(of: "panelWidth")?.asDouble.map { CGFloat($0) }
+        return screen?.view.value(of: "panelWidth")?.asDouble.map { CGFloat($0) }
     }
 
     public static func messageEffectsPanel(context: any AccountContextProtocol, effects: [AvailableMessageEffects.MessageEffect], selected: Int64?,
@@ -582,8 +573,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
     }
 
     public static func width(for count: Int, maxCount: Int = .max, allowToAll: Bool = true) -> CGFloat {
-        sizing.handle("widthFor", [.int(count), maxCount == .max ? .null : .int(maxCount), .bool(allowToAll)])
-        return sizing.value(of: "outputWidth")?.asDouble ?? 0
+        sizing.run("widthFor", [.int(count), maxCount == .max ? .null : .int(maxCount), .bool(allowToAll)], reading: "outputWidth")?.asDouble ?? 0
     }
 
     private static func rect(_ value: Value?) -> CGRect {
@@ -592,7 +582,7 @@ public final class ContextAddReactionsListView: LoomMenuSizingAccessory {
     }
 
     public var canAppearFromCursor: Bool {
-        return usesGlass && screen?.view.runtime.value(of: "bubble")?.isTruthy == true && !isLite(.animations)
+        return usesGlass && screen?.view.value(of: "bubble")?.isTruthy == true && !isLite(.animations)
     }
 
     public func appearFromCursor(_ point: NSPoint) {
@@ -627,16 +617,16 @@ final class HostedReactionStrip: LoomBoundLibrary {
         self.view = view
         cells.panel = view
         for ink in cells.values.values { ink.mount(in: view) }
-        let presentation = view.runtime.value(of: "dark")?.isTruthy == true ? darkAppearance : theme
-        for (key, value) in ContextAddReactionsListView.palette(presentation) { view.runtime.set(key, value) }
+        let presentation = view.value(of: "dark")?.isTruthy == true ? darkAppearance : theme
+        for (key, value) in ContextAddReactionsListView.palette(presentation) { view.set(key, value) }
         cells.configure(view)
-        view.runtime.set("behindWindow", view.runtime.value(of: "bubble") ?? .bool(false))
+        view.set("behindWindow", view.value(of: "bubble") ?? .bool(false))
         view.acceptsFocus = false
         view.structuralAnimation = 0
         view.shouldScroll = { [weak view] event in
             guard let view else { return true }
             view.handle("wheel", [.double(Double(event.deltaX)), .double(Double(event.deltaY))])
-            return view.runtime.value(of: "wheelConsumed")?.isTruthy != true
+            return view.value(of: "wheelConsumed")?.isTruthy != true
         }
         view.onEmit = { [weak self] name, arguments in self?.event(name, arguments) }
         view.handle("appear")
@@ -673,7 +663,7 @@ final class HostedReactionStrip: LoomBoundLibrary {
     }
 
     private func stickerFrameSource(_ view: LoomView) -> StickerFrameSource? {
-        let rowY = view.element(id: "showMore").map { view.rect(of: $0).minY }
+        let rowY = view.pageRect(id: "showMore")?.minY
         return StickerFrameSource(view: view, rowY: rowY, collect: { [weak self] in self?.collect() ?? [] },
                                   revealDidStart: { [weak self] in self?.revealDidStart() })
     }

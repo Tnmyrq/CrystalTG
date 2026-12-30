@@ -11,10 +11,8 @@ final class AuthSignupFlowTests: XCTestCase {
         .record(["ready": .bool(true), "locked": .bool(locked), "error": error.map(Value.string) ?? .null])
     }
 
-    private func makeRuntime(_ initial: Value) throws -> LoomRuntime {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { root.deleteLastPathComponent() }
-        let source = try String(contentsOf: root.appendingPathComponent("AuthUI/Sources/AuthUI/Loom/auth.signup.loom"), encoding: .utf8)
+    private func makeRuntime(_ initial: Value) throws -> LoomRustSession {
+        let file = featureLoomFile("AuthUI/Sources/AuthUI/Loom/auth.signup.loom")
         let libraries = LoomTelegramLibraries.registry()
         libraries.implementSource("auth.step") { [unowned self] args, _, update in
             XCTAssertEqual(args.first, .string("signup")); self.update = update; update(initial); return {}
@@ -30,19 +28,19 @@ final class AuthSignupFlowTests: XCTestCase {
             } : []
             self.calls.append("menu:" + (args.first?.text ?? "") + ":" + ids.joined(separator: ","))
         }
-        let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app).encoded())
+        let doc = try Document(data: compileFeatureLoom(file, libraries: libraries).encoded())
         XCTAssertEqual(doc.meta["analytics"], .string("auth.signup"))
-        let runtime = LoomRuntime(document: doc, libraries: libraries, trust: .app)
+        let runtime = LoomRustSession(document: doc, libraries: libraries, trust: .app)
         runtime.activateSources()
         _ = runtime.flush()
         return runtime
     }
 
-    private func photoImage(_ runtime: LoomRuntime) throws -> String {
+    private func photoImage(_ runtime: LoomRustSession) throws -> String {
         try XCTUnwrap(find(runtime, "photoImage")).style.image
     }
 
-    private func type(_ runtime: LoomRuntime, _ id: String, _ text: String) throws {
+    private func type(_ runtime: LoomRustSession, _ id: String, _ text: String) throws {
         runtime.writeBinding(try XCTUnwrap(find(runtime, id)), .string(text))
         _ = runtime.flush()
     }

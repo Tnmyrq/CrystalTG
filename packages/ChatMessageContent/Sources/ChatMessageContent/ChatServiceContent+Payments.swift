@@ -1,13 +1,13 @@
 import ChatCore
 import Foundation
 import TelegramCore
-import Postbox
 import CurrencyFormat
 import LoomCore
 import ChatModeTypes
 import LoomUI
 import InputDataUI
 import Strings
+import SwiftSignalKit
 import TelegramContext
 import TelegramTheme
 import TelegramUtils
@@ -19,12 +19,9 @@ extension ChatServiceContent {
         let context = self.context
         switch action {
         case let .paymentSent(currency, totalAmount, _, isRecurringInit, isRecurringUsed):
-            var paymentMessage: Message?
-            for case let reply as ReplyMessageAttribute in message.attributes {
-                if let replied = message.associatedMessages[reply.messageId] {
-                    paymentMessage = replied
-                }
-            }
+            let paymentMessage = message.attributes.compactMap {
+                ($0 as? ReplyMessageAttribute).flatMap { message.associatedMessages[$0.messageId] }
+            }.last
             let invoice = paymentMessage?.anyMedia as? TelegramMediaInvoice
             let invoicePeer = paymentMessage.flatMap { $0.peers[$0.id.peerId] }
             let plan = ChatServicePresentation.record("paymentSent", [
@@ -41,7 +38,7 @@ extension ChatServiceContent {
             if plan?["linkReceipt"]?.isTruthy == true, let media = invoice, let peer = invoicePeer {
                 composer.add(link:inAppLink.callback("", { _ in
                     if currency == XTR {
-                        _ = withLoomSpinner(context.engine.payments.requestBotPaymentReceipt(messageId: message.id), progress: LoomSpinnerBinding.current, window: context.window).startStandalone(next: { receipt in
+                        context.sayIfRefused(withLoomSpinner(context.engine.payments.requestBotPaymentReceipt(messageId: message.id), progress: LoomSpinnerBinding.current, window: context.window) |> deliverOnMainQueue |> afterNext { receipt in
                             if let transactionId = receipt.transactionId {
                                 let transaction = StarsContext.State.Transaction(flags: .isLocal, id: transactionId, count: .init(amount: .init(value: -media.totalAmount, nanos: 0), currency: .stars), date: message.timestamp, peer: .peer(.init(peer)), title: media.title, description: media.description, photo: media.photo, transactionDate: message.timestamp, transactionUrl: nil, paidMessageId: nil, giveawayMessageId: nil, media: [], subscriptionPeriod: nil, starGift: nil, floodskipNumber: nil, starrefCommissionPermille: nil, starrefPeerId: nil, starrefAmount: nil, paidMessageCount: nil, premiumGiftMonths: nil, adsProceedsFromDate: nil, adsProceedsToDate: nil)
                                 if let modal = LoomScreens.modal("stars.transaction", context: context, state: ["fromPeerId": .string(String(context.peerId.toInt64()))], native: ["peer": messageMainPeer(.init(message)) as Any, "transaction": transaction]) {
@@ -85,10 +82,7 @@ extension ChatServiceContent {
             ]) else { return }
             composer.append(string: text, color: grayTextColor, font: LoomFont.normal(theme.fontSize))
             composer.detectBoldColorInString(with: .medium(theme.fontSize))
-            
-            let messageId: MessageId? = message.replyAttribute?.messageId
-            
-            if let messageId = messageId {
+            if let messageId = message.replyAttribute?.messageId {
                 composer.add(link: inAppLink.callback("", { [weak chatInteraction] _ in
                     chatInteraction?.focusMessageId(nil, .init(messageId: messageId, string: nil), .CenterEmpty)
                 }), for: composer.range, color: grayTextColor)

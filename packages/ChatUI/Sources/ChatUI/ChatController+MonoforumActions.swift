@@ -1,7 +1,6 @@
 import ChatCore
 import ChatHistoryModel
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import InAppSettings
 import InputDataUI
@@ -21,10 +20,10 @@ extension ChatController {
         guard chatLocation.threadId != threadId else { return scrollup() }
         let context = self.context, peerId = chatInteraction.peerId, isMonoforum = chatInteraction.isMonoforum
         let composer: Signal<ChatInterfaceState?, NoError> = carriesComposer ? .single(nil) : context.engine.peers.getOpaqueChatInterfaceState(peerId: peerId, threadId: threadId)
-            |> map { ChatInterfaceState.parse($0, peerId: peerId, threadId: threadId, context: context) }
+            |> map { ChatInterfaceState.parse($0, in: .init(account: context.peerId, peer: peerId, thread: threadId), of: context.account.postbox) }
         let location: Signal<ChatLocation, FetchChannelReplyThreadMessageError>
-        if let threadId, !isMonoforum, threadId != Message.newTopicThreadId {
-            let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: threadId))
+        if let threadId, !isMonoforum, threadId != EngineMessage.newTopicThreadId {
+            let id = EngineMessage.Id(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: threadId))
             location = context.engine.messages.fetchChannelReplyThreadMessage(messageId: id, atMessageId: nil) |> map { .thread($0) }
         } else {
             location = .single(threadId.map { .makeSaved(peerId, threadId: $0, isMonoforum: isMonoforum) } ?? .peer(peerId))
@@ -52,7 +51,7 @@ extension ChatController {
     func installMonoforumActions() {
         let context = self.context
         let chatInteraction = self.chatInteraction
-        let peerId: PeerId = self.chatInteraction.peerId
+        let peerId: EnginePeer.Id = self.chatInteraction.peerId
         chatInteraction.updateChatLocationThread = { [weak self] in self?.openTopic($0) }
         chatInteraction.openMonoforum = { [weak self] peerId in
             let peer = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)) |> deliverOnMainQueue
@@ -72,7 +71,7 @@ extension ChatController {
                 return
             }
             let layout: MonoforumUIState = self.uiState.header.topicLayout == .vertical ? .horizontal : .vertical
-            FastSettings.setMonoforumState(peerId, state: layout)
+            FastSettings.setMonoforumState(peerId, account: context.peerId, state: layout)
             self.mutateState { $0.header.savedTopicLayout = layout }
         }
 
@@ -91,7 +90,7 @@ extension ChatController {
             )
             return LoomMenuHost.items("chat.actions.menu", bundle: .module, data: facts.loomValue, handler: "topicMenu") { [weak chatInteraction] action in
                 if action.text == "new" {
-                    chatInteraction?.updateChatLocationThread(Message.newTopicThreadId)
+                    chatInteraction?.updateChatLocationThread(EngineMessage.newTopicThreadId)
                     return
                 }
                 guard let item else { return }
@@ -119,7 +118,7 @@ extension ChatController {
                 case "mute":
                     _ = PeerMuteRules.toggle(context.engine, peerId: peerId, threadId: id).startStandalone()
                 case "close":
-                    if let thread { _ = context.engine.peers.setForumChannelTopicClosed(id: peerId, threadId: id, isClosed: !thread.isClosed).startStandalone() }
+                    if let thread { context.sayIfRefused(context.engine.peers.setForumChannelTopicClosed(id: peerId, threadId: id, isClosed: !thread.isClosed)) }
                 case "delete":
                     _ = ChatCore.removeChatInteractively(context: context, peerId: peerId, threadId: id, offerDeleteForAll: true).startStandalone()
                 default: break

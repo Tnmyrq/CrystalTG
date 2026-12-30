@@ -3,7 +3,6 @@ import InputDataUI
 import Foundation
 import Localization
 import LoomCore
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -102,7 +101,7 @@ extension ChatListLoomRows {
         let pinnedKeys: [String]
         let entries: [String: AppearanceWrapperEntry<UIChatListEntry>]
         let legacy: [String: ChatListRow]
-        let peers: [Peer]
+        let peers: [EngineRawPeer]
         let keys: [String]
         let preload: [ChatHistoryPreloadItem]
         let refreshAt: Double
@@ -125,7 +124,6 @@ extension ChatListLoomRows {
         var legacy: [String: (AppearanceWrapperEntry<UIChatListEntry>, ChatListRow, CGFloat)] = [:]
         var presenceExpiries: [String: Double] = [:]
         var dayStart: Double = 0
-        var compact = false
         var savedMessages = false
         var width: CGFloat = 0
         var tagged: Set<String> = []
@@ -299,14 +297,6 @@ extension ChatListLoomRows {
                 if zone == 0 { head.append(record) } else { rest.append(record) }
             }
         }
-        let compact = context.layout == .minimisize
-        if cache.compact != compact {
-            cache.compact = compact
-            for (key, value) in cache.records { cache.stale[key] = value.1 }
-            cache.records.removeAll()
-            cache.previousFolderTagTopicWidths.removeAll()
-            cache.presenceExpiries.removeAll()
-        }
         if cache.width != width {
             cache.width = width
             for key in cache.tagged {
@@ -331,7 +321,7 @@ extension ChatListLoomRows {
         var nextLegacy: [String: (AppearanceWrapperEntry<UIChatListEntry>, ChatListRow, CGFloat)] = [:]
         var nextPresenceExpiries: [String: Double] = [:]
         var nextStale: [String: Value] = [:]
-        var peers: [Peer] = []
+        var peers: [EngineRawPeer] = []
         var preload: [ChatHistoryPreloadItem] = []
         var refreshAt = cache.dates.refreshAt
         var pending = false
@@ -472,7 +462,7 @@ extension ChatListLoomRows {
         now: Double,
         activityCache: @autoclosure () -> ActivityCache,
         makeItem: (AppearanceWrapperEntry<UIChatListEntry>) -> ChatListRow,
-        peers: inout [Peer],
+        peers: inout [EngineRawPeer],
         upsertedLegacy: inout [(String, ChatListRow)],
         removedLegacy: inout [String]
     ) -> Value? {
@@ -511,10 +501,10 @@ extension ChatListLoomRows {
         return item
     }
 
-    private static func nonChatRow(_ entry: UIChatListEntry, key: String, item: ChatListRow, groupId: EngineChatList.Group, context: any AccountContextProtocol, width: CGFloat, dates: DateCache, peers: inout [Peer]) -> Value? {
+    private static func nonChatRow(_ entry: UIChatListEntry, key: String, item: ChatListRow, groupId: EngineChatList.Group, context: any AccountContextProtocol, width: CGFloat, dates: DateCache, peers: inout [EngineRawPeer]) -> Value? {
         switch route(entry) {
         case .synthetic:
-            guard let synthetic = synthesized(entry, messages: (item as? ChatListRowItem).map { row in row.message.map { [$0] } ?? [] }),
+            guard let synthetic = synthesized(entry, messages: (item as? ChatListRowItem).map { row in row.message.map { [EngineMessage($0)] } ?? [] }),
                   let rec = record(synthetic.entry, key: key, groupId: groupId, context: context, width: width, dates: dates) else { return nil }
             if case let .chat(chat, _, _, _, _, _, _, _, _, _, _, _) = synthetic.entry {
                 appendRowPeers(chat, to: &peers, includeAuthors: false)
@@ -529,16 +519,15 @@ extension ChatListLoomRows {
         }
     }
 
-    private static func notice(_ entry: UIChatListEntry, key: String, height: CGFloat, width: CGFloat, peers: inout [Peer]) -> Value? {
+    private static func notice(_ entry: UIChatListEntry, key: String, height: CGFloat, width: CGFloat, peers: inout [EngineRawPeer]) -> Value? {
         var fields: [String: Value] = ["id": .string(key), "height": .double(Double(height)), "compact": .bool(width <= 70)]
         switch entry {
-        case let .empty(filter, mode, layout, peer, hidden):
-            fields["kind"] = "empty"
+        case let .empty(filter, mode, _, peer, hidden):
+            fields["kind"] = mode.groupId == .archive ? "emptyArchive" : "empty"
             fields["isFolder"] = .bool(filter != .allChats)
             fields["isForum"] = .bool(mode.isForum)
             fields["forumId"] = (peer?.peer as? TelegramChannel).flatMap { $0.hasPermission(.manageTopics) || $0.hasPermission(.createTopics) ? .string(String($0.id.toInt64())) : nil } ?? .null
             fields["isCreator"] = .bool(peer?.peer.groupAccess.isCreator == true)
-            fields["compactLayout"] = .bool(layout == .minimisize)
             fields["hideContent"] = .bool(hidden)
         case let .loading(filter):
             fields["kind"] = "loading"
@@ -624,7 +613,7 @@ extension ChatListLoomRows {
             if old === new { continue }
             guard case let .chat(newItem, _, nil, newFilter, _, _, _, _, _, _, _, _) = new.entry else { return nil }
             if oldItem === newItem {
-                guard oldFilter.folderSharingId == newFilter.folderSharingId else { return nil }
+                guard oldFilter.folderId == newFilter.folderId else { return nil }
             } else {
                 guard offset > 0, old.entry.index == new.entry.index, identity(old) == identity(new) else { return nil }
             }
@@ -639,13 +628,12 @@ extension ChatListLoomRows {
             return prepare(entries, cache: cache, width: width, groupId: groupId, context: context, makeItem: makeItem, seedOps: true, unchangedKeys: unchangedKeys)
         }
 
-        let compact = context.layout == .minimisize
         let nowDate = Date()
         let now = nowDate.timeIntervalSince1970
         let calendar = Calendar.current
         let dayStart = calendar.startOfDay(for: nowDate).timeIntervalSince1970
         let pinnedWasDirty = cache.pinnedDirty.swap(false)
-        if !cache.opsReady || entries.isEmpty || cache.compact != compact || cache.width != width || pinnedWasDirty || (cache.dayStart != 0 && cache.dayStart != dayStart) || cache.invalidateExpired(now: now, dayStart: dayStart) > 0 {
+        if !cache.opsReady || entries.isEmpty || cache.width != width || pinnedWasDirty || (cache.dayStart != 0 && cache.dayStart != dayStart) || cache.invalidateExpired(now: now, dayStart: dayStart) > 0 {
             return rebuild()
         }
         cache.dates.prepare(now: nowDate, dayStart: dayStart, calendar: calendar)
@@ -720,7 +708,7 @@ extension ChatListLoomRows {
         var upsertedLegacy: [(String, ChatListRow)] = []
         var removedLegacy: [String] = []
         var orderOps: [OrderOp] = []
-        var peers: [Peer] = []
+        var peers: [EngineRawPeer] = []
 
         func phaseA(
             result: LoomListMerge.Result<AppearanceWrapperEntry<UIChatListEntry>>,

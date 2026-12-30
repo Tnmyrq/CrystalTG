@@ -223,7 +223,7 @@ class StampTests(unittest.TestCase):
     def test_calls_are_only_linked_again_when_only_our_engine_changed(self):
         output, steps = self.folder / "calls", []
 
-        def finished(output, known, environment):
+        def finished(output, known, environment, preparation=None):
             steps.append("link")
             (output / "build/calls").mkdir(parents=True, exist_ok=True)
             (output / "lib/libcall_media.so").write_text("ok")
@@ -236,7 +236,7 @@ class StampTests(unittest.TestCase):
         def run(libraries, engine):
             steps.clear()
             with patch.object(calls.sys, "platform", "linux"), patch.object(calls.sys, "argv", ["calls.py", str(output), "--arch", "x64", "--jobs", "1"]), patch.object(calls, "digests", return_value=(libraries, engine)), \
-                    patch.object(calls, "check"), patch.object(calls, "values", return_value={"machine": "x86_64", "target": "x"}), patch.object(calls, "clean_environment"), patch.object(calls, "link_headers"), \
+                    patch.object(calls, "check"), patch.object(calls, "values", return_value={"machine": "x86_64", "target": "x", "formats": ""}), patch.object(calls, "clean_environment"), patch.object(calls, "publish_headers"), \
                     patch.object(calls, "build", side_effect=build), patch.object(calls, "prepare"), patch.object(calls, "build_calls", side_effect=finished), contextlib.redirect_stdout(io.StringIO()):
                 calls.main()
             return list(steps)
@@ -270,7 +270,7 @@ class StampTests(unittest.TestCase):
         self.assertFalse((folder / stamp.NAME).exists())
         before = manifest.read_bytes()
         with patch.object(calls.sys, "platform", "linux"), patch.object(calls.sys, "argv", ["calls.py", str(output), "--arch", "x64"]), patch.object(calls, "digests", return_value=("known", "engine")), \
-                patch.object(calls, "check") as check, patch.object(calls, "values", return_value={}), patch.object(calls, "clean_environment"), contextlib.redirect_stdout(io.StringIO()):
+                patch.object(calls, "check") as check, patch.object(calls, "values", return_value={"formats": ""}), patch.object(calls, "clean_environment"), contextlib.redirect_stdout(io.StringIO()):
             calls.main()
             check.assert_not_called()
             library.unlink()
@@ -311,11 +311,18 @@ class StampTests(unittest.TestCase):
             recipes.append(name)
             for path in calls.ARCHIVES[name]:
                 (folder / "lib" / Path(path).name).write_text("ok")
+            licence = folder / "build" / calls.FFMPEG_LICENCES[name]
+            licence.parent.mkdir(parents=True, exist_ok=True)
+            licence.write_text(name)
+            if name == "ffmpeg":
+                header = folder / "build/ffmpeg/libavutil/avutil.h"
+                header.parent.mkdir(parents=True, exist_ok=True)
+                header.write_text("ok")
 
         def run():
             recipes.clear()
             with patch.object(calls.sys, "platform", "linux"), patch.object(calls.sys, "argv", ["calls.py", str(output), "--arch", "x64", "--ffmpeg"]), patch.object(calls, "digests", return_value=("known",)), \
-                    patch.object(calls, "check"), patch.object(calls, "values", return_value={"machine": "x86_64", "target": "x"}), patch.object(calls, "clean_environment"), patch.object(calls, "link_headers"), \
+                    patch.object(calls, "check"), patch.object(calls, "values", return_value={"machine": "x86_64", "target": "x", "formats": ""}), patch.object(calls, "clean_environment"), \
                     patch.object(calls, "build", side_effect=build), contextlib.redirect_stdout(io.StringIO()):
                 calls.main()
             return list(recipes)
@@ -327,26 +334,52 @@ class StampTests(unittest.TestCase):
         self.assertEqual(run(), list(calls.FFMPEG))
         self.assertTrue(missing.is_file())
         self.assertEqual(run(), [])
+        header = output / "x64/include/libavutil/avutil.h"
+        header.unlink()
+        self.assertEqual(run(), list(calls.FFMPEG))
+        self.assertTrue(header.is_file())
+        self.assertEqual(run(), [])
+        cache = output / "x64"
+        licences = {name: name.encode() for name in calls.FFMPEG}
+        self.assertEqual(calls.ffmpeg_licences(cache, calls.FFMPEG), licences)
+        missing_licence = cache / "licenses" / calls.FFMPEG_LICENCES["ffmpeg"]
+        missing_licence.unlink()
+        with self.assertRaisesRegex(SystemExit, "Cannot read the licences"):
+            calls.ffmpeg_licences(cache, calls.FFMPEG)
+        self.assertEqual(run(), list(calls.FFMPEG))
+        self.assertEqual(calls.ffmpeg_licences(cache, calls.FFMPEG), licences)
+        self.assertEqual(run(), [])
+        stamp.finish(cache / "licenses", "wrong")
+        self.assertEqual(run(), list(calls.FFMPEG))
+        self.assertEqual(calls.ffmpeg_licences(cache, calls.FFMPEG), licences)
+        self.assertEqual(run(), [])
 
-    def test_a_failed_calls_relink_is_marked_unfinished_and_retries_only_the_link(self):
+    def test_a_calls_relink_retries_the_link_unless_a_recorded_library_is_missing(self):
         for name, module, platform_name, patches in (
-            ("linux", calls, "linux", {"check": None, "values": {"machine": "x86_64", "target": "x"}, "clean_environment": {}, "link_headers": None, "prepare": None}),
+            ("linux", calls, "linux", {"check": None, "values": {"machine": "x86_64", "target": "x", "formats": ""}, "clean_environment": {}, "publish_headers": None, "prepare": None}),
             ("windows", calls_windows, "win32", {"check": None, "visual_studio": {}, "clean_environment": {"PATH": ""}, "swift_first": "", "zlib": Path("z"), "prepare": None, "copy_headers": None, "pkg_config": "pkg"}),
         ):
             with self.subTest(system=name):
                 output, steps = self.folder / f"calls-{name}", []
+                media = "call_media.dll" if name == "windows" else "libcall_media.so"
+                opus = "opus.lib" if name == "windows" else "libopus.a"
+
+                def build(recipe, folder, *_):
+                    steps.append(recipe)
+                    if recipe == "opus":
+                        (folder / "lib" / opus).write_text("ok")
 
                 def prepare_lib(folder, known, environment):
                     (folder / "build/calls").mkdir(parents=True, exist_ok=True)
                     (folder / "lib").mkdir(parents=True, exist_ok=True)
-                    (folder / "lib/call_engine").write_text("ok")
+                    (folder / "lib" / media).write_text("ok")
 
                 def run(libraries, engine, fail_link=False):
                     steps.clear()
-                    def build_calls(folder, known, environment):
+                    def build_calls(folder, known, environment, preparation=None):
                         steps.append("link")
                         if fail_link:
-                            (folder / "lib/call_engine").write_text("broken")
+                            (folder / "lib" / media).write_text("broken")
                             raise SystemExit("check failed")
                         prepare_lib(folder, known, environment)
 
@@ -355,7 +388,7 @@ class StampTests(unittest.TestCase):
                         stack.enter_context(patch.object(module.sys, "platform", platform_name))
                         stack.enter_context(patch.object(module.sys, "argv", [f"{name}.py", str(output), "--arch", "x64", "--jobs", "1"]))
                         stack.enter_context(patch.object(module, "digests", return_value=(libraries, engine)))
-                        stack.enter_context(patch.object(module, "build", side_effect=lambda recipe, *_: steps.append(recipe)))
+                        stack.enter_context(patch.object(module, "build", side_effect=build))
                         stack.enter_context(patch.object(module, "build_calls", side_effect=build_calls))
                         for attr, value in patches.items():
                             stack.enter_context(patch.object(module, attr, return_value=value))
@@ -378,6 +411,12 @@ class StampTests(unittest.TestCase):
                 self.assertFalse((output / "x64" / stamp.UNFINISHED).exists())
                 self.assertEqual(stamp.saved(output / "x64"), ["one", "a"])
                 self.assertEqual(run("one", "a"), [])
+                (output / "x64/lib" / media).unlink()
+                self.assertEqual(run("one", "a"), whole)
+                (output / "x64/lib" / opus).write_bytes(b"")
+                self.assertEqual(run("one", "c"), whole)
+                self.assertEqual((output / "x64/lib" / opus).read_text(), "ok")
+                self.assertEqual(run("one", "c"), [])
 
     def test_every_library_names_sources_that_git_knows(self):
         for names, own in ((tuple(calls.RECIPES), calls.own_files(calls.WINDOWS_ONLY)), (calls.FFMPEG, [calls.HERE / "calls.py"])):

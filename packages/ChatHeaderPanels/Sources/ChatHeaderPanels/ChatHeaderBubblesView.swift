@@ -54,9 +54,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
     private var lastBarLayoutLeftInset: CGFloat?
 
     public func barFacts(for width: CGFloat) -> LoomRecord {
-        func number(_ value: CGFloat?) -> Value {
-            value.map { .double(Double($0)) } ?? .null
-        }
+        func number(_ value: CGFloat?) -> Value { value.map { .double(Double($0)) } ?? .null }
         let presentation = chatInteraction.presentation
         return [
             "w": number(width), "inset": number(leftSideInset), "back": .bool(hasBackButton), "close": .bool(isCloseButton),
@@ -154,11 +152,13 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         case "menu":
             let current = Platform.current.input.currentEvent
             guard let menu = menuContextMenu?() else { return }
-            let button = view.popoverAnchor(id: "cluster|menu", slot: "menu")
+            let id = route["anchorX"] == nil ? "glass.cluster" : "cluster|menu"
+            let rect = view.element(id: id).map { view.rect(of: $0) } ?? view.frame(ofElement: id) ?? view.activeElement.map { view.rect(of: $0) }
+            let button = rect.map { view.popoverAnchor(frame: $0, slot: "menu") }
             guard let event = current?.kind == .mouseUp || current?.kind == .mouseDown ? current : button?.centeredMenuEvent() else { return }
             if let x = route["anchorX"]?.asInt, let y = route["anchorY"]?.asInt {
                 menu.options.trailingAnchor = CGPoint(x: x, y: y)
-            }
+            } else if button != nil { menu.options.glassSource = view }
             LoomMenuHost.present(menu, event: event, for: button ?? view)
         case "infoPanel": infoHandler?()
         case "sidePanel":
@@ -258,7 +258,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
     public var searchHandler: (() -> Void)?
     public var infoHandler: (() -> Void)? { didSet { if (oldValue == nil) != (infoHandler == nil) { needsLayout = true } } }
     public var infoVisible = false { didSet { if oldValue != infoVisible { syncCluster() } } }
-    public var showsForumSidebarButton: Bool { view.runtime.value(of: "sidebarMode")?.isTruthy == true }
+    public var showsForumSidebarButton: Bool { view.value(of: "sidebarMode")?.isTruthy == true }
     public var callHandler: (() -> Void)?
     public var doneHandler: (() -> Void)?
     public var menuContextMenu: (() -> LoomMenuHost?)?
@@ -438,7 +438,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
             "canCall": .bool(mainPeer?.canCall == true), "deleted": .bool(mainPeer?.isDeleted == true), "monoforum": .bool(chatInteraction.isMonoforum),
         ])
         callHidden = peerPlan?["call"]?.isTruthy != true
-        titleLoom.updateStatus(peerPlan?["status"]?.isTruthy == true ? peerViewMonoforumMainPeer(peerView) ?? mainPeer : nil, animated: animated)
+        titleLoom.updateStatus(peerPlan?["status"]?.isTruthy == true ? (peerViewMonoforumMainPeer(peerView) ?? mainPeer).map(EnginePeer.init) : nil, animated: animated)
 
         let topic = isTopicMode(presentation) ? presentation.threadInfo?.info : nil
         titleLoom.updateTopicIcon(topic?.icon, animated: animated)
@@ -615,7 +615,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
             "layoutScale": .double(backingScaleFactor), "activityVisible": .bool(plan.activityVisible), "act": plan.activity,
             "companions": .list(plan.avatarShown ? loomCompanions.map { .string(String($0.toInt64())) } : [])
         ])
-        let avatarSource = ChatHeaderTitleLoomView.avatarSource(chatInteraction, peerView: peerView)
+        let avatarSource = ChatHeaderTitleLoomView.avatarSource(chatInteraction, peer: peerView.flatMap(peerViewMainPeer).map(EnginePeer.init), monoforumPeer: peerView.flatMap(peerViewMonoforumMainPeer).map(EnginePeer.init))
         titleLoom.fillParts(&state, ChatHeaderTitlePartsInput(avatar: avatarSource, avatarHidden: avatarHidden || !plan.avatarShown, avatarSize: plan.avatarSize, hasCompanions: !loomCompanions.isEmpty, story: story, live: liveBadge, topicFile: avatarHidden ? ChatHeaderTitleLoomView.topicFile(chatInteraction.presentation) : nil))
         loomState = state
         titleLoom.update(state)

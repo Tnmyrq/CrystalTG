@@ -1,6 +1,6 @@
 import AccountTestSupport
 import Foundation
-import Postbox
+import LoomUI
 import SwiftSignalKit
 import TelegramCore
 import XCTest
@@ -13,7 +13,7 @@ final class GalleryNativePlayerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: path) }
         let postbox = try OfflineAccount.database(at: path.path)
         let resource = LocalFileMediaResource(fileId: 1, size: 128)
-        let file = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: 1), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 128, attributes: [], alternativeRepresentations: [])
+        let file = TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: 1), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 128, attributes: [], alternativeRepresentations: [])
         let reference = FileMediaReference.standalone(media: file)
         let players: [UniversalVideoContentView] = [
             NativeMediaPlayer(postbox: postbox, reference: reference),
@@ -39,6 +39,12 @@ final class GalleryNativePlayerTests: XCTestCase {
             video.layout()
             XCTAssertEqual(player.view.frame, video.bounds)
             XCTAssertEqual(player.view.surface.bounds.size, video.bounds.size)
+            video.setCurrentScrubblingState(.waitingForData, live: true)
+            let preview = try XCTUnwrap(video.subviews.compactMap { $0 as? LoomPresentationHost }.first?.layer)
+            for isInFullScreen in [true, false] {
+                video.set(isInFullScreen: isInFullScreen)
+                XCTAssertEqual(preview.contentsGravity, isInFullScreen ? .resizeAspect : .resize)
+            }
             video.rotation = GalleryVideoRotation(degrees: 90)
             XCTAssertEqual(player.view.frameCenterRotation, 90)
             XCTAssertEqual(player.view.surface.bounds.size, CGSize(width: 180, height: 101))

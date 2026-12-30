@@ -7,6 +7,7 @@ import ChatUI
 import DataUsageUI
 import EntertainmentUI
 import GroupCallScreenUI
+import InstantPageRendering
 import InstantPageUI
 import FeatureNavigation
 import FeatureScreensUI
@@ -23,7 +24,6 @@ import LottiePlayer
 import NewsUI
 import PeerInfoUI
 import PlatformServices
-import Postbox
 import PreviewSenderUI
 import QrStudioUI
 import SceneEffects
@@ -39,7 +39,9 @@ import WebAppUI
 public enum AppHooks {
     public static func installChat() {
         ChatUIHooks.install()
+        FeatureNavigationHooks.emptyChatTakesTyping = { PluginMount.emptyPane($0)?.page?.takeTyping() ?? false }
         ChatUIHooks.showPreviewSender = { urls, chatInteraction, asMedia, caption, origin, journey, validate, region in
+            if AttachmentComposer.add(urls, toWindowOf: chatInteraction) { return journey?.discard() ?? () }
             let modal = LoomScreens.modal("media.preview_sender", context: chatInteraction.context, state: ["asMedia": .bool(asMedia), "chatComposer": true],
                 native: ["urls": urls, "interaction": chatInteraction, "caption": caption as Any, "analyticsContext": origin])
             guard let preview = AttachmentComposer.validated(modal, journey: journey, validate: validate) else { return }
@@ -59,7 +61,7 @@ public enum AppHooks {
         connectChatPages()
         ChatNavigationHooks.openVoiceChat = openVoiceChat
         ChatNavigationHooks.startPhoneCall = { context, peerId, isVideo in
-            (phoneCall(context: context, peerId: peerId, isVideo: isVideo) |> deliverOnMainQueue).start(next: { applyUIPCallResult(context, $0) })
+            (phoneCall(context: context, peerId: peerId, isVideo: isVideo) |> deliverOnMainQueue).start(next: { applyUIPCallResult($0) })
         }
         ChatNavigationHooks.requestConferenceCall = { requestOrJoinConferenceCall(context: $0, initialInfo: $1, reference: $2) |> map { _ in } }
         ChatNavigationHooks.selectGroupCallJoiner = { selectGroupCallJoiner(context: $0, peerId: $1, completion: $2, waiting: ambientInlineWait($0.window, bound: true)) }
@@ -74,6 +76,7 @@ public enum AppHooks {
     public static func installTexts() {
         uiLocalizationFunc = { _NSLocalizedString($0) }
         DateUtils.setDateLocalizationFunc { _NSLocalizedString($0) }
+        FormulaText.install()
     }
 
     public static func install(account: @escaping () -> (any AppAccountContext)?) {
@@ -98,12 +101,12 @@ public enum AppHooks {
         installNews()
         installSettings()
         register(.chatListFilterContextMenuItems, or: []) { filterContextMenuItems($1.0, unreadCount: $1.1, includeAllMuted: $1.2, context: $0, environment: $0) }
-        AppActions.register(.monetizationAdMenuItems) { chatMenuItems(for: $1.0, entry: nil, textLayout: nil, chatInteraction: $1.1 as! ChatInteraction, fromAdPromo: true) }
+        AppActions.register(.monetizationAdMenuItems) { chatMenuItems(for: $1.0._asMessage(), entry: nil, textLayout: nil, chatInteraction: $1.1 as! ChatInteraction, fromAdPromo: true) }
         register(.galleryCaptionLink, or: nil) { context, input in
             let (message, type, text) = input
-            if case let .FormattedDate(format, date) = type { return ChatMessageEntities.formattedDateData(format, date: date, message: message, context: context) }
+            if case let .FormattedDate(format, date) = type { return ChatMessageEntities.formattedDateData(format, date: date, messageId: message.id, context: context) }
             if case .BotCommand = type, message.peers[message.id.peerId]?.isMonoForum == true { return nil }
-            return ChatMessageEntities.linkValue(type, text: text, message: message, context: context, openInfo: { peerId, toChat, postId, action in
+            return ChatMessageEntities.linkValue(type, text: text, message: EngineMessage(message), context: context, openInfo: { peerId, toChat, postId, action in
                 toChat ? context.pushChat(peerId, focus: .init(messageId: postId), action: action, additional: true, reuse: .focus(.CenterEmpty)) : context.openProfile(peerId)
             }, botCommand: { commandText in
                 let input = ChatTextInputState(inputText: commandText)
@@ -140,6 +143,6 @@ public enum AppHooks {
     }
 }
 
-private func makeTopicRows<Context: AccountContextProtocol>(_ context: Context, select: @escaping (Int64?, MessageId?) -> Void) -> any ForumSidebarRowsContent {
+private func makeTopicRows<Context: AccountContextProtocol>(_ context: Context, select: @escaping (Int64?, EngineMessage.Id?) -> Void) -> any ForumSidebarRowsContent {
     ForumSidebarRows(context: context, onSelect: select, savedMedia: { savedMediaDirectory(context: context) })
 }

@@ -107,6 +107,13 @@ The integer keys in `style.tokens` follow these ranges.
 | pickerRowHeight, pickerRowPhoto, pickerRowInset | 32–72, 24–56, 0–24 | Peer picker rows (create group members, choose peers): row height, avatar size and leading inset, 42, 32 and 10 by default |
 | menuIconGap | 4–24 | Space between a menu item's 18 point icon and its title, 6 by default; rows without an icon in a menu with icons indent by 18 plus this gap |
 | walletCardFlight | 0–1 | Use the slide and turn presentation for a profile balance card. Defaults to 0. |
+| walletCardInset | 0–80 | Side margins of the card on the wallet home; 0 uses infoInset. Default 0 |
+| walletCardFold | 0–1 | Fold the card on the wallet home against its lower edge while the page scrolls, for a solid title bar. 0 shrinks it towards its middle. Default 0 |
+| walletActionInset | 0–80 | Side margins of the wallet home's buttons; 0 uses infoInset. Default 0 |
+| walletRowInset | 8–30 | Side margins of a transaction row on the wallet home. Default 14 |
+| walletRowAvatar | 32–48 | Side of a transaction row's picture; above 40 it stands at the top of the row. Default 40 |
+| walletRowText | 12–15 | Size of the lines below a transaction row's title; above 13 the currency mark sits lower with them. Default 13 |
+| walletRowGap | 0–6 | Space below a transaction row's title; the date gets one point more. Default 2 |
 | giftDetailWidth | 0–480 | Collectible gift dialog width with an integrated action button. Zero keeps the standard modal footer. |
 | toastMeasureInWindow | 0–1 | Measure toasts within the window instead of using an unbounded layout. |
 | newsInterestSemibold | 0–1 | Measure the News interest label using semibold (1) or medium (0, default). |
@@ -119,6 +126,7 @@ The integer keys in `style.tokens` follow these ranges.
 | compactPlayer | 0–1 | Use a full-width 36 point playback strip and compact playlist. |
 | messageMenuLayout | 0–1 | Group message actions in reading order with a compact reaction strip and direct forwarding. |
 | chatStackBack | 0–1 | Show a back action on nested chat pages. |
+| alertShowsAppName | 0–1 | Title a box that has no title of its own with the app's name. At 0 it has no title bar, unless that bar holds its only close button. |
 | chatDateCalendar | 0–1 | Use the chat history calendar for date jumps. |
 | datePillFullWidth | 0–1 | Center chat dates across the visible history width. |
 | messageShareAlways | 0–1 | Keep the round share button beside a post in sight. By default it appears under the pointer. |
@@ -130,6 +138,8 @@ The integer keys in `style.tokens` follow these ranges.
 | dataStorageLayout | 0–1 | Group automatic downloads by chat type and use compact storage controls. |
 | notificationSettingsLayout | 0–1 | Give notification categories separate sound and tone controls and full-sized exception rows. |
 | mediaSendDialog | 0–1 | Use the compact media preview with caption and dialog actions (1). Defaults to 0. |
+| chatThemePanelHeight | 160–320 | Height of the chat's Select Theme panel with its margins; the messages end above it. Defaults to 230. |
+| chatThemePreviewWidth, chatThemePreviewHeight | 60–120, 60–140 | Size of a theme preview in that panel. Defaults to 70 by 80; every tile is 10 points wider and higher. |
 | menuAtPointer | 0–1 | Open an activated button’s menu at the pointer event. Keyboard activation retains the button anchor. Defaults to 0. |
 | buttonPointer | 0–1 | Use a pointing hand for enabled buttons and tap targets without an explicit cursor. Defaults to 0. |
 | buttonFeedback | 0–1 | Provide hover and ripple defaults for buttons without custom feedback. Defaults to 0. |
@@ -223,7 +233,7 @@ The integer keys in `style.tokens` follow these ranges.
 | replyLeadingInset, replyTrailingInset, replyVerticalInset, replyMinimumHeight | 4–20, 2–16, 0–8, 30–48 | The reply plate inside a message: the space from its left edge (the bar is part of it) to the sender and the excerpt, the space after them, above and below them, and the plate's least height; 8, 6, 2 and 38 by default (in `chat.history.metrics`) |
 | replyThumbnailSize, replyThumbnailLeft, replyThumbnailTop, replyThumbnailGap, replyThumbnailRadius | 18–36, 4–20, 0–8, 2–12, 0–8 | Square image extent, origin, space to the sender and corner radius. The loading tile and the text cutout share these measurements. |
 | statusGap | 0–12 | Space before each part of a message's status line (the time, the delivery marks, the sending clock, the failed mark, the views eye, the signature, the edited label), 2 by default |
-| statusIconGap, statusViewsGap | 0–12, 0–16 | Space between the views eye and the view count, 2 by default; extra space after the view count and signature before the next status part, 0 by default |
+| statusIconGap, statusViewsGap | 0–12, 0–16 | Space between the views eye and the view count, 2 by default; extra space after the view count and signature before the next status part, 4 by default |
 | statusIconRise | 0–6 | How far the views eye sits above the centre of the status line, 0 by default. The `chat.history.status` document lays out every status line with these tokens, so a skin aligns its icons there instead of shifting them inside an SVG |
 | wideAvatars | 0–2 | Which messages the wide layout gives a userpic beside the bubble: 0 only those that have one in the narrow layout, 1 own messages in groups too, 2 every message, private chats included; 1 by default. Text, media, file, voice, music, round video, sticker, location and card rows all follow it |
 | visibilityIcon, visibilityInset, visibilityGap | 12–22, 0–12, 0–10 | Icon size, side padding and gap in the message visibility label. Defaults are 18, 5 and 1. |
@@ -245,6 +255,7 @@ The integer keys in `style.tokens` follow these ranges.
 | drawerWidth | 200–360 | Width of the `chatList.leading` drawer |
 | dockedBars | 0–1 | 1 docks the downloads bar and the update button to the bottom of the chat list column at full width, 46 high, instead of floating capsules, and keeps the connection sign 2 pt from its lower left corner |
 | selectionInHeader | 0–1 | Where the actions for selected messages go: 0, the default, replaces the composer with them; 1 draws them in the chat header bar (`ChatSelectionActions` over the title and buttons) and keeps the composer's input. The header and the composer read the same token, so the choice stays in one place |
+| searchInHeader | 0–1 | Where the search inside a chat goes: 0, the default, opens it as a row under the header; 1 needs a header bar (`chatHeaderHeight`), puts the field over the title and buttons and draws the calendar, the person, the counter and the arrows over the composer, whose draft stays |
 | callBarHeight | 32–48 | Height of the call bar above the chat during a call, 35 by default |
 | callBarInset | 0–16 | Margin around the call bar, 12 by default; 0 draws it flush as a full-width strip |
 

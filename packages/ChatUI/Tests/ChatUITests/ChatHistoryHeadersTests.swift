@@ -5,7 +5,6 @@ import HostedRows
 import InputDataUI
 import LoomCore
 import LoomUI
-import Postbox
 import TelegramCore
 import TelegramTheme
 import TelegramUtils
@@ -54,7 +53,7 @@ extension ChatHistoryMediaModeTests {
             return item
         }
         func date(_ id: Int32, at timestamp: Int32) throws -> ChatLoomHistoryDateItem {
-            let index = MessageIndex(id: MessageId(peerId: group.interaction.peerId, namespace: Namespaces.Message.Cloud, id: id), timestamp: timestamp)
+            let index = EngineMessage.Index(id: EngineMessage.Id(peerId: group.interaction.peerId, namespace: Namespaces.Message.Cloud, id: id), timestamp: timestamp)
             return try XCTUnwrap(ChatLoomHistorySeparatorItem.make(NSSize(width: size.width, height: 30), entry: .DateEntry(index, .bubble, presentation, ChatHistoryEntryData()), interaction: group.interaction, presentation: presentation) as? ChatLoomHistoryDateItem)
         }
         let topicEntry = ChatHistoryEntry.topicSeparator(.absoluteLowerBound(), .topic(17, .init(title: "Design Review", icon: nil, iconColor: 0, isClosed: false)), .bubble, .init(nil, .init(monoforumState: .horizontal)))
@@ -75,7 +74,7 @@ extension ChatHistoryMediaModeTests {
         let list = headers.host.list, scroll = try XCTUnwrap(list.scrollElement)
         XCTAssertGreaterThan(scroll.maxScrollOffset, 600)
 
-        let overlay = headers.overlay
+        let overlay = headers.overlay; headers.view.scrollByUser(scroll, by: 2); overlay.updateNow()
         XCTAssertEqual(list.floatingSeparators, [list.key(for: headers.dates[0]), list.key(for: headers.topic)])
         XCTAssertNotNil(overlay.element(id: "near:" + headers.key(headers.dates[0])))
         XCTAssertNotNil(overlay.element(id: "topic-press"))
@@ -131,15 +130,16 @@ extension ChatHistoryMediaModeTests {
         XCTAssertGreaterThan(before.count, 2)
         try assertNothingFades()
 
-        let count = headers.host.model.list.count
+        let model = headers.host.model, count = model.list.count, height = model.listHeight
+        let scroll = try XCTUnwrap(headers.host.list.scrollElement)
         let older = try (0 ..< 30).map { (count + $0, try headers.message(Int32(1000 + $0))) }
-        headers.host.model.merge(with: ChatHistoryTransition(deleted: [], inserted: older, updated: [], state: .none(liveUpdate: false)))
-        XCTAssertEqual(headers.host.model.list.count, count + 30)
+        model.merge(with: ChatHistoryTransition(deleted: [], inserted: older, updated: [], state: .none(liveUpdate: false)))
+        XCTAssertEqual(model.list.count, count + 30)
+        XCTAssertEqual(scroll.scrollOffset.y, 200 + model.listHeight - height, accuracy: 0.51)
         let after = try shown()
         try assertNothingFades()
         for (key, element) in before { XCTAssertTrue(after[key] === element, "the photo of row \(key) was built again") }
 
-        let scroll = try XCTUnwrap(headers.host.list.scrollElement)
         for _ in 0 ..< 12 {
             try headers.scroll(to: max(0, scroll.scrollOffset.y - 60))
             try assertNothingFades()
@@ -155,8 +155,7 @@ extension ChatHistoryMediaModeTests {
 
     func testSenderPhotosRestAtTheirLastMessageAndStayAboveTheInput() throws {
         let headers = try headers(photos: true)
-        let list = headers.host.list
-        let overlay = headers.overlay
+        let list = headers.host.list, overlay = headers.overlay
 
         struct Photo {
             let element: Element
@@ -167,7 +166,7 @@ extension ChatHistoryMediaModeTests {
         }
         func shown() throws -> [Int: Photo] {
             overlay.updateNow()
-            let rows = try XCTUnwrap(list.historyRows)
+            let model = headers.host.model, bottom = model.listHeight - (try XCTUnwrap(list.scrollElement)).scrollOffset.y
             var result: [Int: Photo] = [:]
             for case let .record(photo) in overlay.runtime.value(of: "senderPhotos")?.asList ?? [] {
                 let first = try XCTUnwrap(photo["first"]?.asInt), last = try XCTUnwrap(photo["last"]?.asInt)
@@ -175,7 +174,7 @@ extension ChatHistoryMediaModeTests {
                 func index(_ key: Int) throws -> Int { try XCTUnwrap(list.lastList.firstIndex { list.key(for: $0) == key }) }
                 let start = try index(first), end = try index(last), row = try XCTUnwrap(list.lastList[end] as? any ChatFloatingAvatarRow)
                 XCTAssertEqual(start, end + 1)
-                result[last] = Photo(element: element, frame: overlay.rect(of: element), rowTop: rows.top(newest: start), rowBottom: rows.top(newest: end) + rows.height(newest: end),
+                result[last] = Photo(element: element, frame: overlay.rect(of: element), rowTop: bottom - model.rectOf(index: start).maxY, rowBottom: bottom - model.rectOf(index: end).minY,
                                      gap: row.bubbleGapDelta + ChatHistoryMetrics.bubbleRowMargins / 2 + ChatHistoryMetrics.current.avatarLift)
             }
             return result

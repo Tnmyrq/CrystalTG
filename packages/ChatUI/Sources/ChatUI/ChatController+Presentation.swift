@@ -1,6 +1,5 @@
-import TelegramCore; import InputDataUI
+import TelegramCore; import TelegramEngineBackend; import InputDataUI
 import TelegramMedia
-import Postbox
 import SwiftSignalKit
 import InAppSettings
 import ChatHistoryModel
@@ -75,7 +74,7 @@ extension ChatController {
         let composer = value.interfaceState, ids = composer.composerMessageIds, engine = context.engine
         if ids != oldValue.interfaceState.composerMessageIds, mode.customChatContents == nil {
             let known = ids.compactMap { $0 }, asked = Set(known.filter { $0.namespace == Namespaces.Message.Cloud })
-            let found: Signal<Set<MessageId>, NoError> = engine.messages.getMessagesLoadIfNecessary(Array(asked)) |> map { result -> Set<MessageId> in if case let .result(found) = result { Set(found.map(\.id)) } else { asked } } |> `catch` { _ in .single([]) }
+            let found: Signal<Set<EngineMessage.Id>, NoError> = engine.messages.getMessagesLoadIfNecessary(Array(asked)) |> map { result -> Set<EngineMessage.Id> in if case let .result(found) = result { Set(found.map(\.id)) } else { asked } } |> `catch` { _ in .single([]) }
             var seen = Set((composer.forwardMessages + [composer.replyMessage].compactMap { $0 }).map(\.id))
             run(.composerMessages, (combineLatest(engine.data.subscribe(TelegramEngine.EngineData.Item.Messages.Messages(ids: Set(known))), .single(asked) |> then(asked.isEmpty ? .complete() : found)) |> deliverOnMainQueue).start(next: { [weak self] messages, expected in
                 seen.formUnion(messages.keys)
@@ -99,15 +98,14 @@ extension ChatController {
         if case let .record(sidebar)? = chrome?["sidebar"] {
             updateForumSidebar(value)
             let restored = genericView.updateMonoforumState(state: value.monoforumState, items: value.monoforumTopics, threadId: value.chatLocation.threadId, sidebarMode: sidebar["mode"]?.isTruthy == true, saved: sidebar["saved"]?.isTruthy == true, wasSaved: sidebar["wasSaved"]?.isTruthy == true, inherited: inheritedSidebarOpen, available: forumSidebarController != nil, animated: animated)
-            if restored {
-                inheritedSidebarOpen = false
-            }
+            if restored { inheritedSidebarOpen = false }
             if let page = self.page { context.bindings.panes?.setTopics(owner: page, page: forumSidebarController, open: genericView.forumSidebarOpen) }
         }
 
         if chrome?["header"]?.isTruthy == true {
             genericView.bubblesView.updatePresentation(value, force: true)
             genericView.updateHeader(value, animated)
+            if appliedInitialHistory && value.searchMode.inSearch && !oldValue.searchMode.inSearch { genericView.header.applySearchResponder(animated: false) }
         }
 
         if value.chatLocation != oldValue.chatLocation {
@@ -129,13 +127,10 @@ extension ChatController {
             updateCaptureExclusion(peer.id.isSecretChat)
         }
 
-        if let group = oldValue.peer as? TelegramGroup, group.migrationReference == nil,
-           let updatedGroup = value.peer as? TelegramGroup, let upgradedToPeerId = updatedGroup.migrationReference?.peerId,
-           navigationController?.controller === self.page {
-            let controller = LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(upgradedToPeerId.toInt64()))]) as! LoomScreenController
-            navigationController?.removeAll()
-            navigationController?.push(controller, false, style: .none)
+        if let group = oldValue.peer as? TelegramGroup, group.migrationReference == nil, let supergroup = (value.peer as? TelegramGroup)?.migrationReference?.peerId {
+            openSupergroup(supergroup)
         }
+        if value.formerGroup != oldValue.formerGroup, appliedInitialHistory { chatInteraction.takeDraft() }
 
         if value.recordingState != oldValue.recordingState {
             genericView.syncScreenChrome(animated ? "panels" : .null)
@@ -157,24 +152,46 @@ extension ChatController {
         }
     }
 
-    private func applyEditMessageChange(_ messageId: MessageId?) {
+    private func openSupergroup(_ peerId: EnginePeer.Id) {
+        let state = chatInteraction.presentation.recordingState
+        let recording = state?.isRoundVideo == true || chatInteraction.voiceTranscription?.isActive == true ? nil : state
+        guard navigationController?.controller === page, recording != nil || page?.asksBeforeLeaving(isReplaced: false, then: { [weak self] in self?.openSupergroup(peerId) }) != true else { return }
+        let controller = LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64()))]) as! LoomScreenController
+        let next = ChatController.binding(controller)?.chatInteraction
+        if let next { chatInteraction.giveDraft(to: next) }
+        chatInteraction.update(animated: false) { $0.withoutRecordingState() }
+        navigationController?.push(controller, false, style: .none, clearStack: true)
+        recording?.autohold = true
+        if let recording { next?.update(animated: false) { $0.withRecordingState(recording) } }
+    }
+
+    private func applyEditMessageChange(_ messageId: EngineMessage.Id?) {
         editingSessionId += 1
         cancel(.editedPhoto)
         cancel(.editedMedia)
         chatInteraction.editDisposable.set(nil)
         cancel(.editedMessage)
         guard let messageId, messageId.namespace == Namespaces.Message.Cloud || messageId.namespace == Namespaces.Message.ScheduledCloud else { return }
-        let removed = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Messages.Message(id: messageId)) |> filter { $0 == nil } |> take(1) |> deliverOnMainQueue
-        run(.editedMessage, removed.start(next: { [weak self] _ in
-            guard let self, self.chatInteraction.presentation.interfaceState.editState?.message.id == messageId else { return }
-            self.chatInteraction.cancelEditing(true)
+        var wasThere = false
+        run(.editedMessage, (context.engine.data.subscribe(TelegramEngine.EngineData.Item.Messages.Message(id: messageId)) |> deliverOnMainQueue).start(next: { [weak self] message in
+            guard message == nil else { return wasThere = true }
+            guard let self, self.chatInteraction.presentation.interfaceState.editState?.message.id == messageId, self.chatInteraction.leaveEditOfGoneMessage(), wasThere else { return }
+            LoomAppUI.toast(L.chat.openMessageNotExist, title: nil, for: self.context.window)
         }))
     }
 
     private func applySelectionStateChange(_ value: ChatPresentationInterfaceState) {
         let mode = chatInteraction.mode
         cancel(.selection)
+        cancel(.selectedMessages)
         if let selectionState = value.selectionState {
+            selectManager.removeAll()
+            var seen = Set<EngineMessage.Id>()
+            run(.selectedMessages, (context.engine.data.subscribe(TelegramEngine.EngineData.Item.Messages.Messages(ids: selectionState.selectedIds)) |> deliverOnMainQueue).start(next: { [weak self] found in
+                let gone = seen.subtracting(found.keys)
+                seen.formUnion(found.keys)
+                if !gone.isEmpty { self?.chatInteraction.update { $0.withUpdatedSelectedMessages(($0.selectionState?.selectedIds ?? []).subtracting(gone)) } }
+            }))
             let messages = chatInteraction.selectionMessages(selectionState.selectedIds)
             let context = self.context
             run(.selection, (messages |> deliverOnMainQueue).start(next: { [weak self] messages, sendNow in
@@ -225,7 +242,7 @@ extension ChatController {
         let input = value.effectiveInput
         if let (stringRange, types, _) = textInputStateContextQueryRangeAndType(input, includeContext: false), types.contains(.swapEmoji),
            case let range = NSRange(string: input.inputText, range: stringRange), !input.isAnimatedEmoji(at: range) {
-            let signal = InputSwapSuggestionsPanelItems(String(input.inputText[stringRange]), peerId: chatInteraction.peerId, context: chatInteraction.interactionContext) |> deliverOnMainQueue
+            let signal = InputSwapSuggestionsPanelItems(String(input.inputText[stringRange]), peerId: chatInteraction.peerId, context: chatInteraction.interactionContext, installedEmoji: chatInteraction.interactionContext.engine.loomReadInstalledEmoji(exactly:)) |> deliverOnMainQueue
             run(.suggestions, signal.start(next: { [weak self] files in
                 self?.genericView.updateTextInputSuggestions(files, range: range, animated: animated)
             }))
@@ -309,7 +326,7 @@ extension ChatController {
         if newState != nil {
             let recursive = (Signal<Void, NoError>.single(()) |> then(.single(()) |> suspendAwareDelay(4, queue: .mainQueue()))) |> restart
             run(.recording, recursive.start(next: { [weak self] in
-                guard let self, self.chatInteraction.peerIsAccountPeer else { return }
+                guard let self, self.chatInteraction.peerIsAccountPeer, newState?.isResting != true else { return }
                 self.context.account.updateLocalInputActivity(peerId: .init(peerId: self.chatLocation.peerId, category: mode.activityCategory(threadId)), activity: activity, isPresent: true)
             }))
         } else if let state = oldState {
@@ -333,7 +350,7 @@ extension ChatController {
            let count = value.inviteRequestsPending, count > 0,
            !chatInteraction.presentation.isTopicMode,
            let peer = value.peer as? TelegramChannel, peer.groupAccess.canCreateInviteLink {
-            let peerId = chatLocation.peerId
+            let peerId = chatLocation.peerId, accountId = context.peerId
             let current = tempImportersContext ?? {
                 let importersContext = context.engine.peers.peerInvitationImporters(peerId: peerId, subject: .requests(query: nil))
                 importersContext.loadMore()
@@ -341,7 +358,7 @@ extension ChatController {
             }()
             tempImportersContext = current
             run(.joinRequests, (current.state |> filter { !$0.isLoadingMore } |> deliverOnMainQueue).start(next: { [weak self] state in
-                let check = FastSettings.canBeShownPendingRequests(state.importers.compactMap { $0.peer.peer?.id }, for: peerId)
+                let check = FastSettings.canBeShownPendingRequests(state.importers.compactMap { $0.peer.peer?.id }, for: peerId, account: accountId)
                 if check || state.importers.isEmpty {
                     self?.chatInteraction.update { $0.withUpdatedInviteRequestsPendingPeers(state.importers) }
                 }

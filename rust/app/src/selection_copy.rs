@@ -118,11 +118,7 @@ pub fn copy(_: u64, input: &[u8]) -> LoomBridgeAnswer {
             let lo = reader.len()?;
             let hi = reader.len()?;
             let payload = reader.len()?;
-            marks.push(Mark {
-                range: lo..hi,
-                kind: k,
-                payload,
-            });
+            marks.push(Mark { range: lo..hi, kind: k, payload });
         }
         if !reader.rest.is_empty() {
             return None;
@@ -150,7 +146,7 @@ mod tests {
 
     fn answer_id(answer: LoomBridgeAnswer) -> Option<u64> {
         let text = format!("{answer:?}");
-        if !text.ends_with("state: 0 }") {
+        if answer.state != 0 {
             return None;
         }
         text.split(['{', ':', ',']).nth(2)?.trim().parse().ok()

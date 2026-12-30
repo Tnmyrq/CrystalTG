@@ -10,7 +10,6 @@ import LoomNavigation
 import LoomTelegramAPI
 import LoomUI
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import TelegramHelpers
@@ -19,15 +18,6 @@ import ThemeTestSupport
 import XCTest
 
 final class LoomAppsTests: XCTestCase {
-    private final class Slot: HiddenChatsSpaceSlot {
-        let index = 0, directory = LoomAppsTests.folder
-        private var files: [String: Data] = [:]
-
-        func readPaddedSealedFile(name: String, label: String) -> Data? { files[name] }
-        func writePaddedSealedFile(_ data: Data, name: String, label: String) throws { files[name] = data }
-        func scrubFile(name: String) throws { files[name] = nil }
-    }
-
     private typealias Words = AppWiring.L
 
     private static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("telegram-" + UUID().uuidString)
@@ -79,7 +69,7 @@ final class LoomAppsTests: XCTestCase {
         TelegramLoomApps.activate(context, passcode: passcode.get(), question: question) { [weak self] in self?.changes += 1 }
     }
 
-    private func finish(_ signal: Signal<Never, NoError>) {
+    private func finish<Failure>(_ signal: Signal<Never, Failure>) {
         var isDone = false
         let subscription = (signal |> deliverOnMainQueue).start(completed: { isDone = true })
         XCTAssertTrue(Self.wait { isDone })
@@ -211,13 +201,13 @@ final class LoomAppsTests: XCTestCase {
 
     func testHiddenAndSecretChatsStayOut() throws {
         let hidden = HiddenChatsContext.context(for: context.account), isVisible = manager.hooks.isPeerVisible
-        let friend = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(Self.friend.id))
+        let friend = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(Self.friend.id))
         let pages = context.bindings.rootNavigation(), empty = pages.controller
         XCTAssertTrue(Self.wait { hidden.isLoaded })
         XCTAssertTrue(isVisible(Self.friend))
         XCTAssertFalse(isVisible(TelegramReadPeerID(namespace: Namespaces.Peer.SecretChat._internalGetInt32Value(), id: 5)))
 
-        hidden.enterPrivate(slot: Slot())
+        hidden.enterPrivate(slot: HiddenSpace(directory: Self.folder))
         finish(hidden.hide([friend]))
         XCTAssertFalse(isVisible(Self.friend))
         XCTAssertFalse(isVisible(Self.stranger))
@@ -237,7 +227,7 @@ final class LoomAppsTests: XCTestCase {
     func testNoChatIsVisibleBeforeTheHiddenOnesAreRead() {
         let account = context.account, gate = DispatchSemaphore(value: 0)
         let work = account.postbox.transaction { _ in gate.wait() }.start()
-        let unread = HiddenChatsContext(accountId: account.id, userId: PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(7)), postbox: account.postbox, account: nil)
+        let unread = HiddenChatsContext(accountId: account.id, userId: EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(7)), postbox: account.postbox, account: nil)
         XCTAssertFalse(TelegramLoomApps.isVisible(Self.friend, unread))
         gate.signal()
         XCTAssertTrue(Self.wait { TelegramLoomApps.isVisible(Self.friend, unread) })

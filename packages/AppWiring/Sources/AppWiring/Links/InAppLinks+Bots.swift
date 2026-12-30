@@ -1,7 +1,6 @@
 import TelegramLinks
 import LoomUI
 import AppAnalytics
-import ChatListUI
 import ChatModeTypes
 import FeatureScreensUI
 import InputDataUI
@@ -9,15 +8,11 @@ import LockdownDialogs
 import Postbox
 import TelegramEngineBackend
 import TelegramScreenBackend
-import ChatUI
 import ChatCore
-import FeatureNavigation
 import InAppSettings
-import PlatformServices
 import SwiftSignalKit
 import TelegramCore
 import TelegramTheme
-import TelegramUtils
 import WebAppUI
 
 extension LinkResolver {
@@ -61,7 +56,7 @@ extension LinkResolver {
                         if added {
                             callback(peerId, true, nil, nil)
                         } else {
-                            let request = addBotAsMember(context: context, peer: values.dest, to: values.source)
+                            let request = addBotAsMember(context: context, botId: values.dest.id, to: values.source.id)
                             _ = linkProgress(request, progress: progress, window: window).start(error: { LoomAppUI.info($0, for: window) }, completed: { callback(values.source.id, true, nil, nil) })
                         }
                     } else {

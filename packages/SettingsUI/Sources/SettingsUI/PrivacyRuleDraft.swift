@@ -1,6 +1,5 @@
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import TelegramContext
 import TelegramUtils
 import InputDataUI
@@ -33,7 +32,8 @@ public final class PrivacyRuleDraft: LoomBoundLibrary, LoomPageBackend {
     }
 
     public func write(_ write: LoomWriteRequest, _ call: LoomCall, _ backend: LoomAppDataAccountBackend) -> Bool {
-        media.write(write, call, backend)
+        if case .removeFallbackPhoto = write.fields { backend.complete(call, backend.engine.accountData.removeFallbackPhoto(reference: nil)); return true }
+        return media.write(write, call, backend)
     }
 
     private final class Store {
@@ -73,7 +73,7 @@ public final class PrivacyRuleDraft: LoomBoundLibrary, LoomPageBackend {
         }
     }
 
-    private static func recordExceptionSteps(_ flow: AnalyticsFlow<AnalyticsFlows.SettingsPrivacyRule>, before: Set<PeerId>, after: Set<PeerId>) {
+    private static func recordExceptionSteps(_ flow: AnalyticsFlow<AnalyticsFlows.SettingsPrivacyRule>, before: Set<EnginePeer.Id>, after: Set<EnginePeer.Id>) {
         if !after.isSubset(of: before) { flow.step(.addException) }
         if !before.isSubset(of: after) { flow.step(.removeException) }
     }
@@ -153,17 +153,9 @@ public final class PrivacyRuleDraft: LoomBoundLibrary, LoomPageBackend {
             }.open(context, from: call)
         }
         save = { selection, sending in
-            let edit = store.edit, privacy = context.engine.privacy, chosen = edit.changes(selection), row = kind.rawValue
+            let edit = store.edit, chosen = edit.changes(selection)
             if chosen.isEmpty { return }
-            sending.change(row) { [weak sending] now in
-                let changes = edit.changes(selection, now: now)
-                if changes.global != nil { sending?.edit(row) { $0 = edit.changes(selection, global: $0).global ?? $0 } }
-                return [changes.discovery.map { privacy.updatePhoneNumberDiscovery(value: $0) },
-                        changes.settings.map { privacy.updateSelectiveAccountPrivacySettings(type: kind.update, settings: $0) },
-                        changes.calls.map { privacy.updateSelectiveAccountPrivacySettings(type: .voiceCallsP2P, settings: $0) }].compactMap { $0 }
-            }
-            context.privacyStore?.updatePrivacySettings { $0.apply(edit.changes(selection, now: $0), to: kind) }
-            context.privacyStore?.refreshPrivacy()
+            sending.change(kind.rawValue, [(kind.path, kind.update), (\.voiceCallsP2P, .voiceCallsP2P)]) { $0.apply(edit.changes(selection, now: $0), to: kind) }
             if chosen.settings != nil, let mode = selection["setting"].flatMap({ PrivacyRule.Mode(rawValue: $0.text) }), let change = Self.analyticsSettingChange(kind: kind, mode: mode) {
                 Analytics.shared.send(AnalyticsEvents.settingsChange(change))
             }

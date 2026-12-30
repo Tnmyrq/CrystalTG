@@ -6,10 +6,16 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PACKAGES = HERE.parents[1] / "packages"
-ROW = (PACKAGES / "ChatCore/Sources/ChatCore/ChatCompactRowGeometry.swift").read_text()
-CARD = (PACKAGES / "ChatUI/Sources/ChatUI/Compact/ChatCompactCardGeometry.swift").read_text()
-STREAM = (PACKAGES / "ChatCompactRows/Sources/ChatCompactRules/ChatCompactStreamReveal.swift").read_text()
+REVISION = "c0a39f1f72a5c2862e5b8dc2a0fa7d7b20ec2cc7"
+
+
+def swift_source(path):
+    return subprocess.check_output(["git", "show", f"{REVISION}:packages/{path}"], cwd=HERE, encoding="utf-8")
+
+
+ROW = swift_source("ChatCore/Sources/ChatCore/ChatCompactRowGeometry.swift")
+CARD = swift_source("ChatUI/Sources/ChatUI/Compact/ChatCompactCardGeometry.swift")
+STREAM = swift_source("ChatCompactRows/Sources/ChatCompactRules/ChatCompactStreamReveal.swift")
 
 
 def section(source, start, end):
@@ -65,6 +71,7 @@ struct DataCard {
     static var textX: CGFloat = 0
     static let mediaBubbleCornerInset: CGFloat = 1
     let contentSize: CGSize, phone: Bool?, phoneWidth: CGFloat, force: Bool
+    let actionText: String? = nil
     var arguments: Bool? { phone }
     var subtitleWidth: CGFloat { phoneWidth }
     var topOffset: CGFloat { 0 }
@@ -111,7 +118,8 @@ func answer(_ input: String) {
     DataCard.textX = a[6]
     values = ["height":.double(a[7]),"bubble":.rect(r),"content":.rect(r),"stamp":.rect(r),"leading":.bool(on(6))]
     if on(12) && on(13) { values.removeValue(forKey:"stamp") }
-    let chrome = G.Chrome(nameWidth:a[2], forwardWidth:a[3])
+    var chrome = G.Chrome(nameWidth:a[2])
+    chrome.forwardWidth = a[3]
     let data = DataCard(contentSize:size,phone:on(7) ? true : nil,phoneWidth:a[7],force:on(8))
     let reactions: ChatReactionsLayout? = on(9) ? .init() : nil
     let card: C
@@ -176,23 +184,24 @@ def main(folder):
     source, swift = folder / "main.swift", folder / "swift"
     source.write_text(SOURCE)
     subprocess.run(["swiftc", "-O", source, "-o", swift], check=True)
-    subprocess.run(["cargo", "build", "--release", "--example", "compare", "-p", "telegram-compact-rows"], cwd=HERE, check=True)
-    rust = HERE.parent / "target/release/examples/compare"
+    rust = ["cargo", "run", "--quiet", "--release", "--example", "compare", "--"]
     if "--bench" in sys.argv:
-        for program in [swift, rust]:
-            subprocess.run([program, "bench"], check=True)
+        for program in ([swift], rust):
+            subprocess.run([*program, "bench"], cwd=HERE, check=True)
         return
     inputs = folder / "inputs"
     count = 200000
     with inputs.open("w") as f:
         f.writelines(cases(count))
-    for program in [swift, rust]:
-        with inputs.open() as f, (folder / program.name).with_suffix(".txt").open("w") as out:
-            subprocess.run([program], stdin=f, stdout=out, check=True)
+    for program, output in [([swift], "swift.txt"), (rust, "rust.txt")]:
+        with inputs.open() as f, (folder / output).open("w") as out:
+            subprocess.run(program, cwd=HERE, stdin=f, stdout=out, check=True)
     differences = 0
     recorded = []
-    with inputs.open() as f, (folder / "swift.txt").open() as s, (folder / "compare.txt").open() as r:
+    with inputs.open() as f, (folder / "swift.txt").open() as s, (folder / "rust.txt").open() as r:
         for i, (case, expected, actual) in enumerate(zip(f, s, r, strict=True)):
+            if expected == "\n" or actual == "\n" or not expected.endswith("\n") or not actual.endswith("\n"):
+                raise SystemExit(f"Incomplete answer for case {i}")
             if expected != actual:
                 differences += 1
                 if differences <= 3:

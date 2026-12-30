@@ -2524,6 +2524,12 @@ test "Group editor counts distinguish no members, hidden counts, and basic admin
     handle("groupProfile", args: [["editing": true, "adminCount": 0, "memberCount": 123, "blockedCount": 5, "level": 2]])
     expect(result.roles.administrators.detail == "0" && result.roles.members.detail == "123")
     expect(result.roles.blocked.detail == "5" && result.roles.color.boost == nil)
+    handle("groupProfile", args: [["editing": true, "adminCount": 1204, "memberCount": 12345, "blockedCount": 2345, "inviteCount": 1001, "requests": 3456]])
+    expect(result.roles.members.detail == formatNumber(12345) && result.roles.administrators.detail == formatNumber(1204))
+    expect(result.roles.blocked.detail == formatNumber(2345) && result.roles.inviteLinks.detail == formatNumber(1001))
+    expect(result.roles.requests.badge == formatNumber(3456) && count(formatNumber(12345)) > 5)
+    handle("channelProfile", args: [["editing": true, "adminCount": 1204, "memberCount": 12345]])
+    expect(result.roles.members.detail == formatNumber(12345) && result.roles.administrators.detail == formatNumber(1204))
 }
 
 test "Channel editing uses discussion usernames first and handles absent links" {
@@ -2636,8 +2642,8 @@ test "Desktop channel managers get subscriber and administrator shortcuts after 
     handle("channelProfile", args: [["fieldLayout": 1, "creator": true, "member": true, "participants": true, "memberCount": 3, "adminCount": 2, "addMembers": true, "loaded": true, "collections": 4, "canReport": true]])
     expect([result.blocks[0].rows[0].key, result.blocks[2].rows[0].key, result.blocks[3].rows[0].key, result.blocks[5].rows[0].key, result.blocks[5].rows[1].key, last(result.blocks).rows[0].key] == ["header", "viewChannel", "media", "members", "administrators", "leaveChannel"])
     expect(result.roles.members.contactMode == 31 && result.roles.administrators.contactMode == 29)
-    handle("channelProfile", args: [["fieldLayout": 1, "admin": true, "member": true, "participants": true, "memberCount": 1]])
-    expect(result.roles.members.contactMode == 28)
+    handle("channelProfile", args: [["fieldLayout": 1, "admin": true, "member": true, "participants": true, "memberCount": 12345]])
+    expect(result.roles.members.contactMode == 28 && result.roles.members.title == "12,345 subscribers")
     expect(last(result.blocks).rows[0].key == "leaveChannel")
 }
 
@@ -2666,13 +2672,13 @@ test "Managing a channel uses a small editable photo and omits it for limited ad
 test "Affiliate terms drop a whole percent's zero and name months, years or a lifetime" {
     expect(startsWith(affiliateTerms(["commission": 200]), "20%, "))
     expect(startsWith(affiliateTerms(["commission": 100]), "10%, "))
-    expect(startsWith(affiliateTerms(["commission": 1]), "0.1%, "))
-    expect(startsWith(affiliateTerms(["commission": 155]), "15.5%, "))
-    expect(startsWith(affiliateTerms(["commission": 5]), "0.5%, "))
+    expect(startsWith(affiliateTerms(["commission": 1]), replace("0.1%, ", ".", substring(formatUnits(15, 1) ?? "1.5", 1, 2))))
+    expect(startsWith(affiliateTerms(["commission": 155]), replace("15.5%, ", ".", substring(formatUnits(15, 1) ?? "1.5", 1, 2))))
+    expect(startsWith(affiliateTerms(["commission": 5]), replace("0.5%, ", ".", substring(formatUnits(15, 1) ?? "1.5", 1, 2))))
     expect(affiliateTerms(["commission": 100]) == "10%, Lifetime")
-    expect(affiliateTerms(["commission": 125, "programMonths": 1]) == "12.5%, 1 month")
-    expect(affiliateTerms(["commission": 125, "programMonths": 6]) == "12.5%, 6 months")
-    expect(affiliateTerms(["commission": 125, "programMonths": 24]) == "12.5%, 2 years")
+    expect(affiliateTerms(["commission": 125, "programMonths": 1]) == replace("12.5%, 1 month", ".", substring(formatUnits(15, 1) ?? "1.5", 1, 2)))
+    expect(affiliateTerms(["commission": 125, "programMonths": 6]) == replace("12.5%, 6 months", ".", substring(formatUnits(15, 1) ?? "1.5", 1, 2)))
+    expect(affiliateTerms(["commission": 125, "programMonths": 24]) == replace("12.5%, 2 years", ".", substring(formatUnits(15, 1) ?? "1.5", 1, 2)))
 }
 
 test "A person's rows carry their labels, copy titles and warnings" {
@@ -2693,7 +2699,7 @@ test "Blocking names a person and a bot differently" {
 }
 
 test "A bot's balances, affiliate program, permissions and links" {
-    expect(userRowText("stars", ["starsBalance": 12345]).amount == "12,345 Stars" && userRowText("stars", ["starsBalance": 0]).amount == "")
+    expect(userRowText("stars", ["starsBalance": 12345]).amount == (formatNumber(12345) ?? "12,345") + " Stars" && userRowText("stars", ["starsBalance": 0]).amount == "")
     expect(userRowText("ton", ["tonBalance": "1.5"]).amount == "1.5" && userRowText("emoji", [:]).on && !userRowText("geo", ["geo": false]).on)
     expect(userRowText("affiliate", [:]).detail == "Off" && userRowText("affiliate", [:]).icon == "affiliate")
     expect(userRowText("affiliate", ["editing": true, "commission": 100]).icon == nil && userRowText("affiliate", ["commission": 100]).detail == "10%, Lifetime")
@@ -2758,4 +2764,8 @@ test "Peer IDs show the same label and copy command for users, groups and channe
     expect(result.roles.peerId == ["title": "PEER ID", "copy": "Copy Text"])
     handle("channelProfile", args: [["showId": true]])
     expect(result.roles.peerId == ["title": "PEER ID", "copy": "Copy Text"])
+}
+
+test "the commission takes the decimal mark of the region" {
+    expect(startsWith(affiliateTerms(["commission": 155]), "15" + substring(formatUnits(15, 1) ?? "1.5", 1, 2) + "5%, "))
 }

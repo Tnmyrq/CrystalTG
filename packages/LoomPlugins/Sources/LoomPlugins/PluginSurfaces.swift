@@ -28,6 +28,7 @@ public final class LoomPluginSurfaceView {
     var onBack: (() -> Void)?
     public private(set) var floatingChrome: LoomPluginFloatingChrome?
     public private(set) var composer: LoomPluginComposer?
+    var chromeBottomInset: CGFloat = 0
     private var laying = false
     private var sampledSlot: (slot: LoomPluginComposerSlot, frame: CGRect, at: TimeInterval, colors: LoomPluginComposerColors)?
 
@@ -99,15 +100,16 @@ public final class LoomPluginSurfaceView {
 
     private func placeSubviews() -> Bool {
         let strip = composer?.isShown == true
-        root.runtime.set("strip", .bool(strip))
+        root.set("strip", .bool(strip))
         root.updateNow()
-        composer?.view.frame = root.element(id: "surfaceComposer").map { root.rect(of: $0) } ?? .zero
-        content.frame = root.element(id: "surfaceContent").map { root.rect(of: $0) } ?? .zero
+        composer?.view.frame = root.pageRect(id: "surfaceComposer") ?? .zero
+        content.frame = root.pageRect(id: "surfaceContent") ?? .zero
         pluginView.frame = content.bounds
         if composer != nil { composerHost.frame = content.frame }
         if let floatingChrome {
             floatingChrome.host.frame = content.frame
-            let insets = floatingChrome.layout(width: content.bounds.width, leadingObstruction: trafficLightsEdge())
+            var insets = floatingChrome.layout(width: content.bounds.width, leadingObstruction: trafficLightsEdge())
+            insets.bottom = chromeBottomInset
             session.chromeInsetsChanged(insets)
         }
         return strip
@@ -126,7 +128,7 @@ public final class LoomPluginSurfaceView {
 
     static func composerSlot(in view: LoomView) -> Element? {
         var found: Element?
-        view.runtime.root.forEachDescendant { element in
+        view.forEachDescendant { element in
             if found == nil, element.kind == .image, element.style.image.hasPrefix(LoomPluginComposerSlot.prefix) { found = element }
         }
         return found

@@ -12,8 +12,11 @@ meta analytics = "contacts.add_known_user"
 import app
 import contacts
 import typedName from "telegram:typedName"
+import people from "telegram:people"
 import peers
 import ui
+import time
+import "telegram:refusals"
 
 state peerId = ""
 state person = nil from peers.peer(peerId)
@@ -31,10 +34,14 @@ state submitted = nil
 state unsaved = false from ui.unsaved(hasDraft())
 state button = ["loading": false]
 
-func hasDraft() = initialized && !saving && ([firstName, lastName] != opened || note != "")
+func hasDraft() = initialized && ([firstName, lastName] != opened || note != "" || (canSharePhone() && sharePhone))
 func phoneNumber() = candidate.phone ?? ""
 func hasPhone() = phoneNumber() != ""
 func canSharePhone() = chat != nil && chat.needPhoneException == true
+func helpName() {
+    let typed = typedName.person(firstName, lastName).first
+    return typed != "" ? typed : people.shortName(candidate)
+}
 func isPerson(p) = p != nil && (p.kind == "user" || p.kind == "bot")
 
 on change(slot) {
@@ -73,16 +80,18 @@ on primary() {
             submitted = ["first": firstName, "last": lastName, "note": note]
             saving = true
             button = ["loading": true]
+            var reply = nil
             try {
-                await contacts.add(peerId, name.first, name.last, phoneNumber(), note, canSharePhone() && sharePhone, noteEntities)
+                reply = await race(contacts.add(peerId, name.first, name.last, phoneNumber(), note, canSharePhone() && sharePhone, noteEntities), time.sleep(saveReplyTimeout))
+            } catch err { reply = err }
+            let outcome = saveReplyOutcome(reply)
+            if outcome.saved {
                 ui.success(2)
                 ui.done()
-            } catch err {
-                if err != "cancelled" {
-                    saving = false
-                    button = ["loading": false]
-                    ui.info(l10n("Error.AnError"))
-                }
+            } else if outcome.showError {
+                saving = false
+                button = ["loading": false]
+                ui.info(l10n("Error.AnError"))
             }
         }
     }
@@ -94,8 +103,8 @@ on close() {
 
 FormPage(ready: candidate != nil, sections: [
     ["id": "info"],
-    ["trailing": 0, "footer": hasPhone() ? nil : l10n("NewContact.Phone.Hidden.Text", firstName), "footerId": "phoneHelp", "rows": [["kind": "phone", "id": "phone"]]],
-    ["hidden": !canSharePhone(), "footer": l10n("NewContact.Exception.ShareMyPhoneNumber.Desc", firstName), "footerId": "sharePhoneHelp", "rows": [
+    ["trailing": 0, "footer": hasPhone() ? nil : l10n("NewContact.Phone.Hidden.Text", helpName()), "footerId": "phoneHelp", "rows": [["kind": "phone", "id": "phone"]]],
+    ["hidden": !canSharePhone(), "footer": l10n("NewContact.Exception.ShareMyPhoneNumber.Desc", helpName()), "footerId": "sharePhoneHelp", "rows": [
         ["kind": "switch", "id": "sharePhone", "title": l10n("NewContact.Exception.ShareMyPhoneNumber"), "on": sharePhone]]],
     ["trailing": 0, "rows": [["kind": "note", "id": "note"]]]
 ]) {

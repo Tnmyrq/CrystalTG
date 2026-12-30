@@ -1,4 +1,3 @@
-import FoundationUtils
 import InAppSettings
 import Foundation; import InputDataUI
 import LoomCore
@@ -32,10 +31,7 @@ func audioPlayerLibraries(_ player: @escaping () -> APController?) -> LoomLibrar
     bind.audioPlayer.setOrder { order, _ in APController.State.OrderState(rawValue: order).map { player()?.setOrder($0) } }
     bind.audioPlayer.setRate { rate, _ in player().map { setPlayingRate(rate, for: $0) } }
     bind.audioPlayer.boost { rate, _ in player().map { $0.baseRate = rate ?? effectivePlayingRate(for: $0) } }
-    bind.audioPlayer.setVolume { volume, _ in
-        FastSettings.setVolumeRate(Float(volume))
-        player()?.volume = FastSettings.volumeRate
-    }
+    bind.audioPlayer.setVolume { volume, _ in player()?.volume = FastSettings.setVolumeRate(Float(volume), fromAudio: true) }
     return libraries
 }
 
@@ -55,7 +51,7 @@ final class AudioPlayerLoomLibrary {
         guard let environment = (player.context as? LoomUIContextProviding)?.loomUI else { return }
         let libraries = audioPlayerLibraries { [weak self] in self?.player.controller }
         bind(libraries.bind)
-        screen = LoomEmbeddedScreen(.bundled(id: "audio.playerbar", bundle: .module), environment: environment, account: player.context, frame: .zero, libraries: libraries, prefetchImages: false, rendersInitially: false)
+        screen = LoomEmbeddedScreen(.bundled(id: "audio.playerbar", bundle: .module), environment: environment, account: player.context, frame: .zero, state: ["savedVolume": .double(Double(FastSettings.unmutedAudioVolume))], libraries: libraries, prefetchImages: false, rendersInitially: false)
         guard let view = screen?.view else { return }
         view.layer?.masksToBounds = false
         if #available(macOS 14.0, *) { view.clipsToBounds = false }
@@ -105,10 +101,7 @@ final class AudioPlayerLoomLibrary {
             return {}
         }
         bind.audioPlayer.end { [weak self] animated, _ in APController.shared(self?.player.context)?.endInlinePlayer(animated: animated) }
-        bind.audioPlayer.openMessage { [weak self] _ in
-            guard let player = self?.player, case let .song(message)? = player.controller.currentSong?.entry, player.context.peerId == player.controller.context.peerId else { return }
-            player.context.openChat(.peer(message.id.peerId), focus: .init(messageId: message.id), reuse: .focus(.center(id: 0, innerId: nil, animated: true, focus: .init(focus: false), inset: 0)))
-        }
+        bind.audioPlayer.openMessage { [weak self] _ in self?.player.controller.openCurrentMessage() }
         bind.audioPlayer.present { [weak self] id, anchor, state, _ in self?.present(id, anchor, state) }
         bind.audioPlayer.dismiss { [weak self] anchor, animated, _ in self?.popovers[anchor]?.close(animated: animated) }
         bind.audioPlayer.sync { [weak self] anchor, value, _ in _ = (self?.popovers[anchor]?.controller as? LoomScreenController)?.handle("sync", [.double(value)]) }
@@ -125,7 +118,7 @@ final class AudioPlayerLoomLibrary {
         }
         guard popovers[anchor]?.isActive != true, let panel = LoomScreens.controller(id, context: controller.context, state: state.dictionary, native: native) as? LoomScreenController else { return }
         panel.loadViewIfNeeded(.zero)
-        guard case let .record(place)? = panel.loomView?.runtime.value(of: "placement") else { return }
+        guard case let .record(place)? = panel.loomView?.value(of: "placement") else { return }
         panel.afterDisappear = { [weak self] in
             if self?.popovers[anchor]?.isActive != true { self?.screen?.handle("popoverVisibility", [.string(anchor), .bool(false)]) }
         }

@@ -1,9 +1,8 @@
 import Foundation
-import LoomSignalBridge
-import LoomUI
+import InputDataUI
 import PlatformServices
-import Postbox
 import Strings
+import SwiftSignalKit
 import TelegramCore
 import TelegramMedia
 import XCTest
@@ -23,8 +22,16 @@ final class AppLockTests: WiringTestCase {
         lock.update { $0.isScreenLocked = false; $0.isPasscodeLocked = true }
         XCTAssertTrue(lock.refusesChanges && DeliveredNotifications.locks == locks + 1 && MediaPlaybackControlCenter.isLocked)
         requests.open(.open(id: found.stringValue, terms: []))
-        XCTAssertEqual(context.sharedContext.switched, [])
+        var dropped: [String] = []
+        func close(_ text: String) -> () -> Void { LoomToast.present(ToastRequest(text: text, closed: { dropped.append(text) }), for: window) ?? {} }
+        close("Saved")()
+        let copied = close("Copied"), paid = close("You paid")
+        copied()
+        XCTAssertTrue(context.sharedContext.switched.isEmpty && toasts.isEmpty && dropped == ["Saved", "Copied"])
         lock.update { $0.isPasscodeLocked = false }
+        XCTAssertEqual(toasts + dropped, ["You paid", "Saved", "Copied"])
+        paid()
+        XCTAssertEqual(dropped, ["Saved", "Copied", "You paid"])
         XCTAssertFalse(lock.refusesChanges || MediaPlaybackControlCenter.isLocked)
         XCTAssertEqual(context.sharedContext.switched, [found.recordId])
     }
@@ -43,5 +50,53 @@ final class AppLockTests: WiringTestCase {
         window.removeAllHandlers(for: lock)
         press(.Tab, .control)
         XCTAssertEqual(pressed, ["return", "chats"])
+    }
+
+    func testIdleTriggerRunsOnlyWithPasscodeTimeoutWhileUnlocked() {
+        let timeout = ValuePromise<Int32?>(nil), locked = ValuePromise<Bool>(false), pipe = ValuePipe<Void>()
+        var starts = 0, stops = 0, idle: TimeInterval = 10, results: [Bool] = []
+        let signal = AppLock.idleTrigger(timeout: timeout.get(), isLocked: locked.get(), ticks: {
+            starts += 1
+            return pipe.signal() |> afterDisposed { stops += 1 }
+        }, idleTime: { idle })
+        let token = signal.start(next: { results.append($0) })
+        defer { token.dispose() }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        XCTAssertEqual(starts, 0)
+        timeout.set(30)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        XCTAssertEqual(starts, 1)
+        pipe.putNext(())
+        idle = 35
+        pipe.putNext(())
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        XCTAssertEqual(results, [false, true])
+        locked.set(true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        XCTAssertEqual(stops, 1)
+        locked.set(false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        XCTAssertEqual(starts, 2)
+        timeout.set(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        XCTAssertEqual(stops, 2)
+    }
+
+    func testRenderingVisibilityTracksHideUnhideAndOcclusion() {
+        let center = NotificationCenter(), changed = Notification.Name("test.rendering.visibility")
+        var visible = true, states: [Bool] = []
+        do {
+            let observer = RenderingVisibility(center: center, names: [changed], isRunning: true, isVisible: { visible }, apply: { states.append($0) })
+            XCTAssertEqual(states, [true])
+            visible = false
+            center.post(name: changed, object: nil)
+            visible = true
+            center.post(name: changed, object: nil)
+            XCTAssertEqual(states, [true, false, true])
+            withExtendedLifetime(observer) {}
+        }
+        visible = false
+        center.post(name: changed, object: nil)
+        XCTAssertEqual(states, [true, false, true])
     }
 }

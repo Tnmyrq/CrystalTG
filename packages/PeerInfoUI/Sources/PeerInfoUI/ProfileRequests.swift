@@ -1,10 +1,12 @@
 import InputDataUI
 import LoomCore
 import LoomTelegramAPI
-import Postbox
 import SwiftSignalKit
+import TelegramContext
 import TelegramCore
 import TelegramEngineBackend
+import TelegramMedia
+import TelegramUtils
 
 final class PeerInfoRequests: LoomBoundLibrary, LoomPageBackend {
     private var common: GroupsInCommonContext?
@@ -12,18 +14,18 @@ final class PeerInfoRequests: LoomBoundLibrary, LoomPageBackend {
     init?(_: LoomScreenArguments) {}
     func attach(_ screen: LoomScreenController) { _ = screen.hostObject("page") { self } }
 
-    func observe(_ read: LoomReadRequest, _: LoomCall, _ backend: LoomAppDataAccountBackend, _ emit: @escaping (LoomAppDataUpdate) -> Void) -> (() -> Void)? {
-        func answer(_ value: String, _ source: (PeerId) -> AppDataSignal) -> () -> Void {
+    func observe(_ read: LoomReadRequest, _ call: LoomCall, _ backend: LoomAppDataAccountBackend, _ emit: @escaping (LoomAppDataUpdate) -> Void) -> (() -> Void)? {
+        func answer(_ value: String, _ source: (EnginePeer.Id) -> AppDataSignal) -> () -> Void {
             ((backend.peerId(value).map { backend.visible($0, source($0)) } ?? .single(.emptyUpdate)) |> deliverOnMainQueue).start(next: emit).dispose
         }
         switch read.fields {
         case let .expandedPhoto(value): return answer(value) { Self.expandedPhoto($0, backend.engine) }
-        case let .avatarVideo(value): return answer(value) { Self.avatarVideo($0, backend) }
+        case let .avatarVideo(value): return answer(value) { Self.avatarVideo($0, call, backend) }
         case let .onlineCounts(value, mode): return answer(mode.isEmpty ? "" : value) { Self.onlineCounts($0, mode: mode, backend) }
         case let .historyVisibility(value): return answer(value) { id in
-            backend.engine.loomProfileView(peerId: id) |> map { view in
-                let data = view.cachedData as? CachedChannelData, channel = peerViewMainPeer(view) as? TelegramChannel
-                return LoomAppDataUpdate(["visible": .bool(data?.flags.contains(.preHistoryEnabled) ?? false), "title": .string(channel?.title ?? ""), "linked": .bool(LoomAppDataAccountBackend.discussionPeerId(data) != nil), "canUnlink": .bool(channel?.adminRights != nil && channel?.hasPermission(.pinMessages) == true)])
+            backend.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.MainPeer(id: id), TelegramEngine.EngineData.Item.Peer.CachedData(id: id)) |> map { peer, cached in
+                let data = cached as? CachedChannelData, channel = peer?._asPeer() as? TelegramChannel
+                return LoomAppDataUpdate(["visible": data.map { .bool($0.flags.contains(.preHistoryEnabled)) } ?? (id.namespace == Namespaces.Peer.CloudGroup ? .bool(false) : .null), "title": .string(channel?.title ?? ""), "linked": .bool(LoomAppDataAccountBackend.discussionPeerId(data) != nil), "canUnlink": .bool(channel?.adminRights != nil && channel?.hasPermission(.pinMessages) == true)])
             } |> distinctUntilChanged(isEqual: { $0.value == $1.value })
         }
         case let .groupsInCommon(value): return answer(value) { id in
@@ -37,6 +39,18 @@ final class PeerInfoRequests: LoomBoundLibrary, LoomPageBackend {
                 }).start(next: subscriber.putNext)
             }
         }
+        case let .recommendedBots(value): return answer(value) { id in
+            backend.engine.peers.recommendedBots(peerId: id) |> map { result in
+                let bots = result?.bots
+                return LoomAppDataUpdate(["ready": true, "bots": bots.map { .list($0.map { PeerRecommendation.record($0, subscribers: nil) }) } ?? .null], native: bots?.map { $0._asPeer() })
+            }
+        }
+        case let .recommendedChannels(value): return answer(value) { id in
+            backend.engine.peers.recommendedChannels(peerId: id) |> map { result in
+                let channels = result?.channels
+                return LoomAppDataUpdate(["channels": channels.map { .list($0.map { PeerRecommendation.record($0.peer, subscribers: $0.subscribers) }) } ?? .null], native: channels?.map { $0.peer._asPeer() })
+            }
+        }
         default: return nil
         }
     }
@@ -46,20 +60,30 @@ final class PeerInfoRequests: LoomBoundLibrary, LoomPageBackend {
         return true
     }
 
-    private static func avatarVideo(_ id: PeerId, _ backend: LoomAppDataAccountBackend) -> AppDataSignal {
-        guard let peerPhotos = backend.hooks.peerPhotos else { return .single(.emptyUpdate) }
-        return combineLatest(backend.engine.data.subscribe(EngineItem.Peer.Peer(id: id)), peerPhotos(id)) |> map { peer, photos -> LoomAppDataUpdate in
-            guard let peer = peer?._asPeer(), peer.profileImageRepresentations.first?.hasVideo == true, let video = photos.first?.image.videoRepresentations.last else { return .emptyUpdate }
-            let resourceId = video.resource.id.stringRepresentation, source = "peerHeader:avatarVideo:" + resourceId
-            return LoomAppDataUpdate(.record(["id": .string(resourceId), "source": .string(source), "startTimestamp": video.startTimestamp.map(Value.double) ?? .null]), native: LoomAppDataAvatarVideo(peer: peer, resource: video.resource, startTimestamp: video.startTimestamp, source: source))
+    private static func avatarVideo(_ id: EnginePeer.Id, _ call: LoomCall, _ backend: LoomAppDataAccountBackend) -> AppDataSignal {
+        guard let context = (call.ownerScreen?.account as? any AccountContextProtocol) ?? (backend.hooks.context as? any AccountContextProtocol) else { return .single(.emptyUpdate) }
+        return backend.engine.data.subscribe(EngineItem.Peer.Peer(id: id)) |> mapToSignal { peer -> AppDataSignal in
+            guard let peer = peer?._asPeer(), peer.hasVideo else { return .single(.emptyUpdate) }
+            return LoomMediaPlayerLayer.avatarVideo(context: context, peer: peer) |> deliverOnMainQueue |> map { video -> LoomAppDataUpdate in
+                guard let video else { return .emptyUpdate }
+                let resourceId = video.resource.id.stringRepresentation, source = "peerHeader:avatarVideo:" + resourceId
+                if let screen = call.ownerScreen {
+                    _ = screen.hostObject(source) {
+                        let current = screen.layers, layer = LoomMediaPlayerLayer(context: context, peer: peer, video: video)
+                        screen.layers = { element in element.style.image == source ? layer : current?(element) }
+                        return layer
+                    }
+                }
+                return LoomAppDataUpdate(["id": .string(resourceId), "source": .string(source), "startTimestamp": video.startTimestamp.map(Value.double) ?? .null])
+            }
         } |> distinctUntilChanged(isEqual: { $0.value == $1.value })
     }
 
-    private static func expandedPhoto(_ id: PeerId, _ engine: TelegramEngine) -> AppDataSignal {
+    private static func expandedPhoto(_ id: EnginePeer.Id, _ engine: TelegramEngine) -> AppDataSignal {
         engine.data.subscribe(EngineItem.Peer.Peer(id: id)) |> mapToSignal { peer -> AppDataSignal in
             guard let peer = peer?._asPeer(), let large = peer.largeProfileImage else { return .single(.emptyUpdate) }
             let resource = large.resource, resourceId = resource.id.stringRepresentation, dimensions = large.dimensions
-            let image = TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: Int64(resourceId.hashValue)), representations: peer.profileImageRepresentations, immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+            let image = TelegramMediaImage(imageId: EngineMedia.Id(namespace: Namespaces.Media.LocalImage, id: Int64(resourceId.hashValue)), representations: peer.profileImageRepresentations, immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
             let peerReference = PeerReference(peer), reference: ImageMediaReference = peerReference.map { .avatarList(peer: $0, media: image) } ?? .standalone(media: image)
             let photoKey = "peerHeader:expandedPhoto:" + resourceId, backdropKey = "peerHeader:expandedBackdrop:" + resourceId, images = LoomAppDataImages([:], photos: [photoKey: reference, backdropKey: reference])
             let fetch = peerReference.map { ref in [peer.largeProfileImage, peer.smallProfileImage].compactMap { $0 }.map { engine.resources.fetch(reference: .avatar(peer: ref, resource: $0.resource), userLocation: .peer(peer.id), userContentType: .avatar) } } ?? []
@@ -74,7 +98,7 @@ final class PeerInfoRequests: LoomBoundLibrary, LoomPageBackend {
         }
     }
 
-    private static func onlineCounts(_ id: PeerId, mode: String, _ backend: LoomAppDataAccountBackend) -> AppDataSignal {
+    private static func onlineCounts(_ id: EnginePeer.Id, mode: String, _ backend: LoomAppDataAccountBackend) -> AppDataSignal {
         guard let members = backend.hooks.context?.peerChannelMemberCategoriesContextsManager else { return .single(.emptyUpdate) }
         guard mode == "recent" else { return members.recentOnlineSmallCounts(peerId: id) |> distinctUntilChanged(isEqual: { $0 == $1 }) |> map { LoomAppDataUpdate(["recent": .int(Int($0.recent)), "total": .int(Int($0.total))]) } }
         return members.recentOnline(peerId: id) |> distinctUntilChanged |> map { LoomAppDataUpdate(["recent": .int(Int($0)), "total": .null]) }

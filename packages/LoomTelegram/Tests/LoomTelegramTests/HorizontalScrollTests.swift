@@ -4,7 +4,7 @@ import XCTest
 import LoomTelegram
 
 final class HorizontalScrollTests: XCTestCase {
-    private func strip(_ count: Int, reveal: String, width: CGFloat = 300, center: Bool = false) throws -> (LoomRuntime, LayoutEngine, Element) {
+    private func strip(_ count: Int, reveal: String, width: CGFloat = 300, center: Bool = false) throws -> (LoomRustSession, FixedMeasurer, Element) {
         let source = """
         state count = \(count)
         state selected = "\(reveal)"
@@ -20,18 +20,18 @@ final class HorizontalScrollTests: XCTestCase {
             }
         }
         """
-        let rt = LoomRuntime(document: try LoomCompiler.compile(source))
+        let rt = LoomRustSession(document: try LoomCompiler.compile(source))
         _ = rt.flush()
-        let layout = LayoutEngine(measurer: FixedMeasurer())
-        layout.layout(rt.root, in: CGSize(width: width, height: 400))
+        let layout = FixedMeasurer()
+        layout.layout(rt, in: CGSize(width: width, height: 400))
         var found: Element?
         rt.root.forEachDescendant { if $0.kind == .hscroll { found = $0 } }
         return (rt, layout, try XCTUnwrap(found))
     }
 
-    private func relayout(_ rt: LoomRuntime, _ layout: LayoutEngine, width: CGFloat = 300) {
+    private func relayout(_ rt: LoomRustSession, _ layout: FixedMeasurer, width: CGFloat = 300) {
         _ = rt.flush()
-        layout.layout(rt.root, in: CGSize(width: width, height: 400))
+        layout.layout(rt, in: CGSize(width: width, height: 400))
     }
 
     func testHorizontalCompilesToItsOwnKindAndRevealLivesInText() throws {
@@ -129,9 +129,9 @@ final class HorizontalScrollTests: XCTestCase {
         state selected = "b"
         Card(trailing: 0) { ThemeStrip(themes: themes, selected: selected) }
         """
-        let rt = LoomRuntime(document: try LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: LoomTelegramLibraries.registry(), trust: .app))
+        let rt = LoomRustSession(document: try LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: LoomTelegramLibraries.registry(), trust: .app))
         _ = rt.flush()
-        LayoutEngine(measurer: FixedMeasurer()).layout(rt.root, in: CGSize(width: 400, height: 300))
+        FixedMeasurer().layout(rt, in: CGSize(width: 400, height: 300))
         var strip: Element?
         var cards: [Element] = []
         rt.root.forEachDescendant { e in
@@ -167,9 +167,9 @@ final class HorizontalScrollTests: XCTestCase {
         state themes = [["id": "a", "title": "Day", "image": "theme:a"], ["id": "b", "title": "Night", "image": "theme:b"], ["id": "c", "title": "Tinted", "image": "theme:c"]]
         ThemeStrip(themes: themes, selected: "a")
         """
-        let rt = LoomRuntime(document: try LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: LoomTelegramLibraries.registry(), trust: .app))
+        let rt = LoomRustSession(document: try LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: LoomTelegramLibraries.registry(), trust: .app))
         _ = rt.flush()
-        LayoutEngine(measurer: FixedMeasurer()).layout(rt.root, in: CGSize(width: 200, height: 300))
+        FixedMeasurer().layout(rt, in: CGSize(width: 200, height: 300))
         var strip: Element?
         rt.root.forEachDescendant { if $0.kind == .hscroll { strip = $0 } }
         let s = try XCTUnwrap(strip)
@@ -180,17 +180,17 @@ final class HorizontalScrollTests: XCTestCase {
     }
 
     func testAZeroWidthFirstLayoutDoesNotUseUpTheReveal() throws {
-        let rt = LoomRuntime(document: try LoomCompiler.compile("""
+        let rt = LoomRustSession(document: try LoomCompiler.compile("""
         ScrollView(.horizontal, reveal: "t8") {
             for i in range(12) key i { Rect().frame(width: 90, height: 74).id("t\\(i)") }
         }
         """))
         _ = rt.flush()
-        let layout = LayoutEngine(measurer: FixedMeasurer())
-        layout.layout(rt.root, in: CGSize(width: 0, height: 74))
+        let layout = FixedMeasurer()
+        layout.layout(rt, in: CGSize(width: 0, height: 74))
         XCTAssertEqual(rt.root.scrollOffset.x, 0)
         rt.root.invalidateLayout()
-        layout.layout(rt.root, in: CGSize(width: 300, height: 74))
+        layout.layout(rt, in: CGSize(width: 300, height: 74))
         XCTAssertEqual(rt.root.scrollOffset.x, 720 - 105)
     }
 }

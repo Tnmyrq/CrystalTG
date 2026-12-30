@@ -1,5 +1,4 @@
 import Foundation
-import Postbox
 import TelegramCore
 import LoomCore
 import MessageTypes
@@ -8,14 +7,10 @@ import Strings
 
 public struct ChatMessageAccessibility {
     public struct PollOption {
-        public let text: String
-        public let selected: Bool
-        public let percent: Int?
+        public let text: String, selected: Bool, percent: Int?
 
         public init(text: String, selected: Bool, percent: Int?) {
-            self.text = text
-            self.selected = selected
-            self.percent = percent
+            (self.text, self.selected, self.percent) = (text, selected, percent)
         }
     }
 
@@ -30,8 +25,10 @@ public struct ChatMessageAccessibility {
         case sticker(emoji: String?)
         case animatedSticker(emoji: String?)
         case contact(name: String, phones: [String], organization: String?)
-        case poll(question: String, anonymous: Bool, options: [PollOption], votes: Int, closed: Bool)
+        case poll(question: String, anonymous: Bool, quiz: Bool = false, options: [PollOption], votes: Int, closed: Bool)
         case linkPreview(text: String, title: String?, description: String?)
+        case location(title: String?, address: String?)
+        case checklist(title: String, group: Bool, tasks: [(text: String, done: Bool)])
     }
 
     public enum Status {
@@ -58,7 +55,7 @@ public struct ChatMessageAccessibility {
         case from(String)
     }
 
-    public let kind: Kind
+    public var kind: Kind
     public let isIncoming: Bool
     public let authorName: String?
     public let announceAuthor: Bool
@@ -153,20 +150,24 @@ public struct ChatMessageAccessibility {
             return ["type": .string("animatedSticker"), "emoji": optional(emoji)]
         case let .contact(name, phones, organization):
             return ["type": .string("contact"), "name": .string(name), "phones": .list(phones.map(Value.string)), "organization": optional(organization)]
-        case let .poll(question, anonymous, options, votes, closed):
+        case let .poll(question, anonymous, quiz, options, votes, closed):
             let options: [Value] = options.map { option in
                 .record(["text": .string(option.text), "selected": .bool(option.selected), "percent": option.percent.map { .int($0) } ?? .null])
             }
-            return ["type": .string("poll"), "question": .string(question), "anonymous": .bool(anonymous), "options": .list(options),
+            return ["type": .string("poll"), "question": .string(question), "anonymous": .bool(anonymous), "quiz": .bool(quiz), "options": .list(options),
                     "votes": .int(votes), "closed": .bool(closed)]
         case let .linkPreview(text, title, description):
             return ["type": .string("linkPreview"), "text": .string(text), "title": optional(title), "description": optional(description)]
+        case let .location(title, address):
+            return ["type": .string("location"), "title": optional(title), "address": optional(address)]
+        case let .checklist(title, group, tasks):
+            return ["type": .string("checklist"), "title": .string(title), "group": .bool(group), "tasks": .list(tasks.map { .record(["text": .string($0.text), "done": .bool($0.done)]) })]
         }
     }
 }
 
 public extension ChatMessageAccessibility {
-    static func kind(for message: Message) -> Kind {
+    static func kind(for message: EngineRawMessage, revealed: Bool = false) -> Kind {
         for media in message.media {
             if media is TelegramMediaImage {
                 return .photo
@@ -178,13 +179,8 @@ public extension ChatMessageAccessibility {
                 if file.isSticker {
                     return .sticker(emoji: file.stickerDisplayText)
                 }
-                for attribute in file.attributes {
-                    if case let .Audio(isVoice, duration, title, performer, _) = attribute {
-                        if isVoice {
-                            return .voice(duration: duration)
-                        }
-                        return .music(title: title, performer: performer, duration: duration)
-                    }
+                for case let .Audio(isVoice, duration, title, performer, _) in file.attributes {
+                    return isVoice ? .voice(duration: duration) : .music(title: title, performer: performer, duration: duration)
                 }
                 if file.isInstantVideo {
                     return .roundVideo(duration: file.accessibilityDuration)
@@ -193,6 +189,14 @@ public extension ChatMessageAccessibility {
                     return .video(duration: file.accessibilityDuration)
                 }
                 return .file(name: file.fileName, size: file.size)
+            }
+            if let map = media as? TelegramMediaMap {
+                return .location(title: map.venue?.title, address: map.venue?.address)
+            }
+            if let todo = media as? TelegramMediaTodo {
+                return .checklist(title: spokenText((todo.text, todo.textEntities)), group: todo.flags.contains(.othersCanComplete), tasks: todo.items.map { item in
+                    (spokenText((item.text, item.entities)), todo.completions.contains { $0.id == item.id })
+                })
             }
             if let contact = media as? TelegramMediaContact {
                 let name = [contact.firstName, contact.lastName].filter { !$0.isEmpty }.joined(separator: " ")
@@ -207,51 +211,49 @@ public extension ChatMessageAccessibility {
                 let shown = (voted || poll.isClosed) && !(poll.hideResultsUntilClose && !poll.isClosed) && total > 0
                 let options = zip(poll.options, entries).enumerated().map { index, pair -> PollOption in
                     let percent = shown && pair.1?.count != nil ? percents[index] : nil
-                    return PollOption(text: pair.0.text, selected: pair.1?.selected ?? false, percent: percent)
+                    return PollOption(text: spokenText((pair.0.text, pair.0.entities), revealed: revealed), selected: pair.1?.selected ?? false, percent: percent)
                 }
-                return .poll(question: poll.text, anonymous: poll.publicity == .anonymous, options: options, votes: total, closed: poll.isClosed)
+                return .poll(question: spokenText((poll.text, poll.textEntities), revealed: revealed), anonymous: poll.publicity == .anonymous, quiz: { if case .quiz = poll.kind { true } else { false } }(), options: options, votes: total, closed: poll.isClosed)
             }
             if let webpage = media as? TelegramMediaWebpage, case let .Loaded(content) = webpage.content {
-                return .linkPreview(text: message.shownText.text, title: content.title ?? content.websiteName, description: content.text)
+                return .linkPreview(text: spokenText(message.shownText, revealed: revealed), title: content.title ?? content.websiteName, description: content.text)
             }
         }
-        return .text(message.shownText.text)
+        return .text(spokenText(message.shownText, revealed: revealed))
     }
 
-    static func caption(for message: Message, kind: Kind) -> String? {
+    static func caption(for message: EngineRawMessage, kind: Kind, revealed: Bool = false) -> String? {
         switch kind {
-        case .text, .linkPreview, .poll, .contact:
-            return nil
-        default:
-            return message.text.isEmpty ? nil : message.shownText.text
+        case .text, .linkPreview, .poll, .contact: return nil
+        default: return message.text.isEmpty ? nil : spokenText(message.shownText, revealed: revealed)
         }
+    }
+
+    static func spokenText(_ shown: (text: String, entities: [MessageTextEntity]), revealed: Bool = false) -> String {
+        let text = NSMutableString(string: shown.text)
+        let covered = revealed ? [] : shown.entities.filter { $0.type == .Spoiler }.flatMap { $0.range.clamped(to: 0 ..< text.length) }
+        for range in IndexSet(covered).rangeView.reversed() {
+            text.replaceCharacters(in: NSRange(location: range.lowerBound, length: range.count), with: "\u{FFFC}")
+        }
+        return text as String
     }
 
     static func isConsumable(_ kind: Kind) -> Bool {
-        switch kind {
-        case .voice, .roundVideo:
-            return true
-        default:
-            return false
-        }
+        switch kind { case .voice, .roundVideo: return true; default: return false }
     }
 }
 
 private extension TelegramMediaFile {
     var accessibilityDuration: Int? {
-        for attribute in attributes {
-            if case let .Video(duration, _, _, _, _, _, _) = attribute {
-                return duration.wholeSeconds
-            }
+        for case let .Video(duration, _, _, _, _, _, _) in attributes {
+            return duration.wholeSeconds
         }
         return nil
     }
 
     var stickerDisplayText: String? {
-        for attribute in attributes {
-            if case let .Sticker(displayText, _, _) = attribute {
-                return displayText
-            }
+        for case let .Sticker(displayText, _, _) in attributes {
+            return displayText
         }
         return nil
     }

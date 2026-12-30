@@ -1,14 +1,5 @@
-import Foundation
 import ChatCore
-import InlineStickerLayer
-import InputView
-import Postbox
 import TelegramCore
-import TelegramTheme
-import TelegramUtils
-import PlatformServices
-import Colors
-import XCTest
 @testable import ChatUI
 
 extension ChatHistoryMediaModeTests {
@@ -30,16 +21,16 @@ extension ChatHistoryMediaModeTests {
                                      receiptMessageId: nil, currency: "XTR", totalAmount: 1999, startParam: "lab", extendedMedia: nil, subscriptionPeriod: nil, flags: [], version: TelegramMediaInvoice.lastVersion)
             }
             let corners = ChatCompactInvoiceCard.corners(isIncoming: false, neighbors: .extracted, hasHeader: false)
-            let headerCard = try XCTUnwrap(ChatCompactInvoiceCard.make(try XCTUnwrap(ChatCompactInvoiceCard.source(cardMessage(chat: peer, media: [invoice("Limited")]), interaction: interaction, presentation: theme, isIncoming: true)), blockWidth: 320, corners: ChatCompactInvoiceCard.corners(isIncoming: true, neighbors: .extracted, hasHeader: true)))
+            let headerCard = try XCTUnwrap(ChatCompactInvoiceCard.make(try XCTUnwrap(ChatCompactInvoiceCard.source(EngineMessage(cardMessage(chat: peer, media: [invoice("Limited")])), interaction: interaction, presentation: theme, isIncoming: true)), blockWidth: 320, corners: ChatCompactInvoiceCard.corners(isIncoming: true, neighbors: .extracted, hasHeader: true)))
             let right = ChatCompactRowGeometry.Right(date: CGSize(width: 44, height: 14))
             let named = try XCTUnwrap(ChatCompactCardGeometry.invoice(headerCard, rowWidth: 460, isIncoming: true, chrome: .init(avatarInset: 36, headerHeight: 17, nameWidth: 80), right: right))
             let anon = try XCTUnwrap(ChatCompactCardGeometry.invoice(headerCard, rowWidth: 460, isIncoming: true, chrome: .none, right: right))
             XCTAssertTrue(headerCard.arguments == nil && named.contentFrame.minY > anon.contentFrame.minY && named.height > anon.height)
 
-            let noSizeSource = try XCTUnwrap(ChatCompactInvoiceCard.source(cardMessage(chat: peer, media: [invoice("A pair", photo: [])]), interaction: interaction, presentation: theme, isIncoming: false))
+            let noSizeSource = try XCTUnwrap(ChatCompactInvoiceCard.source(EngineMessage(cardMessage(chat: peer, media: [invoice("A pair", photo: [])])), interaction: interaction, presentation: theme, isIncoming: false))
             let noSizeCard = try XCTUnwrap(ChatCompactInvoiceCard.make(noSizeSource, blockWidth: 320, corners: corners))
             XCTAssertTrue(noSizeSource.photoSize == nil && noSizeCard.arguments == nil)
-            let emptySource = try XCTUnwrap(ChatCompactInvoiceCard.source(cardMessage(id: 2, chat: peer, media: [invoice("")]), interaction: interaction, presentation: theme, isIncoming: false))
+            let emptySource = try XCTUnwrap(ChatCompactInvoiceCard.source(EngineMessage(cardMessage(id: 2, chat: peer, media: [invoice("")])), interaction: interaction, presentation: theme, isIncoming: false))
             XCTAssertTrue(!emptySource.text.string.hasSuffix("\n") && ChatCompactInvoiceCard.make(emptySource, blockWidth: 320, corners: corners) != nil)
 
             let original = cardMessage(id: 5, chat: peer, media: [])
@@ -48,7 +39,7 @@ extension ChatHistoryMediaModeTests {
                 _ = item.makeSize(460, oldWidth: 0)
                 XCTAssertTrue(item.compactReply != nil && item.geometry?.drawable == true && (item.geometry?.height ?? 0) > 0)
             }
-            let linkedSrc = try XCTUnwrap(ChatCompactInvoiceCard.source(cardMessage(chat: peer, media: [invoice("Details at https://example.com/shoes today")]), interaction: interaction, presentation: theme, isIncoming: false))
+            let linkedSrc = try XCTUnwrap(ChatCompactInvoiceCard.source(EngineMessage(cardMessage(chat: peer, media: [invoice("Details at https://example.com/shoes today")])), interaction: interaction, presentation: theme, isIncoming: false))
             XCTAssertEqual(linkedSrc.text.links.first?.range, (linkedSrc.text.string as NSString).range(of: "https://example.com/shoes"))
             let linkedCard = try XCTUnwrap(ChatCompactInvoiceCard.make(linkedSrc, blockWidth: 320, corners: corners))
             XCTAssertTrue(linkedCard.text.host.backgroundFills.isEmpty && ChatCompactInvoiceCard.makeList(linkedSrc, blockWidth: 320) != nil)
@@ -72,10 +63,13 @@ extension ChatHistoryMediaModeTests {
             let emojiCard = try XCTUnwrap(ChatCompactTodoCard.make(try XCTUnwrap(ChatCompactTodoCard.source(cardMessage(chat: peer, media: [emojiTodo]), context: context, presentation: theme, isIncoming: false)), blockWidth: 320))
             XCTAssertTrue((emojiCard.title as? TelegramTextLayout)?.embeddedItems.count == 1 && (emojiCard.options[0].name as? TelegramTextLayout)?.embeddedItems.count == 1)
             let groupTodo = TelegramMediaTodo(flags: [.othersCanComplete], text: "Trip", textEntities: [], items: [.init(text: "Book", entities: [], id: 1), .init(text: "Pack", entities: [], id: 2)],
-                                              completions: [.init(id: 1, date: 1_800_000_000, completedBy: long.id), .init(id: 2, date: 1_800_000_000, completedBy: missingId)])
+                                              completions: [.init(id: 1, date: 1_800_000_000, completedBy: long.id), .init(id: 2, date: 1_800_000_000, completedBy: missingId), .init(id: 3, date: 1_800_000_000, completedBy: long.id)])
+            applyMacEnglishStrings(["Chat.Message.Todo.Total": "%1$@ of %2$@ completed"])
+            defer { applyMacEnglishStrings([:]) }
             let todoCard = try XCTUnwrap(ChatCompactTodoCard.make(try XCTUnwrap(ChatCompactTodoCard.source(cardMessage(chat: peer, media: [groupTodo], peers: [long]), context: context, presentation: theme, isIncoming: false)), blockWidth: 320))
             XCTAssertLessThanOrEqual(try XCTUnwrap(todoCard.options[0].author).layoutSize.width, 320 - ChatCompactTodoCard.leftOptionInset + 0.5)
             XCTAssertNil(todoCard.options[1].author)
+            XCTAssertEqual(todoCard.source.total.string, "2 of 2 completed")
         }
     }
 
@@ -133,15 +127,9 @@ extension ChatHistoryMediaModeTests {
     }
 }
 
-final class ChatCompactContactCardTests: XCTestCase {
+final class ChatCompactContactCardTests: ChatHistoryHooksTestCase {
     private let chatId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(1))
     private let contactId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(77))
-
-    override func setUp() {
-        super.setUp()
-        UITestBootstrap.install()
-        installChatHistoryTestHooks()
-    }
 
     private func message(_ contact: TelegramMediaContact, includePeer: Bool = false, namespace: MessageId.Namespace = Namespaces.Message.Cloud, flags: MessageFlags = []) -> Message {
         var peers = SimpleDictionary<PeerId, Peer>([chatId: makeChatTestUser(id: chatId, firstName: "Chat")])

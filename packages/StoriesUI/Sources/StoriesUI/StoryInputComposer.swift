@@ -1,7 +1,6 @@
 import Foundation; import PlatformServices
 import Colors
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import ColorPalette
 import ChatCore
@@ -36,7 +35,6 @@ final class StoryInputComposer {
     let contextRelative = LoomHostView()
     private(set) lazy var contextHolder = LoomHostedControl(contextContainer, motion: true)
     private let richTextImportDisposable = ChatDocumentPasteCoordinator()
-    private let rtfAttachmentsDisposable = MetaDisposable()
     private var effectView: LottiePlayerView?
     private(set) var inputState: StoryInputState = .none {
         didSet {
@@ -73,7 +71,6 @@ final class StoryInputComposer {
 
     deinit {
         richTextImportDisposable.dispose()
-        rtfAttachmentsDisposable.dispose()
     }
 
     private var arguments: StoryArguments? {
@@ -110,7 +107,7 @@ final class StoryInputComposer {
         }
     }
 
-    func setArguments(_ arguments: StoryArguments?, groupId: PeerId?) {
+    func setArguments(_ arguments: StoryArguments?, groupId: EnginePeer.Id?) {
         bar.applyStoryInput(arguments, groupId: groupId, textView: field.textView)
     }
 
@@ -139,33 +136,15 @@ final class StoryInputComposer {
         let chatSession = arguments.chatSession
         let result = InputPasteboardParser.proccess(pasteboard: pasteboard, chatInteraction: chatSession, window: window)
         if result {
-            if let data = pasteboard.data(forType: PlatformPasteboardType("TelegramTextPboardType")) {
-                let decoder = AdaptedPostboxDecoder()
-                if let decoded = try? decoder.decode(ChatTextInputState.self, from: data) {
-                    let state = decoded.unique(isPremium: chatSession.context.isPremium)
-                    chatSession.appendText(state.textInputState())
-                    return true
-                }
+            if let data = pasteboard.data(forType: PlatformPasteboardType("TelegramTextPboardType")), let decoded = try? EngineDecoder.decode(ChatTextInputState.self, from: data) {
+                chatSession.appendText(decoded.unique(isPremium: chatSession.context.isPremium).textInputState())
+                return true
             }
             if let imported = InputPasteboardParser.richText(pasteboard) {
-                let live = isLive
-                richTextImportDisposable.paste(imported, interaction: chatSession) { [weak self, weak chatSession] paste, insert in
-                    guard let self, let chatSession else { return }
-                    let attachments = paste.attachments
-                    if live {
-                        insert(paste.state)
-                        return
-                    }
-                    let attachmentAction = chatSession.captureDeferredSendAction()
-                    if !attachments.isEmpty {
-                        self.rtfAttachmentsDisposable.set((prepareTextAttachments(attachments.map { ($0.data, $0.filename) }) |> deliverOnMainQueue).start(next: { [weak chatSession] urls in
-                            if !urls.isEmpty, attachmentAction.takeIfCurrent() {
-                                chatSession?.showPreviewSender(urls, true, paste.state)
-                            }
-                        }))
-                    } else {
-                        insert(paste.state)
-                    }
+                if isLive {
+                    richTextImportDisposable.paste(imported, interaction: chatSession) { paste, insert in insert(paste.state) }
+                } else {
+                    richTextImportDisposable.paste(imported, into: chatSession)
                 }
                 return true
             }
@@ -248,6 +227,7 @@ final class StoryInputComposer {
         if let relative = StoryStagePlacement.rect(layout["relative"]) { contextRelative.frame = relative }
         bar.publish(value)
         field.textHeight = height
+        field.foldDraft()
     }
 
     private func configure(wide: Bool, editable: Bool) {
@@ -358,7 +338,7 @@ final class StoryInputComposer {
     private func playEffect() {
         guard !isLite(.emoji_effects), let rect = bar.inputFrame(id: isLive ? "live.action" : "reply.action"),
               let resource = storiesBundleStickerFile("premium_reaction_effect_5").resource as? LocalBundleResource, let path = resource.path,
-              let data = MediaResourceData(path: path, offset: 0, size: 0, complete: true).read() else { return }
+              let data = EngineMediaResource.ResourceData(path: path, availableSize: 0, isComplete: true).read() else { return }
         let size = CGSize(width: rect.width + 10, height: rect.height + 10)
         runEffect(LottieAnimation(compressed: data, key: .init(key: .bundle("_live_stream_effect"), size: size), cachePurpose: .none, playPolicy: .once), in: rect)
     }

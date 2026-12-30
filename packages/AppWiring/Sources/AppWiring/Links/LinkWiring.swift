@@ -1,6 +1,7 @@
 import AppAnalytics
 import AuthUI
 import ChatCore
+import ChatUI
 import ChatModeTypes
 import HiddenChats
 import Foundation
@@ -8,8 +9,8 @@ import InputDataUI
 import LockdownDialogs
 import LockdownMode
 import LoomUI
+import PeerInfoUI
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -32,14 +33,23 @@ public struct AppLinks {
     public var isClosed: (any AppAccountContext) -> Bool = { _ in false }
     public var window: () -> PlatformWindow
     public var wallet: (any WalletLinks)?
-    public var plugin: (String, any AppAccountContext) -> Bool = { _, _ in false }
+    let handlesPluginLinks: Bool
     public var loginCode: (String) -> Void = { _ in }
 
-    public init(window: @escaping () -> PlatformWindow) { self.window = window }
+    public init(window: @escaping () -> PlatformWindow, handlesPluginLinks: Bool = false) {
+        self.window = window
+        self.handlesPluginLinks = handlesPluginLinks
+    }
 
     public fileprivate(set) static var shared: AppLinks! = nil
 
     var current: (any AppAccountContext)? { accounts().first }
+
+    public static func walletOnrampNavigation(_ context: any AppAccountContext, _ url: String) -> (() -> Void)? {
+        let link = context.chatLink(url)
+        guard case .followResolvedName = link else { return nil }
+        return { execute(inapp: link, window: context.window) }
+    }
 
     func trusts(_ host: String) -> Bool {
         (current?.appConfiguration.data?["whitelisted_domains"] as? [String] ?? []).contains(host)
@@ -87,14 +97,12 @@ private func installLinkActions() {
         let current = Analytics.shared.captureContext(engine: context.engine, peerId: context.peerId, inherited: origin)
         let presentation = current.beginPresentation()
         defer { presentation.end() }
-        let parsed = inApp(for: link.nsstring, context: context, openInfo: { peerId, toChat, messageId, initialAction in
+        let parsed = inApp(for: link.nsstring, context: context, openInfo: { peerId, toChat, messageId, action in
             let destination = Analytics.shared.captureContext(engine: context.engine, peerId: peerId, inherited: current)
             let presentation = destination.beginPresentation()
             defer { presentation.end() }
-            if toChat || initialAction != nil {
-                context.pushChat(peerId, focus: .init(messageId: messageId), action: initialAction, analyticsContext: destination)
-            } else {
-                context.openProfile(peerId)
+            openLinkedPeer(context, peerId, toChat: toChat || action != nil, messageId: messageId, action: action, origin: destination) {
+                context.pushChat(peerId, focus: $0, action: $1, analyticsContext: destination)
             }
             context.window.makeKeyAndOrderFront(nil)
         }, confirm: false)
@@ -108,13 +116,10 @@ private func installLinkActions() {
     }
     AppHooks.register(.browserOpenLink, or: ()) { context, input in
         let (url, window, confirm, navigatedAway) = input
-        let link = inApp(for: url.nsstring, context: context, openInfo: { peerId, toChat, messageId, initialAction in
+        let link = inApp(for: url.nsstring, context: context, openInfo: { peerId, toChat, messageId, action in
             if AppLinks.shared.isClosed(context) { return }
-            if toChat || initialAction != nil {
-                context.openChat(.peer(peerId), focus: .init(messageId: messageId), action: initialAction, additional: true, opened: { $0.window?.makeKeyAndOrderFront(nil) })
-            } else {
-                context.openProfile(peerId)
-                context.window.makeKeyAndOrderFront(nil)
+            openLinkedPeer(context, peerId, toChat: toChat || action != nil, messageId: messageId, action: action, focuses: true) {
+                context.openChat(.peer(peerId), focus: $0, action: $1, additional: true, opened: { $0.window?.makeKeyAndOrderFront(nil) })
             }
             navigatedAway()
         }, hashtag: nil, command: nil, applyProxy: { proxy in
@@ -151,7 +156,9 @@ private func installLinkActions() {
         let (url, webpageId, confirm, window, progress, setDisposable) = input
         setDisposable(nil)
         progress(0.07)
-        let result = inApp(for: url.nsstring, context: context, openInfo: { $1 ? context.openChat(.peer($0), focus: .init(messageId: $2), action: $3) : context.openProfile($0) }, applyProxy: { applyExternalProxy($0, accountManager: context.sharedContext.accountManager) }, confirm: confirm)
+        let result = inApp(for: url.nsstring, context: context, openInfo: { peerId, toChat, messageId, action in
+            openLinkedPeer(context, peerId, toChat: toChat, messageId: messageId, action: action) { context.openChat(.peer(peerId), focus: $0, action: $1) }
+        }, applyProxy: { applyExternalProxy($0, accountManager: context.sharedContext.accountManager) }, confirm: confirm)
         if case let .external(externalUrl, _) = result, let webpageId, LockdownMode.effectiveRule(for: .links) == .allow {
             let anchor = externalUrl.range(of: "#").map { String(externalUrl[$0.upperBound...]) }
             setDisposable((webpagePreviewWithProgress(account: context.account, urls: [externalUrl], webpageId: webpageId) |> deliverOnMainQueue).start(next: { result in
@@ -172,6 +179,13 @@ private func installLinkActions() {
     }
 }
 
+private func refusesProxyLink(_ url: String) -> Bool {
+    guard ["tg://proxy", "tg://socks", "tg://webproxy"].contains(where: url.lowercased().hasPrefix),
+          proxySettings(from: url).0.map({ !$0.host.isEmpty && (1 ... 65535).contains($0.port) }) != true else { return false }
+    LoomAppUI.info(L.proxySettings.invalidClipboard, for: AppLinks.shared.window())
+    return true
+}
+
 public func applyExternalProxy(_ server: ProxyServerSettings, accountManager: AccountManager<TelegramAccountManagerTypes>) {
     guard let context = AppLinks.shared.current else {
         guard LoomAppDataAccountBackend.acceptsProxy(server) else { return }
@@ -182,13 +196,67 @@ public func applyExternalProxy(_ server: ProxyServerSettings, accountManager: Ac
 }
 
 public extension AppAccountContext {
+    func chatLink(_ url: String) -> inAppLink {
+        inApp(for: url.nsstring, context: self, openInfo: { self.pushChat($0, focus: .init(messageId: $2), action: $3) })
+    }
+
     func openLink(_ url: String, window: PlatformWindow? = nil, closesWindow: Bool = false, confirm: Bool = false, focuses: Bool = false, openInfo: LinkPeerOpener? = nil, completed: @escaping (Bool) -> Void = { _ in }, analyticsContext: AnalyticsContext? = nil) {
         execute(inapp: inApp(for: url.nsstring, context: self, openInfo: openInfo ?? { peerId, toChat, messageId, action in
-            toChat || messageId != nil || action != nil ? self.pushChat(peerId, focus: .init(messageId: messageId), action: action) : self.openProfile(peerId)
+            openLinkedPeer(self, peerId, toChat: toChat || messageId != nil || action != nil, messageId: messageId, action: action) { self.pushChat(peerId, focus: $0, action: $1) }
             if focuses { self.window.makeKeyAndOrderFront(nil) }
         }, confirm: confirm), window: window, closesWindow: closesWindow, afterComplete: completed, analyticsContext: analyticsContext)
     }
 }
+
+#if DEBUG
+public enum InspectorRouteError: Error { case badArgument(String), notFound(String), noChat, unknown }
+
+private let inspectorProfile = MetaDisposable()
+
+public extension AppAccountContext {
+    func openInspectorRoute(_ route: String, stressSeed: String?) throws {
+        let visibility = HiddenChatsContext.context(for: account).current
+        func peer(_ text: String) throws -> EnginePeer.Id {
+            let namespaces = ["user": Namespaces.Peer.CloudUser, "group": Namespaces.Peer.CloudGroup, "channel": Namespaces.Peer.CloudChannel]
+            let parts = text.split(separator: ":")
+            let id: EnginePeer.Id
+            if parts.count == 2, let value = Int64(parts[1]), let namespace = namespaces[String(parts[0])] {
+                id = EnginePeer.Id(namespace: namespace, id: ._internalFromInt64Value(value))
+            } else if let value = Int64(text) { id = EnginePeer.Id(value) }
+            else { throw InspectorRouteError.badArgument("peer") }
+            guard visibility.isVisible(id) else { throw InspectorRouteError.notFound("Peer \(text)") }
+            return id
+        }
+        func link(_ url: String) {
+            openLink(url, openInfo: { peerId, _, _, _ in
+                if visibility.isVisible(peerId) { self.pushChat(peerId) }
+            })
+        }
+        let lower = route.lowercased()
+        if lower.hasPrefix("tg://") || lower.hasPrefix("http://") || lower.hasPrefix("https://") { link(route) }
+        else if route.hasPrefix("@") { link("https://t.me/" + route.dropFirst()) }
+        else if lower == "settings" || lower.hasPrefix("settings/") { link("tg://" + route) }
+        else if lower.hasPrefix("chat:") {
+            openChat(.peer(try peer(String(route.dropFirst(5)))))
+        } else if lower.hasPrefix("message:") {
+            let rest = route.dropFirst(8)
+            guard let split = rest.lastIndex(of: ":"), let id = Int32(rest[rest.index(after: split)...]) else { throw InspectorRouteError.badArgument("route") }
+            let peerId = try peer(String(rest[..<split]))
+            openChat(.peer(peerId), focus: ChatFocusTarget(messageId: EngineMessage.Id(peerId: peerId, namespace: Namespaces.Message.Cloud, id: id)))
+        } else if lower == "stress-photo", let stressSeed, let chat = ChatController<Self>.binding(bindings.rootNavigation().controller) {
+            chat.chatInteraction.showPreviewSender([URL(fileURLWithPath: stressSeed).appendingPathComponent("photo.jpg")], true, nil)
+        } else if lower == "select" {
+            guard let chat = ChatController<Self>.binding(bindings.rootNavigation().controller) else { throw InspectorRouteError.noChat }
+            chat.toggleSelection()
+        } else if lower.hasPrefix("profile:") {
+            inspectorProfile.set((engine.data.storedPeer(try peer(String(route.dropFirst(8)))) |> deliverOnMainQueue).start(next: { peer in
+                guard let peer else { return }
+                self.bindings.rootNavigation().push(PeerInfoSession(context: self, peer: peer._asPeer()).makePage())
+            }))
+        } else { throw InspectorRouteError.unknown }
+    }
+}
+#endif
 
 public extension AppLinks {
     static func accepts(_ link: String) -> Bool {
@@ -198,16 +266,22 @@ public extension AppLinks {
     }
 
     static func open(_ url: String, startsInteractively: Bool = false, in context: any AppAccountContext) {
+        if refusesProxyLink(url) { return }
+        var forcesProfile = false
         let link = inApp(for: url as NSString, context: context, openInfo: { peerId, _, postId, action in
             let initialAction: ChatInitialAction? = if startsInteractively, case let .start(parameter, _)? = action { .start(parameter: parameter, behavior: .interactive) } else { action }
             confirmLockdownChat(context: context, peerId: peerId) {
-                LoomScreens.open("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64()))], native: ["focus": ChatFocusTarget(messageId: postId) as Any, "action": initialAction as Any], presentation: .push)
+                openLinkedPeer(context, peerId, toChat: !forcesProfile, messageId: postId, action: initialAction) {
+                    LoomScreens.open("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64()))], native: ["focus": $0 as Any, "action": $1 as Any], presentation: .push)
+                }
             }
         }, applyProxy: { applyExternalProxy($0, accountManager: context.sharedContext.accountManager) })
+        if case .followResolvedName(_, _, _, true, _, _, _) = link { forcesProfile = true }
         execute(inapp: link, isExternal: true)
     }
 
     static func openSignedOut(_ url: String, accountManager: AccountManager<TelegramAccountManagerTypes>) -> Bool {
+        if refusesProxyLink(url) { return true }
         let (proxy, isProxy) = proxySettings(from: url)
         if let proxy { applyExternalProxy(proxy, accountManager: accountManager) }
         guard let route = passportUnavailableRoute(url) else { return isProxy }
@@ -216,8 +290,19 @@ public extension AppLinks {
     }
 }
 
+private func openLinkedPeer(_ context: any AccountContextProtocol, _ peerId: EnginePeer.Id, toChat: Bool, messageId: EngineMessage.Id?, action: ChatInitialAction?, origin: AnalyticsContext? = nil, focuses: Bool = false, chat: (ChatFocusTarget?, ChatInitialAction?) -> Void) {
+    if case let .album(id, mode) = action {
+        pushProfile(context, peerId, media: mode, album: id, origin: origin)
+    } else if toChat {
+        return chat(.init(messageId: messageId), action)
+    } else {
+        context.openProfile(peerId)
+    }
+    if focuses { context.window.makeKeyAndOrderFront(nil) }
+}
+
 private func entityLinkValue(_ entities: [MessageTextEntity], _ text: String, at location: Int, context: any AccountContextProtocol,
-                             openInfo: @escaping (PeerId, Bool, MessageId?, ChatInitialAction?) -> Void) -> Any? {
+                             openInfo: @escaping (EnginePeer.Id, Bool, EngineMessage.Id?, ChatInitialAction?) -> Void) -> Any? {
     let source = text.normalizedMarkOrder as NSString
     let covering = concatMessageAttributes(entities)
         .filter { $0.range.lowerBound <= location && location < min($0.range.upperBound, source.length) }

@@ -3,7 +3,6 @@ import InputDataUI
 import LoomCore
 import LoomTelegramAPI
 import NewsRules
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import OnDeviceSpeech
@@ -36,28 +35,34 @@ extension NewsFeedModel: LoomScreenLibrary, LoomAppDataHost {
     func perform(_ request: LoomActionRequest, call: LoomCall) {
         switch request.fields {
         case let .setNewsView(mode): if let mode = NewsDisplayMode(rawValue: mode) { changeDisplayMode(mode) }
-        case let .setNewsArchive(include): saveSources(EngineFeedSourcesSettings(excludeArchive: !include, filterIds: feedSettings?.filterIds))
-        case let .setNewsFolders(ids): saveSources(EngineFeedSourcesSettings(excludeArchive: feedSettings?.excludeArchive ?? false, filterIds: ids.map(Int32.init(clamping:))))
+        default: break
+        }
+    }
+
+    func write(_ request: LoomWriteRequest, call: LoomCall) {
+        call.waiveTimeout()
+        switch request.fields {
+        case let .setNewsArchive(include): saveSources(EngineFeedSourcesSettings(excludeArchive: !include, filterIds: feedSettings?.filterIds), call)
+        case let .setNewsFolders(ids): saveSources(EngineFeedSourcesSettings(excludeArchive: feedSettings?.excludeArchive ?? false, filterIds: ids.map(Int32.init(clamping:))), call)
         case let .setNewsChannelHidden(raw, hidden):
-            let peerId = PeerId(Int64(raw))
+            let peerId = EnginePeer.Id(Int64(raw))
             _ = (context.engine.feed.setChannelHidden(peerId: peerId, hidden: hidden) |> deliverOnMainQueue).startStandalone(error: { error in
-                call.send("hiddenResult", [.int(raw), .bool(hidden), .string(error == .hiddenChannelsLimit ? "limit" : "generic")])
+                call.fail(.string(error == .hiddenChannelsLimit ? "limit" : "failed"))
             }, completed: { [weak self] in
                 if !hidden { self?.hideChannel(peerId, hidden: false) }
-                call.send("hiddenResult", [.int(raw), .bool(hidden), .null])
+                call.reply()
             })
-        default: break
+        default: call.fail("unsupported")
         }
     }
 }
 
 extension NewsFeedModel {
-    func saveSources(_ sources: EngineFeedSourcesSettings) {
+    private func saveSources(_ sources: EngineFeedSourcesSettings, _ call: LoomCall) {
         _ = (context.engine.feed.saveAddedSources(sources) |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
             self?.addedFeed?.reload()
-        }, error: { [weak self] _ in
-            if let self { LoomAppUI.toast(L.unscoped.unknownError, for: self.context.window) }
-        })
+            call.reply()
+        }, error: { _ in call.fail("failed") })
     }
 
     func startSettings() {
@@ -96,7 +101,7 @@ extension NewsFeedModel {
 
     private func requestForYouTranslations(_ request: NewsTranslationRequest) {
         let language = request.language
-        var ids: [MessageId] = []
+        var ids: [EngineMessage.Id] = []
         for item in request.items {
             guard case let .post(post) = item, !post.message.text.isEmpty, requestedTranslations[post.message.id] != language else { continue }
             requestedTranslations[post.message.id] = language
@@ -115,7 +120,7 @@ extension NewsFeedModel {
         }
     }
 
-    func hideChannel(_ id: PeerId, hidden: Bool) {
+    func hideChannel(_ id: EnginePeer.Id, hidden: Bool) {
         forYouFeed?.setChannelPostsHidden(peerId: id, hidden: hidden)
         updateState { state in
             if hidden { state.hiddenForYouChannels.insert(id) } else { state.hiddenForYouChannels.remove(id) }

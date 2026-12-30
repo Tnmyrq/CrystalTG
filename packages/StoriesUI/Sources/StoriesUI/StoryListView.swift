@@ -2,7 +2,6 @@ import Foundation; import PlatformServices
 import Colors
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import FoundationUtils
 import LoomTelegram
 import ChatHistoryModel
@@ -33,7 +32,7 @@ extension MediaArea {
     }
 }
 
-final class StoryViewerPageControl: LoomHostedControl {
+final class StoryViewerPageControl: LoomSlotView {
     static let prefix = "storyViewer:page:"
     let key: String
     let list: StoryListView
@@ -48,8 +47,8 @@ final class StoryViewerPageControl: LoomHostedControl {
 
     override func frame(for rect: CGRect) -> CGRect { rect.offsetBy(dx: 0, dy: list.containerBox.minY) }
 
-    override func update(_ element: Element, theme: LoomTheme, animated: Bool) {
-        let size = element.frame.size
+    override func updateSlot(_ mediaSlot: any LoomMediaSlot, theme: LoomTheme, animated: Bool) {
+        let size = mediaSlot.frame.size
         guard size != slot else { return }
         slot = size
         list.resize(size)
@@ -62,7 +61,7 @@ extension StoryStagePlacement {
 }
 
 final class StoryListView {
-    private lazy var stageLayout = StoryStagePlacement.document.map { LoomRuntime(document: $0, trust: .app) }
+    private lazy var stageLayout = StoryStagePlacement.document.map { LoomRule(document: $0, trust: .app) }
     var motionHost: (() -> LoomView?)?
 
     fileprivate let ready: ValuePromise<Bool> = ValuePromise(false, ignoreRepeated: true)
@@ -70,7 +69,7 @@ final class StoryListView {
 
     var storyId: AnyHashable? { entry?.item.storyItem.id }
     var story: StoryContentItem? { entry?.item }
-    var id: PeerId? { entry?.peer.id }
+    var id: EnginePeer.Id? { entry?.peer.id }
     var textResponder: LoomFocusTarget? { inputView?.input }
     var inputTextView: InputEditingSession? { inputView?.text }
     var hasInput: Bool { textResponder != nil }
@@ -292,12 +291,13 @@ final class StoryListView {
         case "author":
             if let peerId = story?.peer?.id { arguments?.actions?.openPeerInfo(peerId, chrome?.headerAnchor(values.first)) }
         case "date":
-            if let id = values.first?.asString.flatMap(Int64.init) { arguments?.actions?.openChat(PeerId(id), nil, nil) }
+            if let id = values.first?.asString.flatMap(Int64.init) { arguments?.actions?.openChat(EnginePeer.Id(id), nil, nil) }
         case "mute": arguments?.interaction.toggleMuted()
         case "noSound": arguments?.actions?.showTooltipText(L.story.controlsVideoNoSound, "menu_speaker_muted")
         case "volume":
-            if let event = chrome?.currentEvent, let anchor = chrome?.headerAnchor(values.first) {
-                let menu = StoryVolumeLoomMenu.make(volume: FastSettings.volumeStoryRate) { [weak self] in self?.arguments?.interaction.setVolume($0) }
+            if let event = chrome?.currentEvent, let anchor = chrome?.headerAnchor(values.first), let interaction = arguments?.interaction {
+                let menu = StoryVolumeLoomMenu.make(volume: interaction.presentation.isMuted ? 0 : interaction.presentation.volume,
+                    keep: { [weak interaction] in interaction?.keepVolume($0) }) { [weak interaction] in interaction?.setVolume($0) }
                 LoomMenuHost.present(menu, event: event, for: anchor)
             }
         case "more":
@@ -342,7 +342,10 @@ final class StoryListView {
             isPaused = true
         }
         if value.closed { chrome?.captionHover.closed = true }
-        if oldValue.isMuted != value.isMuted { value.isMuted ? current?.mute() : current?.unmute() }
+        if oldValue.isMuted != value.isMuted {
+            value.isMuted ? current?.mute() : current?.unmute()
+            if let story, current?.mediaId == value.focusedStoryId { arguments?.quietAudioPlayer(under: story.storyItem) }
+        }
         if oldValue.volume != value.volume { current?.setVolume(value.volume) }
         syncChromeMute(isMuted: value.isMuted, volume: value.volume)
         if value.inputRecording != oldValue.inputRecording { updateLayout(animated: animated) }
@@ -559,7 +562,7 @@ final class StoryListView {
 
         let mediaPeer = entry.mediaPeer
         let previous = current
-        let current = StoryLayoutView.makeView(for: entry.item.storyItem, isHighQuality: entry.additionalPeerData.preferHighQualityStories, peerId: mediaPeer.id, peer: mediaPeer._asPeer(), context: context, frame: aspectSize().bounds, arguments: arguments)
+        let current = StoryLayoutView.makeView(for: entry.item.storyItem, isHighQuality: entry.additionalPeerData.preferHighQualityStories, peerId: mediaPeer.id, peer: mediaPeer, context: context, frame: aspectSize().bounds, arguments: arguments)
         self.current = current
 
         previous?.onStateUpdate = nil
@@ -581,6 +584,7 @@ final class StoryListView {
         current.onLoading = { [weak self] in self?.chrome?.setLoading($0) }
         chrome?.setLoading(current.loading)
         current.appear(isMuted: arguments.interaction.presentation.isMuted, volume: arguments.interaction.presentation.volume)
+        arguments.quietAudioPlayer(under: entry.item.storyItem)
         updateStoryState(current.state)
         inputView?.update(entry.item, animated: false)
         updateText(entry.item.storyItem, revealed: false, animated: false)
@@ -626,7 +630,7 @@ final class StoryListView {
 
     private func openChromeRepost() {
         guard let story = story?.storyItem, let arguments, case let .known(peer, id, _) = story.forwardInfo else { return }
-        let storyId = StoryId(peerId: peer.id, id: id)
+        let storyId = EngineStoryId(peerId: peer.id, id: id)
         if storyId.id != 0 {
             arguments.actions?.openStory(storyId)
         } else {
@@ -648,8 +652,8 @@ final class StoryListView {
                 _ = Sender.enqueue(messages: [.message(text: "", attributes: [], inlineStickers: [:], mediaReference: .standalone(media: file), threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])], context: context, peerId: context.peerId).start()
                 arguments?.actions?.notice("musicSaved")
             case "profile":
-                _ = context.engine.peers.addSavedMusic(file: .standalone(media: file)).start()
-                arguments?.actions?.notice("musicAddedToProfile")
+                _ = (context.engine.peers.addSavedMusic(file: .standalone(media: file)) |> deliverOnMainQueue).start(error: { _ in arguments?.actions?.notice("error") },
+                    completed: { arguments?.actions?.notice("musicAddedToProfile") })
             default:
                 break
             }

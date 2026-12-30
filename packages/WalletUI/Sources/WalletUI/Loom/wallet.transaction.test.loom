@@ -1040,7 +1040,7 @@ test "user outgoing ton transaction derives amount fields menu and chat finish b
     expectCall("ui.menu", args: ["headerMenu", [
         ["icon": "menu_open_with", "id": "explorer", "title": "View in Explorer"],
         ["icon": "menu_show_info", "id": "whats_gram", "title": "What is Gram?"]
-    ]])
+    ], "", ["glassAnchor": "modal.right"]])
 }
 
 test "the comment bubble shows the displayed comment, the encrypted placeholder and hides for Telegram gifts and unfinished previews" {
@@ -1079,7 +1079,7 @@ test "usdt pending encrypted transaction omits whats gram menu and marks amount 
     handle("rightButton")
     expectCall("ui.menu", args: ["headerMenu", [
         ["icon": "menu_open_with", "id": "explorer", "title": "View in Explorer"]
-    ]])
+    ], "", ["glassAnchor": "modal.right"]])
 }
 
 test "wide collectible derives 400pt width hides amount and opens collection url" {
@@ -6379,4 +6379,41 @@ test "the preview forwards only the complete characters that fit the transfer" {
 test "the hero needs gift style colours to draw a backdrop" {
     expect(collectibleHeroArtwork(["gift": true, "style": ["inner": 0, "outer": 0], "accent": 35071]).styled)
     expect(!collectibleHeroArtwork(["gift": true, "style": nil, "accent": 35071]).styled)
+}
+
+test "a transfer comment edit survives the preview echo and fee updates" {
+    set(data: [...data, "ready": true, "isPreview": true, "comment": "Dinner"])
+    handle("change", args: ["data"])
+    expect(commentInput == "Dinner")
+    expectCall("ui.unsaved", args: [true], count: 0)
+    type("comment_input", " tonight")
+    expectCall("payments.setTransferComment", args: ["Dinner tonight"])
+    set(data: [...data, "comment": commentInput, "previewOperation": "preparing"])
+    handle("change", args: ["data"])
+    expectCall("ui.unsaved", args: [true], count: 1)
+    expect(hasDraft())
+    set(data: [...data, "displayedFee": 3100000, "previewOperation": "ready"])
+    handle("change", args: ["data"])
+    expect(hasDraft())
+    set(commentInput: "Dinner")
+    expect(!hasDraft())
+    set(commentInput: "")
+    expect(hasDraft())
+    handle("primary")
+    expectCall("payments.confirmTransfer")
+    expect(hasDraft())
+    set(data: [...data, "previewOperation": "submitting"])
+    expect(!hasDraft())
+    set(data: [...data, "previewOperation": "confirmed"])
+    expect(!hasDraft())
+}
+
+test "an empty transfer comment is the starting point only in the preview" {
+    set(data: [...data, "ready": true, "isPreview": true, "comment": ""])
+    handle("change", args: ["data"])
+    expect(!hasDraft())
+    type("comment_input", "Dinner")
+    expect(hasDraft())
+    set(data: [...data, "isPreview": false])
+    expect(!hasDraft())
 }

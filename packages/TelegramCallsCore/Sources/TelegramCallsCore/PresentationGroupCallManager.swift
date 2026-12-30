@@ -5,7 +5,6 @@ import InAppSettings
 import LoomCore
 import LoomUI
 import MediaPlayerCore
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -40,8 +39,8 @@ public final class PresentationGroupCall: GroupCallSession {
     public var sharedContext: any SharedAccountContextProtocol { accountContext.sharedContext }
     var upgradedConferenceCall: PCallSession?
 
-    public init(accountContext context: any AccountContextProtocol, initialCall: (description: EngineGroupCallDescription, reference: InternalGroupCallReference)?, internalId: CallSessionInternalId, peerId: PeerId?, isChannel: Bool, invite: String?,
-                joinAsPeerId: PeerId?, initialInfo: GroupCallInfo?, isStream: Bool, streamPeerId: PeerId?, keyPair: TelegramKeyPair?, conferenceSourceId: CallSessionInternalId?, isConference: Bool, initialOutput: GroupCallInitialOutput, isLiveStream: Bool) {
+    public init(accountContext context: any AccountContextProtocol, initialCall: (description: EngineGroupCallDescription, reference: InternalGroupCallReference)?, internalId: CallSessionInternalId, peerId: EnginePeer.Id?, isChannel: Bool, invite: String?,
+                joinAsPeerId: EnginePeer.Id?, initialInfo: GroupCallInfo?, isStream: Bool, streamPeerId: EnginePeer.Id?, keyPair: TelegramKeyPair?, conferenceSourceId: CallSessionInternalId?, isConference: Bool, initialOutput: GroupCallInitialOutput, isLiveStream: Bool) {
         accountContext = context
         let devices = context.sharedContext.callHost.devicesContext
         let streamPlayer = CallsCoreHooks.shared.streamPlayer
@@ -57,6 +56,7 @@ public final class PresentationGroupCall: GroupCallSession {
                 }
             },
             joinFailed: { CallsCoreHooks.shared.notice(context.hostWindow, "groupJoinFailed", [$0], { _ in }) },
+            endFailed: { CallsCoreHooks.shared.notice(context.hostWindow, "createFailed", [], { _ in }) },
             makePlayer: streamPlayer.map { type in { GroupCallStreamPlayer(account: context.account, playerType: type, rejoin: $0) } }
         ), initialCall: initialCall, internalId: internalId, peerId: peerId, isChannel: isChannel, invite: invite, joinAsPeerId: joinAsPeerId, initialInfo: initialInfo, isStream: isStream, streamPeerId: streamPeerId, keyPair: keyPair,
                    conferenceSourceId: conferenceSourceId, isConference: isConference, initialOutput: initialOutput, isLiveStream: isLiveStream)

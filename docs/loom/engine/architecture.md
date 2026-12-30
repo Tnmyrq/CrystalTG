@@ -7,7 +7,7 @@
 | Module | Role |
 |---|---|
 | `LoomCore` | Values, bytecode, binary codec with limits, reactive runtime, layout. No AppKit. |
-| `LoomCompiler` | Lexer, parser and code generator for the DSL; inlines components. |
+| `LoomCompiler` | Swift bindings to the Rust lexer, parser and code generator in `rust/compiler`. |
 | `LoomUI` | `LoomView` (host NSView), renderer, CoreText text system, themes, accessibility. |
 | `Loom2D` | Rigid-body physics for `Physics { }` containers, games and UI effects (docs/loom/engine/loom2d.md). Nothing in LoomCore or LoomUI depends on it; it registers itself through `LoomPlugins`. |
 | `loomc` | CLI: `swift run loomc screen.loom -o screen.loomb [--dump]`. |
@@ -117,7 +117,7 @@ A view can have a `LoomImageSource` (`LoomView(..., images:)`, `LoomScreenContro
 - `LoomMediaImages` (TelegramMediaUtils) serves `media:<key>` with TransformImageView's own fetch path: the instant `cachedMedia` image, else the item's placeholder (the file-extension icon), then the item's `ImageDataTransformation` signal (`chatWebpageSnippetPhoto` for message thumbnails) rendered with `TransformImageArguments` built from the element's size, `contentMode` and corner radii, on the pipeline's worker threads. The first rendered image replaces the placeholder at once; later stages cross-fade 0.2 s; results go back to `cacheMedia`.
 - Keys: `LoomMediaImages.key(messageId)` (`"<peer>_<namespace>_<id>"`). `Item.messageThumbnail(account:message:fileName:)` builds the item legacy media rows build (`firstImageRepresentation`, `.cornerRadius`-style arguments from the element), `Item.localPhoto` a local image.
 - A library source registers its items with `LoomMediaImages.attached(to: screen, current: screen.images) { screen.images = $0 }.update([key: item])` and hands the screen `thumb: "media:<key>"`.
-- Gallery zoom: `LoomView.interactionView(id:)` returns a proxy view over the element (`copy()` is its snapshot, top side up; an image element snapshots as its own contents), and `setInteractionHidden(_:id:)` hides the element until the gallery finishes. `LoomScreenController.interactionContent(hidesElement:map:)` is the `InteractionContentViewProtocol` to pass to `showChatGallery`, mapping the gallery's stable id to an element id.
+- Gallery zoom: `LoomView.interactionView(id:)` returns a proxy view over the element (`copy()` is its snapshot, top side up; an image element snapshots as its own contents), and `setInteractionHidden(_:id:)` hides the element until it is called with `false`. `LoomScreenController.interactionContent(map:)` is the `InteractionContentViewProtocol` to pass to `showChatGallery`, mapping the gallery's stable id to an element id.
 - Audio: `media.audio()` is the shared player's message key and playing flag (an `APDelegate` on the current `APController`); `media.playOrPause(id)` toggles it or replies `on audioNotQueued(id)`.
 - Selection circles are prelude `Checkbox` (K-013).
 
@@ -278,6 +278,8 @@ See [files-and-overrides.md](../screens/files-and-overrides.md#signed-overrides)
 
 ### Fuzzing
 
-- **Fuzzers.** `LoomFuzz` (not a product, so it is never linked into the app) has four targets: the decoder (mutated `.loomb` of bundled screens and samples), the compiler (token soup plus syntax, formatter and completion), the VM (random bytecode, values and builtins) and the runtime (generated programs driven through slot sets, actions, handlers, taps, scrolling and resizes in a real `LoomView`).
-- **Every push.** `swift test` runs a fixed slice of each target, plus the cases fuzzing has found (`FuzzTests`).
-- **Long runs.** `loomc fuzz --seconds N` (`tools/loom/fuzz.sh`) runs batches in child processes. It kills a case that makes no progress for 10 s, and saves the input of every crash or hang. Replay a case with `loomc fuzz-run <target> <seed> <iteration> 1`; `LOOM_FUZZ_VERBOSE=1` prints the bytecode and update timings.
+The Rust CLI runs 15 fuzz targets in `rust/tools/src/fuzz`. They include the compiler, decoder, VM and runtime. The runtime target opens a Rust page and drives variable updates, actions, handlers, taps, scrolling and resizes. The developer CLI links the fuzzers separately from the app.
+
+Run `cargo test --manifest-path packages/Loom/rust/Cargo.toml -p loom-tools --lib fuzz::` for the fixed cases. The recorded Swift inputs and VM descriptions are checked by `packages/Loom/rust/tools/proof/fuzz.py`.
+
+For longer runs, use `tools/loom/loom fuzz --seconds N` or `tools/loom/fuzz.sh`. The driver runs batches in child processes, times out stalled cases and saves the inputs of crashes and hangs. Replay a case with `tools/loom/loom fuzz-run <target> <seed> <iteration> 1`.

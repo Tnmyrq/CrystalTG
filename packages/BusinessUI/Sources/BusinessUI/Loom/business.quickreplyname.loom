@@ -15,8 +15,12 @@ state heading = "Business.QuickReply.Add.Info"
 state names = []
 state error = ""
 state submitted = false
+state unsaved = false from ui.unsaved(hasDraft())
+
+let shortcutLimit = 32
 
 func cleanName(text) = regexExtract(text, "[\\p{L}\\p{M}\\p{N}_]((.|\\n|\\r)*[\\p{L}\\p{M}\\p{N}_])?") ?? ""
+func hasDraft() = name != initial
 
 on appear() { heading = initial == "" ? "Business.QuickReply.Add.Info" : "Business.QuickReply.Edit.Info" }
 on input(id, raw) {
@@ -26,7 +30,7 @@ on input(id, raw) {
 on submit(id) { emit("primary") }
 on primary() {
     if !submitted {
-        if name == "" {
+        if name == "" || utf16(name) > shortcutLimit {
             ui.shake("name")
         } else if name != initial && any(names, n => n == name) {
             error = l10n("Business.QuickReply.Add.Error")
@@ -40,5 +44,5 @@ on primary() {
 
 FormPage(sections: [
     ["header": l10n(initial == "" ? "Business.QuickReply.Add.Info" : "Business.QuickReply.Edit.Info"), "error": error != "" ? error : nil, "rows": [
-        ["kind": "input", "id": "name", "value": $name, "placeholder": l10n("Business.QuickReply.Add.Placeholder"), "limit": 32]]]
+        ["kind": "input", "id": "name", "value": $name, "placeholder": l10n("Business.QuickReply.Add.Placeholder"), "limit": shortcutLimit, "counter": true]]]
 ])

@@ -6,6 +6,7 @@ import HiddenChats
 import InAppSettings
 import InputDataUI
 import LoomUI; import PlatformServices
+import MediaRecorder
 import LoomCore
 import Postbox
 import SwiftSignalKit
@@ -60,7 +61,7 @@ extension ChatController {
         let context = self.context, engine = context.engine, peerId = chatInteraction.peerId, isOwnChat = peerId == context.peerId
         mutateState {
             $0.header.isOwnChat = isOwnChat
-            $0.header.savedTopicLayout = FastSettings.monoforumState(peerId)
+            $0.header.savedTopicLayout = FastSettings.monoforumState(peerId, account: context.peerId)
         }
         follow(\.header.peer, peerView.get() |> map(Optional.init))
         follow(\.header.titlePeer, titlePeer)
@@ -71,19 +72,19 @@ extension ChatController {
             return engine.data.subscribe(Items.Messages.ThreadInfo(peerId: peerId, threadId: threadId))
         })
         follow(\.header.account, engine.data.subscribe(Items.Peer.Peer(id: context.peerId)) |> map { $0?._asPeer() })
-        follow(\.header.notifications, engine.data.subscribe(Items.NotificationSettings.Global()) |> map { .init(toBeSynchronized: nil, remote: $0._asGlobalNotificationSettings()) })
-        follow(\.header.savedChatsAsTopics, engine.data.get(Items.Peer.DisplaySavedChatsAsTopics()))
-        follow(\.header.attachItems, engine.messages.attachMenuBotsUpdates())
-        follow(\.header.playedEffects, ApplicationSpecificNotice.playedMessageEffects(accountManager: context.sharedContext.accountManager))
-        follow(\.header.stars, context.starsContext.state)
-        switch mode {
-        case .history, .thread:
-            follow(\.header.groupCall, ChatUIHooks.getGroupCallPanelData(context, peerId))
-            if chatInteraction.hiddenChatsFloor == nil { follow(\.header.hasScheduled, awaited: false, hasScheduled) }
-        default: break
-        }
-        if peerId.namespace == Namespaces.Peer.CloudUser {
-            follow(\.header.shortcuts, engine.accountData.shortcutMessageList(onlyRemote: true) |> map(Optional.init))
+        if mode != .scheduled && mode != .pinned {
+            follow(\.header.notifications, engine.data.subscribe(Items.NotificationSettings.Global()) |> map { .init(toBeSynchronized: nil, remote: $0._asGlobalNotificationSettings()) })
+            follow(\.header.savedChatsAsTopics, engine.data.get(Items.Peer.DisplaySavedChatsAsTopics()))
+            follow(\.header.attachItems, engine.messages.attachMenuBotsUpdates())
+            follow(\.header.playedEffects, ApplicationSpecificNotice.playedMessageEffects(accountManager: context.sharedContext.accountManager))
+            follow(\.header.stars, context.starsContext.state)
+            if mode == .history || mode.threadMode != nil {
+                follow(\.header.groupCall, ChatUIHooks.getGroupCallPanelData(context, peerId))
+                if chatInteraction.hiddenChatsFloor == nil { follow(\.header.hasScheduled, awaited: false, hasScheduled) }
+            }
+            if peerId.namespace == Namespaces.Peer.CloudUser {
+                follow(\.header.shortcuts, engine.accountData.shortcutMessageList(onlyRemote: true) |> map(Optional.init))
+            }
         }
         if mode == .history, peerId.namespace == Namespaces.Peer.CloudUser {
             follow(\.header.connectedBot, engine.data.subscribe(Items.Peer.ChatManagingBot(id: peerId)) |> distinctUntilChanged |> mapToSignal { settings in
@@ -116,12 +117,13 @@ extension ChatController {
         genericView.updateCopyProtection(!mode.isSavedMessagesThread && header.isCopyProtected)
         chatInteraction.update(animated: animated) { header.presentation(from: $0, mode: mode, showsAsStranger: showsAsStranger, timestamp: timestamp) }
         genericView.bubblesView.update(header.titlePeer ?? header.peer, story: header.stories, counters: header.counters, animated: animated)
-        genericView.updateComposer(peerView: header.peer)
+        genericView.updateComposer(communityMember: (chatInteraction.peer as? TelegramChannel)?.linkedCommunityId.flatMap { header.peer?.peers[$0] as? TelegramCommunity }?.participationStatus == .member)
         advanceReadMark()
     }
 
     func openPresentation(_ data: ChatHistoryCombinedInitialData) {
         restoreInterface(data)
+        chatInteraction.didRestore()
         if let view = uiState.header.peer, (view.cachedData as? CachedChannelData)?.isNotAccessible == true {
             context.account.viewTracker.forceUpdateCachedPeerData(peerId: view.peerId)
         }
@@ -134,6 +136,17 @@ extension ChatController {
             }))
             genericView.inputView.updateInterface(with: chatInteraction)
         }
+        restoreRecording()
+        genericView.header.applySearchResponder(animated: false)
+    }
+
+    private func restoreRecording() {
+        let chat = chatInteraction.presentation
+        guard chatInteraction.storesDraft, mode != .preview, mode != .scheduled, chat.state == .normal, chat.recordingState == nil,
+              let recording = ChatRecordingState.kept(in: chatLocation, context: context) else { return }
+        if let video = recording as? ChatRecordingVideoState, !presentVideoRecorder(video, analyticsContext: chatInteraction.captureAnalyticsContext()) { return }
+        recording.restore()
+        chatInteraction.update(animated: false) { $0.withRecordingState(recording) }
     }
 
     private func restoreInterface(_ data: ChatHistoryCombinedInitialData) {
@@ -141,18 +154,13 @@ extension ChatController {
         guard let stored = data.initialData else { return }
         let context = self.context, mode = self.mode
         let state = chatInteraction.hiddenChatsFloor == nil ? stored.storedInterfaceState.flatMap(_internal_decodeStoredChatInterfaceState) : nil
-        let interface = mode.customChatContents is ChatCustomComposer ? nil : ChatInterfaceState.parse(state, peerId: chatLocation.peerId, threadId: chatLocation.threadId, context: context)
+        let interface = mode.customChatContents is ChatCustomComposer ? nil : ChatInterfaceState.parse(state, in: chatInteraction.hiddenChatsFloor == nil ? chatInteraction.editPlace : nil, of: context.account.postbox)
         chatInteraction.update(animated: false) { current in
-            let present = current.updatedInterfaceState { interface ?? $0 }.withUpdatedContentSettings(context.contentSettings)
-            switch mode {
-            case .history, .thread, .preview:
-                let appeal = context.appConfiguration.getStringValue("freeze_appeal_url", orElse: "https://t.me/spambot").lowercased()
-                let name = appeal.components(separatedBy: "t.me/").dropFirst().first?.prefix { $0 == "_" || $0.isASCII && ($0.isLetter || $0.isNumber) }
-                return present.withUpdatedLimitConfiguration(data.limitsConfiguration)
-                    .withUpdatedFreezeAccount(context.appConfiguration.getGeneralValue("freeze_since_date", orElse: 0), appealAddress: name.flatMap { $0.isEmpty ? nil : String($0) })
-            default:
-                return present
-            }
+            let present = current.updatedInterfaceState { mode == .pinned ? $0 : interface ?? $0 }.withUpdatedContentSettings(context.contentSettings)
+            guard mode == .history || mode == .preview || mode.threadMode != nil else { return present }
+            let name = context.appConfiguration.getStringValue("freeze_appeal_url", orElse: "https://t.me/spambot").lowercased().components(separatedBy: "t.me/").dropFirst().first?.prefix { $0 == "_" || $0.isASCII && ($0.isLetter || $0.isNumber) }
+            return present.withUpdatedLimitConfiguration(data.limitsConfiguration)
+                .withUpdatedFreezeAccount(context.appConfiguration.getGeneralValue("freeze_since_date", orElse: 0), appealAddress: name.flatMap { $0.isEmpty ? nil : String($0) })
         }
     }
 
@@ -311,6 +319,6 @@ extension ChatController {
             }
         }
         guard let floor = chatInteraction.hiddenChatsFloor else { return result |> distinctUntilChanged }
-        return result |> map { $0?.message.map { hiddenChats.isVisibleWithoutHistory($0, floor: floor) } == true ? $0 : nil } |> distinctUntilChanged
+        return result |> map { $0?.message.map { hiddenChats.isVisibleWithoutHistory($0.id, timestamp: $0.timestamp, floor: floor) } == true ? $0 : nil } |> distinctUntilChanged
     }
 }

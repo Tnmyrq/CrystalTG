@@ -206,7 +206,7 @@ on auctionContinue(id) {
             checking = id
             try {
                 let prepared = await gifts.prepareUpgrade(auction.giftId)
-                if prepared { navigate.giftItem("preparedAuction", id) }
+                if prepared { navigate.giftItem("preparedAuction", id) } else { ui.info(l10n("UnknownError")) }
             } catch err {
                 if err != "cancelled" { ui.info(l10n("UnknownError")) }
             }
@@ -231,7 +231,7 @@ component FilterTabs() {
     HStack(spacing: 0) {
         ViewThatFits {
             FilterSegments(options: options, titles: titles, id: "filterTabs")
-            ScrollView(.horizontal) {
+            ScrollView(.horizontal, wheel: "pass") {
                 FilterSegments(options: options, titles: titles, id: "filterTabs.scroll")
             }
         }

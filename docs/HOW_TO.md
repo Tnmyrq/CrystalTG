@@ -114,6 +114,18 @@ Debt that existed when the rules arrived is listed in `tools/lint-deps.baseline.
 
 Read: [AGENTS.md](../AGENTS.md) "Dependencies". Prove: `python3 -B tools/lint-deps --ci` prints `deps ok` (CI runs the same command).
 
+## Remove Postbox from a package
+
+The app talks to our backend (`packages/TelegramCoreBackend`), the backend talks to `TelegramEngine` in TelegramCore, and only TelegramCore knows Postbox.
+
+1. `python3 -B tools/lint-postbox packages/<Name>` lists the files. Delete `import Postbox` where nothing needs it.
+2. Replace the names of Postbox types by TelegramCore's. `EnginePeer.Id`, `EngineMessage.Id`, `EngineMessage.Index` and `EngineMedia.Id` are the same types as `PeerId`, `MessageId`, `MessageIndex` and `MediaId`, so callers don't change. `EnginePeer`, `EngineMessage` and `EngineMedia` replace the protocols and classes `Peer`, `Message` and `Media`: change the function and all its callers, and don't wrap and unwrap (`_asPeer()`) at every step.
+3. Replace each `postbox.transaction`, `postbox.combinedView`, `PeerView`, `CachedPeerData` and `MediaBox` call by a function of `TelegramEngineBackend`. Search it first with `tools/tgdocs/tgdocs where`. If it is missing, add it there for all callers, written with `TelegramEngine`, never with `account.postbox`. If `TelegramEngine` lacks the read or write, say so in the task: it belongs in telegram-ios.
+4. Don't re-export Postbox, hide it behind a `typealias` or move the file to another package.
+5. A list or a chat must not get slower: no conversion of whole message lists on each update. Measure when you touch one.
+
+Prove: the package's tests, the pages it shows in the full app, `python3 -B tools/lint-postbox --ci`, then `--update-baseline`, which only lowers the numbers.
+
 ## Reach app-only code from a package (hooks and app actions)
 
 - **Hooks:** declare `public struct <Name>Hooks` with closures in the package and a static `install`/`shared`; install it in `packages/AppWiring`, so that it works on Linux and Windows too. When it names a package that does not compile for Linux yet, install it from `Telegram-Mac/packages-integration/hooks/<Name>HooksInstall.swift`, called at launch, and move it when that package does. `tgdocs where <Name>Hooks` shows the struct and its installer.
@@ -141,7 +153,7 @@ Use `tools/tgdocs/tgdocs module ChatUI` with the package name to find test class
 - Use `tools/tgtest FrozenAccountFlowTests` with the relevant Swift package test class. To run the whole package use `tools/tgtest --package packages/<Name>`.
 - For Xcode suites prepare the [native build inputs](../INSTALL.md) at the current pins. Run one suite at a time using the package test script, as in [ChatUI](START_HERE.md#proving-a-history-fix).
 - For the portable parser suites on Linux run `tools/test-linux-parsers`. On Windows run `python tools/test-linux-parsers`. To cover another suite add one entry to its `SUITES` list. Suites run optimized and one test at a time, because the parsers have time limits. A suite that is slow to build and has no time limits can set `"optimized": False`. `IsolatedProcessTests` starts real sandboxed helpers; on Windows run it from the logged-on desktop, because over SSH there is none and it skips.
-- To check that a package builds whole on Linux run `tools/test-linux-packages <Name>` with a Linux toolchain or a container in `--prefix`. When it builds, add it to `tools/test-linux-packages.json`; that list only grows. A package that needs the Telegram engine goes under `engine` there: set `TELEGRAM_ENGINE` as [the engine's README](../tools/engine/README.md#stage) says to build it. A package that is made for one system only stays in its list and is named with that system under `only`; the other system leaves it out. On a Mac `LOOM_PORTABLE=1 swift package --package-path packages/<Name> describe` shows the same targets as Linux.
+- To check that a package builds whole on Linux run `tools/test-linux-packages <Name>` with a Linux toolchain or a container in `--prefix`. The Rust bridge builds on the host by default. To build it inside the Linux prefix, also pass `--bridge-in-prefix` and provide Bash, Cargo, and the inputs for an offline Rust build there. When it builds, add it to `tools/test-linux-packages.json`; that list only grows. A package that needs the Telegram engine goes under `engine` there: set `TELEGRAM_ENGINE` as [the engine's README](../tools/engine/README.md#stage) says to build it. A package that is made for one system only stays in its list and is named with that system under `only`; the other system leaves it out. On a Mac `LOOM_PORTABLE=1 swift package --package-path packages/<Name> describe` shows the same targets as Linux.
 - `LiveCaptions` has a helper that needs the Rust library of `core-xprojects/tinyasr/build.sh`; without it Linux and Windows build only the client. Run `git submodule update --init submodules/tinyasr`, check out `submodules/telegram-ios` with `mtproto-engine` as for the [engine](../tools/engine/README.md#stage), because the script reads the Rust version there, and start the script, on Windows in Git Bash. If you built the package before, SwiftPM still leaves the helper out; run `swift package --package-path packages/LiveCaptions purge-cache` and touch its `Package.swift` then. With the library in place `tools/test-linux-parsers` needs `LOOM_PORTABLE=1`.
 - On Linux and Windows `OnDeviceSpeech` links the speech library once `core-xprojects/speech-native/speech-native/build.sh third-party/speech-native core-xprojects/speech-native/build` has run, which `packages/TelegramHost/build.py` does by itself; without it the package compiles without recognition. Its test with a public recording needs `en-ru-uk.tzf`, `silero_vad.onnx` and `tinylid.bin`, unpacked from the `models` folder of `submodules/tinyasr` (GPL-3.0-or-later), and `en-jfk.f32`, which is `samples/jfk.wav` of whisper.cpp as 16 kHz mono little-endian 32-bit floats without a header. Put them into a folder outside the checkout and name it in `ON_DEVICE_SPEECH_CORPUS`. The speech tests of `TelegramHost` read the same recording as `en-jfk.ogg`, made with `ffmpeg -i jfk.wav -c:a libopus en-jfk.ogg`. Without the variable or the recording the tests are skipped; with the recording but without a model they fail.
 - `MediaDecodeXPC` and `CallsMediaIsolation` have helpers that read films and sounds with our own FFmpeg. Build it once on Linux as in [Only FFmpeg](../core-xprojects/calls/README.md#only-ffmpeg); without it they have only the side of the app. `CallAudioService` and `CallVideoService` in `CallsMediaIsolation` need the whole [call library](../core-xprojects/calls/README.md): name its folder in `CLIENT_CALLS_LIBRARY`, which `packages/TelegramHost/build.py` does by itself.
@@ -243,6 +255,10 @@ The command line (`tools/tgdocs/tgdocs <command>`) gives the same answers; the s
 3. Run `tools/tgtest FrozenAccountFlowTests` with your test class. For markup alone use [live review](START_HERE.md#4-fixing-a-ui-bug).
 
 ## Profile scrolling or a slow screen
+
+| Workload | Command from the repository root |
+|---|---|
+| [Offline chat with live albums, reactions and counters](stress-chat.md) | `tools/stress-chat/stress-chat open --hard` |
 
 1. Measure in Release builds, never Debug, on an isolated run (`TG_ISOLATED_PROFILE=<name>`).
 2. Record a Time Profiler trace (`xcrun xctrace record --template 'Time Profiler' --output <scratchpad>/x.trace --attach <pid>`) and inspect what runs under `CA::Transaction::commit()`.

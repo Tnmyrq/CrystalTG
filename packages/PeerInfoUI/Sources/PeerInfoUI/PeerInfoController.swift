@@ -1,3 +1,4 @@
+import ChatModeTypes
 import ChatMessageContent
 import ChatCore
 import Strings
@@ -199,8 +200,8 @@ class PeerInfoArguments<Context: AccountContextProtocol> {
         pushLoomScreen("channel.discussion", state: ["peerId": .string(String(peerId.toInt64()))])
     }
 
-    func updateEditable(_ editable: Bool, peerView: PeerView, controller: PeerInfoSession<Context>) -> Bool { true }
-    func hasEdits(_ view: PeerView) -> Bool { false }
+    func updateEditable(_ editable: Bool, mainPeer: Peer?, cachedData: CachedPeerData?, controller: PeerInfoSession<Context>) -> Bool { true }
+    func hasEdits(mainPeer: Peer?, cachedData: CachedPeerData?) -> Bool { false }
     func dismissEdition() {}
 
     private let editRequest = MetaDisposable()
@@ -234,11 +235,11 @@ class PeerInfoArguments<Context: AccountContextProtocol> {
         pullNavigation().map { PeerInfoSession<Context>.push(navigation: $0, context: context, peerId: peerId) }
     }
 
-    func peerChat(_ peerId: PeerId, postId: MessageId? = nil) {
-        (LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64())), "additional": .bool(true)], native: ["focus": ChatFocusTarget(messageId: postId) as Any]) as? LoomScreenController).map(pushViewController)
+    func peerChat(_ peerId: PeerId, postId: MessageId? = nil, action: ChatInitialAction? = nil) {
+        (LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64())), "additional": .bool(true)], native: ["focus": ChatFocusTarget(messageId: postId) as Any, "action": action as Any]) as? LoomScreenController).map(pushViewController)
     }
 
-    func openPeer(_ peerId: PeerId, toChat: Bool, postId: MessageId? = nil) { if toChat { peerChat(peerId, postId: postId) } else { peerInfo(peerId) } }
+    func openPeer(_ peerId: PeerId, toChat: Bool, postId: MessageId? = nil, action: ChatInitialAction? = nil) { if toChat { peerChat(peerId, postId: postId, action: action) } else { peerInfo(peerId) } }
 
     func searchChat() {
         if let navigation = pullNavigation(), isChat(navigation.previousController, with: peerId) {
@@ -258,7 +259,7 @@ class PeerInfoArguments<Context: AccountContextProtocol> {
     }
 
     func toggleNotifications(_ currentlyMuted: Bool) {
-        toggleNotificationsDisposable.set(context.engine.peers.togglePeerMuted(peerId: effectivePeerId, threadId: nil).start())
+        toggleNotificationsDisposable.set(PeerMuteRules.toggle(context.engine, peerId: effectivePeerId, threadId: (state as? TopicInfoState)?.threadId).start())
         notice("muted", [.bool(!currentlyMuted)])
     }
 
@@ -270,9 +271,8 @@ class PeerInfoArguments<Context: AccountContextProtocol> {
         let context = self.context
         let peerId = self.peerId
         let isEditing = (state as? PeerInfoManagedState)?.editingState != nil || force
-        let signal = context.engine.profilePeerView(peerId) |> take(1) |> mapToSignal { view -> Signal<Bool, NoError> in
-            let mainPeer = peerViewMainPeer(view)
-            let isCreatorDelete = isEditing && mainPeer?.groupAccess.isCreator == true
+        let signal = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.MainPeer(id: peerId)) |> mapToSignal { mainPeer -> Signal<Bool, NoError> in
+            let isCreatorDelete = isEditing && mainPeer?._asPeer().groupAccess.isCreator == true
             return removeChatInteractively(context: context, peerId: peerId, deleteGroup: isCreatorDelete, forceRemoveGlobally: isCreatorDelete)
         } |> deliverOnMainQueue
         deleteDisposable.set(signal.start(next: { [weak self] result in
@@ -356,9 +356,7 @@ fileprivate func prepareEntries(from: [AppearanceWrapperEntry<PeerInfoEntry>]?, 
 
 final class PeerInfoView<Context: AccountContextProtocol> {
     weak var page: LoomScreenController?
-    private let initialFrame: NSRect
-    private var frame: NSRect { page?.bounds ?? initialFrame }
-    private var bounds: NSRect { frame.size.bounds }
+    private let initialSize: NSSize
     var window: PlatformWindow? { page?.window }
     private var barSlots = NavigationBarSlots()
 
@@ -380,24 +378,21 @@ final class PeerInfoView<Context: AccountContextProtocol> {
     private var navigationHeaderHeight: CGFloat = 0
     private var navigationOverflow: CGFloat = 0
     init(frame frameRect: NSRect, environment: LoomUIEnvironment? = nil) {
-        initialFrame = frameRect
+        initialSize = frameRect.size
         profileBackdrop = PeerInfoBackdrop(frame: frameRect.size.bounds, environment: environment)
         pushBackdrop = PeerInfoBackdrop(frame: .zero, environment: environment)
         list = PeerInfoLoomPage(frame: frameRect.size.bounds)
         list.profileOwner = self
         profileBackdrop.screen?.view.layer?.masksToBounds = true
         pushBackdrop.screen?.view.alphaValue = 0
-        navigationBar.runtime.set("surface", .bool(false))
+        navigationBar.set("surface", .bool(false))
     }
 
     func attach(to page: LoomScreenController) {
         self.page = page
-        page.loomView?.onWindowChange = { [weak self] _ in
-            guard let self else { return }
-            self.updateLayout(size: self.bounds.size)
-        }
+        page.loomView?.onWindowChange = { [weak self] _ in self?.updateLayout() }
         page.set("barKey", .string("profile:bar"))
-        updateLayout(size: bounds.size)
+        updateLayout()
     }
 
     func slot(_ key: String) -> LoomNativeControl? {
@@ -425,8 +420,8 @@ final class PeerInfoView<Context: AccountContextProtocol> {
             profileCardAppearance = nil
         }
         let hasColor = profileCardAppearance != nil
-        guard let runtime = profileBackdrop.screen?.view.runtime, runtime.handle("cover", [.bool(hasColor), .bool(editingContact)]),
-              case let .record(decor)? = runtime.value(of: "decor") else { return }
+        guard let pageClient = profileBackdrop.screen?.view, pageClient.dispatch("cover", [.bool(hasColor), .bool(editingContact)]),
+              case let .record(decor)? = pageClient.value(of: "decor") else { return }
         page?.set("backdrop", .bool(hasColor))
         showsProfilePattern = decor["pattern"]?.isTruthy == true
         updateProfileCover()
@@ -441,8 +436,8 @@ final class PeerInfoView<Context: AccountContextProtocol> {
 
     func setProfileMusicLighting(night: Double, scene: LoomRecord) {
         let available = night > 0 && showsProfilePattern && LoomShaders.isAvailable
-        guard let local = profileBackdrop.screen?.view, local.runtime.handle("music", [.double(night), .bool(available)]),
-              case let .record(light)? = local.runtime.value(of: "light") else { return }
+        guard let local = profileBackdrop.screen?.view, local.dispatch("music", [.double(night), .bool(available)]),
+              case let .record(light)? = local.value(of: "light") else { return }
         hasProfileLighting = light["active"]?.isTruthy == true
         let amount = Value.double(hasProfileLighting ? Double(light.dimension("amount")) : 0)
         local.handle("club", [.record(scene), amount, .double(0), .double(0)])
@@ -466,23 +461,22 @@ final class PeerInfoView<Context: AccountContextProtocol> {
     func profileColor(at y: CGFloat) -> PlatformColor? { profileCardAppearance.map { _ in profileBackdrop.profileGradientColor(at: y) } }
 
     private func updateProfileCover() {
-        list.setProfileCover(stops: profileCardAppearance.map { _ in profileBackdrop.hexStops }, outerSize: bounds.size,
+        list.setProfileCover(stops: profileCardAppearance.map { _ in profileBackdrop.hexStops }, outerSize: page?.bounds.size ?? initialSize,
                              pattern: showsProfilePattern, nativeLighting: hasProfileLighting)
     }
 
-    func updateLayout(size: NSSize) {
+    func updateLayout() {
         guard let page else { return }
         let reserved = ChatComponentsHooks.detachedWindowReservedWidth(window) - 12
         page.handle("layout", [cardInset, navigationHeaderHeight, navigationOverflow, reserved, Self.navigationHeight].map { .double(Double($0)) } + [.bool(page.navigationController?.hidesBarChrome(of: page) == true)])
-        guard case let .record(geometry)? = page.loomView?.runtime.value(of: "geometry") else { return }
-        func number(_ key: String) -> CGFloat { CGFloat(geometry[key]?.asDouble ?? 0) }
-        let navigationFrame = NSMakeRect(number("x"), number("y"), number("w"), number("h"))
-        navigationBar.frame = navigationFrame
-        for key in ["w", "barW"] { navigationBar.runtime.set(key, .double(navigationFrame.width)) }
-        for key in ["h", "barH"] { navigationBar.runtime.set(key, .double(navigationFrame.height)) }
+        guard case let .record(geometry)? = page.loomView?.value(of: "geometry"), geometry["w"] != nil else { return }
+        navigationBar.frame = NSMakeRect(geometry.dimension("x"), geometry.dimension("y"), geometry.dimension("w"), geometry.dimension("h"))
+        for key in ["w", "barW"] { navigationBar.set(key, .double(navigationBar.frame.width)) }
+        for key in ["h", "barH"] { navigationBar.set(key, .double(navigationBar.frame.height)) }
+        navigationBar.updateNow()
         updateProfileCover()
         updateNavigationBackdrop()
-        updateBotProfileWidgetViewport(height: number("contentH"))
+        updateBotProfileWidgetViewport(height: geometry.dimension("contentH"))
         layoutProfileIdentity()
         if bodyCardAppearance != nil { updateProfileCards() }
     }
@@ -499,7 +493,7 @@ final class PeerInfoView<Context: AccountContextProtocol> {
     @discardableResult
     fileprivate func layoutProfileIdentity() -> Bool {
         guard let item = profileIdentityItem, item.scrollHost === list, item.canPinProfileIdentity else {
-            _ = page?.loomView?.runtime.handle("clearIdentity", [])
+            page?.loomView?.dispatch("clearIdentity", [])
             list.clearPinnedHeaderIdentity()
             return false
         }
@@ -511,10 +505,10 @@ final class PeerInfoView<Context: AccountContextProtocol> {
         }
         let paneTop = pane.map { list.rectOf(item: $0).minY - list.liveDocumentOffset.y }
         let animated = window != nil && !Platform.current.accessibility.reduceMotion
-        guard let runtime = page?.loomView?.runtime, runtime.handle("placeIdentity", [
+        guard let pageClient = page?.loomView, pageClient.dispatch("placeIdentity", [
             .double(listFrame.midX), .double(navigation.minX), navigationBar.frame(ofElement: "navigation.back").map { .double($0.maxX) } ?? .null,
             .double(navigationBar.actionsLeadingEdge ?? navigation.width), paneTop.map { .double($0) } ?? .null, .bool(animated)
-        ]), case let .record(identity)? = runtime.value(of: "identity") else { return false }
+        ]), case let .record(identity)? = pageClient.value(of: "identity") else { return false }
         return list.placePinnedHeaderIdentity(
             item, top: rowTop,
             navigation: navigation.offsetBy(dx: -listFrame.minX, dy: -listFrame.minY),
@@ -525,9 +519,9 @@ final class PeerInfoView<Context: AccountContextProtocol> {
     }
 
     private func updateNavigationBackdrop() {
-        guard let runtime = page?.loomView?.runtime, case let .record(geometry)? = runtime.value(of: "geometry"), let cover = geometry["cover"] else { return }
-        guard cover.isTruthy, runtime.handle("navigationEffect", [cover, .bool(Platform.current.glass.blurEnabled)]),
-              case let .record(edge)? = runtime.value(of: "edge") else { return list.setNavigationCover(cover) }
+        guard let pageClient = page?.loomView, case let .record(geometry)? = pageClient.value(of: "geometry"), let cover = geometry["cover"] else { return }
+        guard cover.isTruthy, pageClient.dispatch("navigationEffect", [cover, .bool(Platform.current.glass.blurEnabled)]),
+              case let .record(edge)? = pageClient.value(of: "edge") else { return list.setNavigationCover(cover) }
         let background = Value.string(PeerInfoLoomRowsItem.hex(profileColor(at: geometry.dimension("sampleY")) ?? theme.colors.listBackground))
         list.setNavigationCover(cover, edge: edge, background: background)
     }
@@ -547,25 +541,19 @@ final class PeerInfoView<Context: AccountContextProtocol> {
                 motion.mirrorKeyframes(of: "page.card-corner", onto: listView)
             }
         }
-        updateLayout(size: frame.size)
+        updateLayout()
     }
 
     func updateBotProfileWidgetViewport(height: CGFloat) {
         guard cardInset > 0, height > 0 else { return }
-        list.enumerateItems { item in
-            if let item = item as? PeerInfoBotProfileWidgetRow {
-                item.updateViewport(height: height)
-                return false
-            }
-            return true
-        }
+        list.firstRowValue { $0 as? PeerInfoBotProfileWidgetRow }?.updateViewport(height: height)
     }
 
     func updateNavigationOverflow(_ overflow: CGFloat, headerHeight: CGFloat) {
         guard navigationOverflow != overflow || navigationHeaderHeight != headerHeight else { return }
         navigationHeaderHeight = headerHeight
         navigationOverflow = overflow
-        updateLayout(size: frame.size)
+        updateLayout()
     }
 
     var hasProfileIdentity: Bool { profileIdentityItem != nil }
@@ -583,9 +571,9 @@ final class PeerInfoView<Context: AccountContextProtocol> {
 
     fileprivate func updateScrollState(_ state: PeerInfoSession<Context>.ScrollState, expandedPhotoScroll: CGFloat = 0, animated: Bool) {
         let alpha: Value = profileIdentityItem == nil ? .null : .double(list.navigationBackdropAlpha)
-        guard let runtime = page?.loomView?.runtime, runtime.handle("scrollBackdrop", [
+        guard let pageClient = page?.loomView, pageClient.dispatch("scrollBackdrop", [
             alpha, .bool(state == .pageIn), .double(expandedPhotoScroll), .bool(animated)
-        ]), case let .record(shade)? = runtime.value(of: "shade") else { return }
+        ]), case let .record(shade)? = pageClient.value(of: "shade") else { return }
         if shade["refresh"]?.isTruthy == true { updateNavigationBackdrop() }
         list.setNavigationShade(.record(shade))
     }
@@ -652,7 +640,7 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
                 self.attach()
             case "resize":
                 guard self.attached else { return }
-                self.surface.updateLayout(size: page.bounds.size)
+                self.surface.updateLayout()
                 self.updateProfileAppearance()
             case "closeSidebar": self.sidebarClose?()
             case "prepare": self.viewWillAppear()
@@ -769,7 +757,7 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
     }
 
     func syncProfileNavigationBar() {
-        guard let page, isLoaded(), let runtime = page.loomView?.runtime else { return }
+        guard let page, isLoaded(), let pageClient = page.loomView else { return }
         let source = navigationBarSource
         let child = source.map { controller in
             Value.record([
@@ -782,11 +770,11 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
         let compact = LoomSkinHost.token("profileMediaList", screen: "peerinfo.root") == 1
         let chat = threadInfo == nil && ((peer as? TelegramChannel)?.isMonoForum == false || peer is TelegramGroup)
         let headerActions = compact && chat && state != .Edit && sidebarClose == nil
-        guard runtime.handle("controls", [.bool(state == .Edit), .bool(editable && !headerActions), .bool(botProfileHasWidget), compact && chat ? .string(peer.isChannel ? "channel" : "group") : .null]),
-              runtime.handle("navigationBar", [
+        guard pageClient.dispatch("controls", [.bool(state == .Edit), .bool(editable && !headerActions), .bool(botProfileHasWidget), compact && chat ? .string(peer.isChannel ? "channel" : "group") : .null]),
+              pageClient.dispatch("navigationBar", [
                 .string(page.navigationBackKind), .string(page.navigationBackLabel), .string(page.barTitle ?? ""), .string(page.barStatus ?? ""),
                 child ?? .null, .bool(pill != nil), .bool(mediaController?.isProfileBlockVisible == true), .bool(surface.hasProfileIdentity)
-              ]), case let .record(navigation)? = runtime.value(of: "navigation"), let bar = navigation["bar"] else { return }
+              ]), case let .record(navigation)? = pageClient.value(of: "navigation"), let bar = navigation["bar"] else { return }
         var slots = NavigationBarSlots()
         slots.trailing = source?.barSlots.trailing
         switch navigation["center"]?.asString {
@@ -818,14 +806,14 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
             if initialState == .Edit { controller.state = .Edit }
             return
         }
-        _ = origin.preservingPresentation(context.engine.profilePeerView(peerId) |> take(1) |> deliverOnMainQueue).start(next: { view in
-            guard let mainPeer = peerViewMainPeer(view) else { return }
-            let peer: Peer
-            if let channel = mainPeer as? TelegramChannel, channel.isMonoForum, !channel.groupAccess.canManageDirect {
-                guard let broadcast = peerViewMonoforumMainPeer(view) else { return }
-                peer = broadcast
-            } else { peer = (view.peers[view.peerId] as? TelegramSecretChat) ?? mainPeer }
-            guard peer.restrictionText(context.contentSettings) == nil else { return }
+        let opened = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId), TelegramEngine.EngineData.Item.Peer.MainPeer(id: peerId)) |> mapToSignal { own, main -> Signal<Peer?, NoError> in
+            guard let mainPeer = main?._asPeer() else { return .single(nil) }
+            guard let channel = mainPeer as? TelegramChannel, channel.isMonoForum, !channel.groupAccess.canManageDirect else { return .single((own?._asPeer() as? TelegramSecretChat) ?? mainPeer) }
+            guard let broadcastId = channel.linkedMonoforumId else { return .single(nil) }
+            return context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: broadcastId)) |> map { $0?._asPeer() }
+        }
+        _ = origin.preservingPresentation(opened |> deliverOnMainQueue).start(next: { peer in
+            guard let peer, peer.restrictionText(context.contentSettings) == nil else { return }
             let resolvedOrigin = origin.restricting(peerId: peer.id)
             let lifetime = resolvedOrigin.beginPresentation()
             defer { lifetime.end() }
@@ -1009,7 +997,7 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
 
     private func viewWillAppear() {
         _userArguments?.setEmojiPermissionRequestsActive(true)
-        LoomShareArtwork.preload(context.engine, peer: peer)
+        LoomShareArtwork.preload(context.engine, peer: EnginePeer(peer))
         if !pushedManagement && initialState == .Edit && state != .Edit { update(with: initialState) }
     }
 
@@ -1070,7 +1058,7 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
         let expandedPhoto = view.list.firstRow(of: PeerInfoProfileHeader<Context>.self)?.isAvatarExpanded == true
         let sample = view.profileColor(at: view.navigationBar.frame.midY)?.sRGB
         guard expandedPhoto != navigationPhoto || sample != navigationSample else { return }
-        guard page?.loomView?.runtime.handle("glassTint", [.bool(expandedPhoto), sample.map(PeerInfoHeaderInk.rgba) ?? .null]) == true else { return }
+        guard page?.loomView?.dispatch("glassTint", [.bool(expandedPhoto), sample.map(PeerInfoHeaderInk.rgba) ?? .null]) == true else { return }
         navigationSample = sample
         navigationPhoto = expandedPhoto
         syncProfileNavigationBar()
@@ -1128,7 +1116,7 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
         surface.navigationBar.onEmit = { [weak self] name, args in
             if name == "navigationBack" { self?.page?.executeReturn() }
             guard let self, name == "navigationAction", let id = args.first?.asString else { return }
-            if let source = self.navigationBarSource { source.performNavigationBarAction(id) } else { self.page?.handle("action", [.string(id)]) }
+            if let source = self.navigationBarSource { self.surface.navigationBar.performHeaderAction(id, navigation: true) { source.performNavigationBarAction(id) } } else { self.page?.handle("action", [.string(id)]) }
         }
         argumentsAction.add(appearanceSignal.start(next: { [weak self] _ in
             self?.surface.navigationBar.update(context: NavigationBarStyle.context())
@@ -1137,6 +1125,10 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
         syncProfileNavigationBar()
 
         _userArguments.openedFromChat = isChat(navigationController?.controller, with: peerId)
+        argumentsAction.add((context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.BusinessHours(id: peerId)) |> map { $0 != nil }
+            |> distinctUntilChanged |> mapToSignal { $0 ? clockMinutes() : .complete() } |> deliverOnMainQueue).start(next: { [weak self] minute in
+                self?._userArguments.updateState { $0.businessHoursMinute = minute }
+            }))
         surface.updateScrollState(scrollState, animated: false)
         if threadInfo == nil, state == .Normal { requestUpdateCenterBar() }
         page?.clipsContent = false
@@ -1299,9 +1291,9 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
             if state == .Edit {
                 guard !arguments.isLoomEditSaving else { return }
                 arguments.beginLoomEditSession()
-                self.page?.unsavedInput = { [weak self, weak arguments] in self?.peerView.with { $0 }.flatMap { arguments?.hasEdits($0) } == true }
+                self.page?.unsavedInput = { [weak self, weak arguments] in self?.peerView.with { $0 }.flatMap { arguments?.hasEdits(mainPeer: peerViewMainPeer($0), cachedData: $0.cachedData) } == true }
             }
-            let updateState = arguments.updateEditable(state == .Edit, peerView: peerView, controller: self)
+            let updateState = arguments.updateEditable(state == .Edit, mainPeer: peerViewMainPeer(peerView), cachedData: peerView.cachedData, controller: self)
             let table = self.surface.list
             if !updateState, state == .Normal, let item = self.loomEditItem(session: arguments.loomEditSession), item.requiredField != nil {
                 item.editSession?.needsValidationShake = true
@@ -1333,7 +1325,7 @@ public final class PeerInfoSession<Context: AccountContextProtocol>: LoomPageBac
             DispatchQueue.main.async { [weak self, weak arguments] in
                 guard let self, let arguments, let submission = arguments.loomEditSession(matching: id),
                       submission.finishSubmission() else { return }
-                guard self.canEditProfile, self.pushedManagement || self.state == .Normal, self.peerView.with({ $0 }).map(arguments.hasEdits) == true else { return arguments.updateInfoState { $0 } }
+                guard self.canEditProfile, self.pushedManagement || self.state == .Normal, self.peerView.with({ $0 }).map({ arguments.hasEdits(mainPeer: peerViewMainPeer($0), cachedData: $0.cachedData) }) == true else { return arguments.updateInfoState { $0 } }
                 arguments.beginLoomEditSession()
                 if let focusedField, let origin = submission.focusOriginAfterRelease {
                     self.loomEditFocusToRestore = (arguments, arguments.loomEditSession, focusedField, origin)
@@ -1388,22 +1380,14 @@ enum PeerInfoBirthdayFlight {
     static let source = LoomScreenSource.bundled(id: "peer.info.birthday", bundle: .module)
     private static let digitSize: CGFloat = 80
 
-    private final class Digit: LoomLayerProvider {
-        let sticker: InlineStickerItemLayer
-        var nativeContent: LoomHostLayer { sticker }
-
-        init(account: Account, file: TelegramMediaFile) {
-            sticker = InlineStickerItemLayer(account: account, file: file, size: NSMakeSize(PeerInfoBirthdayFlight.digitSize, PeerInfoBirthdayFlight.digitSize))
-        }
-
-        func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {}
-    }
-
     static func present(digits files: [TelegramMediaFile], account: Account, from row: LoomView, over presenter: LoomView) {
         guard !files.isEmpty, let window = presenter.window, let document = try? source.bundledDocument() else { return }
         let ids = files.indices.map { "birthday:digit:\($0)" }
-        let digits = Dictionary(uniqueKeysWithValues: zip(ids, files.map { Digit(account: account, file: $0) }))
-        guard let overlay = presenter.presentWindowOverlay(document, layers: { digits[$0.style.image] }) else { return }
+        let digits = Dictionary(uniqueKeysWithValues: zip(ids, files.map { file in
+            let sticker = InlineStickerItemLayer(account: account, file: file, size: NSMakeSize(digitSize, digitSize))
+            return (sticker: sticker, layer: LoomHostedArtwork(sticker, playsMedia: false))
+        }))
+        guard let overlay = presenter.presentWindowOverlay(document, layers: { digits[$0.style.image]?.layer }) else { return }
         for digit in digits.values {
             digit.sticker.superview = overlay.view
             digit.sticker.isPlayable = true
@@ -1422,3 +1406,13 @@ enum PeerInfoBirthdayFlight {
 
 func isChat(_ screen: LoomScreenHost?, with peerId: PeerId) -> Bool { chatSession(screen).map { $0.chatLocation.peerId == peerId && $0.chatLocation.threadId == nil } ?? false }
 func openChatSearch(_ screen: LoomScreenHost?) { chatSession(screen)?.chatInteraction.update { $0.updatedSearchMode(.init(inSearch: true)) } }
+
+func clockMinutes(every interval: Double = 5, now: @escaping () -> Date = Date.init) -> Signal<Int, NoError> {
+    return Signal<Int, NoError> { subscriber in
+        let tick = { subscriber.putNext(Int(now().timeIntervalSince1970 / 60)) }
+        tick()
+        let timer = SwiftSignalKit.Timer(timeout: interval, repeat: true, completion: tick, queue: .mainQueue())
+        timer.start()
+        return ActionDisposable { timer.invalidate() }
+    } |> distinctUntilChanged
+}

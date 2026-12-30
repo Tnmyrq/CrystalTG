@@ -1,25 +1,27 @@
 import Foundation
-import BuildConfig
 import ChatModeTypes
-import ColorPalette
-import InAppSettings
 import InputView
-import FoundationUtils
-import Postbox
 import SwiftSignalKit
-import TelegramContext
 import TelegramCore
-import TelegramTheme
+import AccountTestSupport
+import LoomCore
+import LoomTelegramAPI
+import NetworkPrimitives
+import PlatformServices
+import TelegramEngineBackend
 import XCTest
 @testable import FeatureScreensUI
 
-final class ShareBehaviorTests: XCTestCase {
-    private let context = FeatureTestAccountContext()
+final class ShareBehaviorTests: OfflinePageTestCase {
+
+    private func shareMessage(_ peer: EnginePeer, text: String, media: [EngineMedia] = []) -> EngineMessage {
+        EngineMessage(stableId: 1, stableVersion: 0, id: EngineMessage.Id(peerId: peer.id, namespace: Namespaces.Message.Cloud, id: 42), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 0, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: peer, text: text, attributes: [], media: media, peers: [peer.id: peer], associatedMessages: [:], associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+    }
 
     func testDeliveryStatusFirstResultAndAITargets() {
         let p = testPeerId(Namespaces.Peer.CloudUser, 10)
-        let m1 = MessageId(peerId: p, namespace: Namespaces.Message.Cloud, id: 1), m2 = MessageId(peerId: p, namespace: Namespaces.Message.Cloud, id: 2)
-        for (exp, res, status) in [(0, [], .notAttempted), (1, nil, .unknown), (2, [m1], .unknown), (2, [m1, m2], .accepted), (2, [m1, nil], .partial), (2, [nil, nil], .rejected)] as [(Int, [MessageId?]?, ShareDeliveryStatus)] {
+        let m1 = EngineMessage.Id(peerId: p, namespace: Namespaces.Message.Cloud, id: 1), m2 = EngineMessage.Id(peerId: p, namespace: Namespaces.Message.Cloud, id: 2)
+        for (exp, res, status) in [(0, [], .notAttempted), (1, nil, .unknown), (2, [m1], .unknown), (2, [m1, m2], .accepted), (2, [m1, nil], .partial), (2, [nil, nil], .rejected)] as [(Int, [EngineMessage.Id?]?, ShareDeliveryStatus)] {
             XCTAssertEqual(ShareDeliveryPart(expectedCount: exp, result: res).status, status)
         }
         let acc = ShareDeliveryPart(expectedCount: 1, result: [m1]), rej = ShareDeliveryPart(expectedCount: 1, result: [nil]), unk = ShareDeliveryPart(expectedCount: 1, result: nil), na = ShareDeliveryPart(expectedCount: 0, result: [])
@@ -34,7 +36,7 @@ final class ShareBehaviorTests: XCTestCase {
         let d1 = shareFirstResult(Signal<Int, String>.complete(), or: 99).start(next: { values.append($0) }, completed: { _ = shareFirstResult(Signal<Int, String>.single(7), or: 99).start(next: { values.append($0) }, completed: { exp.fulfill() }) })
         wait(for: [exp], timeout: 1.0); d1.dispose(); XCTAssertEqual(values, [99, 7])
 
-        let u1 = testUser(10, first: "Alpha"), u2 = testUser(20, first: "Beta")
+        let u1 = EnginePeer.user(testUser(10, first: "Alpha")), u2 = EnginePeer.user(testUser(20, first: "Beta"))
         let t1 = ShareAITarget(id: 2, title: "Alpha Bot", status: "ready", peer: u1, date: 100), t2 = ShareAITarget(id: 1, title: "Beta Helper", status: "ready", peer: u2, date: 100), t3 = ShareAITarget(id: 3, title: "alpha recent", status: "ready", peer: u1, date: 200)
         XCTAssertTrue(t1 == ShareAITarget(id: 2, title: "Alpha Bot", status: "ready", peer: u1, date: 100) && t1 != t2 && ShareAITargets.isFolder(ShareAITargets.folder) && !ShareAITargets.isFolder(.allChats))
         XCTAssertTrue(ShareAITargets.tabs([ShareAITargets.folder], hasTargets: false).isEmpty && ShareAITargets.tabs([], hasTargets: true) == [.allChats, ShareAITargets.folder] && ShareAITargets.tabs([.allChats, ShareAITargets.folder], hasTargets: true) == [.allChats, ShareAITargets.folder])
@@ -125,13 +127,13 @@ final class ShareBehaviorTests: XCTestCase {
 
         let contact = ShareContactObject(context, user: u), media = contact.media as? TelegramMediaContact
         XCTAssertTrue(contact.messagesCount == 1 && media?.firstName == "Alice" && media?.lastName == "Smith" && media?.phoneNumber == "+123")
-        let story = ShareStoryObject(context, media: TelegramMediaStory(storyId: StoryId(peerId: u.id, id: 1), isMention: false), hasLink: true, storyId: StoryId(peerId: u.id, id: 1), additionTopItems: nil, repostAction: {})
+        let story = ShareStoryObject(context, media: TelegramMediaStory(storyId: EngineStoryId(peerId: u.id, id: 1), isMention: false), hasLink: true, storyId: EngineStoryId(peerId: u.id, id: 1), additionTopItems: nil, repostAction: {})
         XCTAssertTrue(story.hasLink && !story.possibilityPerformTo(sc) && story.possibilityPerformTo(u))
 
-        let msg = Message(stableId: 1, stableVersion: 0, id: MessageId(peerId: broadcast.id, namespace: Namespaces.Message.Cloud, id: 42), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 0, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: broadcast, text: "hi", attributes: [], media: [], peers: SimpleDictionary([broadcast.id: broadcast]), associatedMessages: SimpleDictionary(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+        let msg = shareMessage(.channel(broadcast), text: "hi")._asMessage()
         let msgObj = ShareMessageObject(context, msg), replyObj = ReplyForwardMessageObject(context, message: msg, subject: EngineMessageReplySubject(messageId: msg.id, quote: nil, innerSubject: nil))
         XCTAssertTrue(msgObj.link == "https://t.me/news/42" && msgObj.hasLink && msgObj.messagesCount == 1 && shareAIContent(msgObj) == .messages([msg.id]))
-        XCTAssertTrue(!replyObj.multipleSelection && replyObj.messagesCount == 1 && !replyObj.possibilityPerformTo(sc) && replyObj.possibilityPerformTo(u))
+        XCTAssertTrue(!replyObj.multipleSelection && !replyObj.mutableSelection && replyObj.messagesCount == 1 && !replyObj.possibilityPerformTo(sc) && replyObj.possibilityPerformTo(u))
     }
 
     func testChatsAreOfferedByWhatTheyAccept() {
@@ -140,16 +142,84 @@ final class ShareBehaviorTests: XCTestCase {
             return banned.filter { share.possibilityPerformTo(testChannel(6, broadcast: false, banned: $0.1)) }.map(\.0)
         }
         let user = testUser(2, first: "Alice"), subject = { EngineMessageReplySubject(messageId: $0, quote: nil, innerSubject: nil) }
-        let photo = TelegramMediaImage(imageId: MediaId(namespace: 0, id: 1), representations: [], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
-        let story = TelegramMediaStory(storyId: StoryId(peerId: user.id, id: 1), isMention: false), checklist = TelegramMediaTodo(flags: [], text: "List", textEntities: [], items: [])
-        func message(_ media: [Media]) -> Message {
-            Message(stableId: 1, stableVersion: 0, id: MessageId(peerId: user.id, namespace: Namespaces.Message.Cloud, id: 42), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 0, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: user, text: "", attributes: [], media: media, peers: SimpleDictionary([user.id: user]), associatedMessages: SimpleDictionary(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+        let photo = TelegramMediaImage(imageId: EngineMedia.Id(namespace: 0, id: 1), representations: [], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+        let story = TelegramMediaStory(storyId: EngineStoryId(peerId: user.id, id: 1), isMention: false), checklist = TelegramMediaTodo(flags: [], text: "List", textEntities: [], items: [])
+        for (media, chats) in [([.image(photo)], ["videos", "polls", "text"]), ([.story(story)], ["polls", "text"]), ([.todo(checklist)], ["photos", "videos", "text"]), ([], ["photos", "videos", "polls"])] as [([EngineMedia], [String])] {
+            let message = shareMessage(.user(user), text: "", media: media)._asMessage()
+            XCTAssertEqual(offered(ShareMessageObject(context, message)), chats)
+            XCTAssertEqual(offered(ReplyForwardMessageObject(context, message: message, subject: subject(message.id))), ["photos", "videos", "polls", "text"])
         }
-        for (media, chats) in [([photo], ["videos", "polls", "text"]), ([story], ["polls", "text"]), ([checklist], ["photos", "videos", "text"]), ([], ["photos", "videos", "polls"])] as [([Media], [String])] {
-            XCTAssertEqual(offered(ShareMessageObject(context, message(media))), chats)
-            XCTAssertEqual(offered(ReplyForwardMessageObject(context, message: message(media), subject: subject(message(media).id))), ["photos", "videos", "polls", "text"])
-        }
-        XCTAssertEqual(offered(ShareStoryObject(context, media: story, hasLink: true, storyId: StoryId(peerId: user.id, id: 1), additionTopItems: nil, repostAction: {})), ["polls", "text"])
+        XCTAssertEqual(offered(ShareStoryObject(context, media: story, hasLink: true, storyId: EngineStoryId(peerId: user.id, id: 1), additionTopItems: nil, repostAction: {})), ["polls", "text"])
         XCTAssertEqual(offered(ShareContactObject(context, user: user)), ["photos", "videos", "polls"])
+    }
+
+    func testCopyLinkReportsOnlyAfterALinkIsInTheClipboard() throws {
+        func tlString(_ s: String) -> Data {
+            let u = Array(s.utf8)
+            return Data([UInt8(u.count)] + u + [UInt8](repeating: 0, count: (4 - ((1 + u.count) % 4)) % 4))
+        }
+        final class LinkServer: OfflineServer {
+            let pending = Atomic<[NetworkEngineRequest]>(value: []), cancelled = Atomic<Int>(value: 0)
+            override func add(_ request: NetworkEngineRequest) -> Disposable {
+                guard [words(2072899360), words(-432034325)].contains(where: { request.payload.range(of: $0) != nil }) else { return EmptyDisposable }
+                _ = pending.modify { $0 + [request] }
+                return ActionDisposable { [cancelled] in _ = cancelled.modify { $0 + 1 } }
+            }
+            func next() -> NetworkEngineRequest? {
+                var first: NetworkEngineRequest?
+                _ = pending.modify { first = $0.first; return Array($0.dropFirst()) }
+                return first
+            }
+        }
+        let server = LinkServer(), board = MemoryPasteboard(), previous = Platform.current
+        Platform.install(Platform.headless(pasteboard: board))
+        defer { Platform.install(previous) }
+        let user = testUser(2, accessHash: .personal(1)), channel = testChannel(4, accessHash: .personal(2), broadcast: true, username: "news")
+        try open(server) { $0.updatePeersInternal([testUser(1), user, channel], update: { _, u in u }) }
+        let backend = LoomAppDataAccountBackend(engine: context.engine, hooks: LoomAppDataAccountHooks(visibility: .complete()))
+        let info = NetworkEngineResponseInfo(timestamp: 0, networkType: 0, duration: 0)
+        var hosts: [ShareHost] = []
+        defer { hosts.removeAll() }
+        func copy(_ share: ShareObject) throws -> (ShareHost, () -> [Bool]) {
+            board.clearContents()
+            let host = ShareHost(share: share, presentation: nil, origin: shareAnalyticsContext(context), completion: nil, resultCompletion: nil, forwardJourney: nil, shareJourney: nil)
+            hosts.append(host)
+            var replies: [Bool] = []
+            XCTAssertTrue(host.perform(try XCTUnwrap(LoomActionRequest(.shareCopyLink, ["linkCopied"])), LoomCall { if $0 == "linkCopied", case let .bool(ok)? = $1.first { replies.append(ok) } }, backend))
+            return (host, { replies })
+        }
+        let story = ShareStoryObject(context, media: TelegramMediaStory(storyId: EngineStoryId(peerId: user.id, id: 7), isMention: false), hasLink: true, storyId: EngineStoryId(peerId: user.id, id: 7), additionTopItems: nil, repostAction: {})
+        let msg = shareMessage(.channel(channel), text: "hi")._asMessage()
+        let msgShare = ShareMessageObject(context, msg)
+        var copiedCallbacks = 0
+        msgShare.onCopyLink = { copiedCallbacks += 1 }
+        enum Reply { case immediate, fail, ok(Data), close }
+        let cases: [(ShareObject, Reply, [Bool], String?)] = [
+            (story, .fail, [false], nil),
+            (story, .ok(words(1070138683) + tlString("https://t.me/alice/s/7")), [true], "https://t.me/alice/s/7"),
+            (story, .close, [], nil),
+            (msgShare, .ok(words(1571494644) + tlString("https://t.me/news/42?single") + tlString("")), [true], "https://t.me/news/42?single"),
+            (ShareLinkObject(context, link: "https://example.com"), .immediate, [true], "https://example.com"),
+            (ShareImageObject(context, image: Data([1]), link: ""), .immediate, [false], nil),
+        ]
+        for (share, reply, expected, clip) in cases {
+            let (host, replies) = try copy(share)
+            if case .immediate = reply {} else {
+                try wait { !server.pending.with { $0.isEmpty } }
+                let req = try XCTUnwrap(server.next())
+                XCTAssertTrue(replies().isEmpty && board.string(forType: .string) == nil)
+                if case .close = reply {
+                    host.close()
+                    try wait { server.cancelled.with { $0 } == 1 }
+                } else {
+                    if case let .ok(payload) = reply { req.completed(.success(.init(result: try XCTUnwrap(req.parse(payload)), info: info))) }
+                    else { req.completed(.failure(NetworkEngineRequestFailure(error: MTRpcError(errorCode: 400, errorDescription: "STORY_ID_INVALID"), info: info))) }
+                    try wait { replies() == expected }
+                }
+            }
+            XCTAssertEqual(replies(), expected)
+            XCTAssertEqual(board.string(forType: .string), clip)
+        }
+        XCTAssertEqual(copiedCallbacks, 1)
     }
 }

@@ -46,6 +46,8 @@ enum L {
         static func bubblesForwardedFromWithPhoto(_ p1: String) -> String { Localization.translate(key: "Chat.Bubbles.ForwardedFrom_WithPhoto", hash: 0x861e3653baaf3d71, [p1]) }
         static func bubblesForwardedStory(_ p1: String) -> String { Localization.translate(key: "Chat.Bubbles.ForwardedStory", hash: 0x5787effd0a4826c6, [p1]) }
         static var channelBadge: String { Localization.translate(key: "Chat.ChannelBadge", hash: 0x2005c15c2d90dce8) }
+        static var confirmActionUndonable: String { Localization.translate(key: "Chat.Confirm.ActionUndonable", hash: 0x1360512684cf869b) }
+        static func confirmDeleteMessages1(_ p1: Int) -> String { Localization.translate(key: "Chat.Confirm.DeleteMessages1_other", pluralHashes: .init(zeroHolder: 0x011951d0daf1b122, zero: 0x6a1c448527568b4c, one: 0xc3c4787ea9e246c1, two: 0x090cad0794ea4001, few: 0x0affa1b0f0413d29, many: 0x24a6237651fa9a45, other: 0xab52720fc3cbc063), [p1]) }
         static var confirmReportSpam: String { Localization.translate(key: "Chat.Confirm.ReportSpam", hash: 0xc5136a62f4caf52d) }
         static var confirmReportSpamChannel: String { Localization.translate(key: "Chat.Confirm.ReportSpam.Channel", hash: 0xab50ee5efd5e7575) }
         static var confirmReportSpamGroup: String { Localization.translate(key: "Chat.Confirm.ReportSpam.Group", hash: 0xe2536e260c2b2da3) }
@@ -62,14 +64,15 @@ enum L {
         static var contextInstallWidget: String { Localization.translate(key: "Chat.Context.InstallWidget", hash: 0xbc82c02b2c27f71f) }
         static var contextMessageEffectAdd: String { Localization.translate(key: "Chat.Context.MessageEffect.Add", hash: 0x983d30a98fb5f1b9) }
         static var contextReportFalsePositiveThanks: String { Localization.translate(key: "Chat.Context.ReportFalsePositive.Thanks", hash: 0x0ac225654bed51a5) }
+        static var contextTodoCheck: String { Localization.translate(key: "Chat.Context.Todo.Check", hash: 0x4320ace83e978560) }
         static var contextTodoDeleteConfirm: String { Localization.translate(key: "Chat.Context.Todo.Delete.Confirm", hash: 0x656f3638a765b56b) }
+        static var contextTodoUncheck: String { Localization.translate(key: "Chat.Context.Todo.Uncheck", hash: 0x09f7fb2dded74ad2) }
         static var controllerAIAssistant: String { Localization.translate(key: "Chat.Controller.AIAssistant", hash: 0xbab6ffdba11dcbb7) }
         static var controllerAIRewriteFailed: String { Localization.translate(key: "Chat.Controller.AIRewriteFailed", hash: 0x9733c70e77ae0e3d) }
         static var controllerAddressCopied: String { Localization.translate(key: "Chat.Controller.AddressCopied", hash: 0x7f1808a73f2cfc60) }
         static var controllerBlockBot: String { Localization.translate(key: "Chat.Controller.BlockBot", hash: 0x7ec31375e8564fd1) }
         static var controllerInvitationReported: String { Localization.translate(key: "Chat.Controller.InvitationReported", hash: 0x9ef2550339821e92) }
         static var controllerReportThePersonWhoInvitedYouToThisBot: String { Localization.translate(key: "Chat.Controller.ReportThePersonWhoInvitedYouToThisBot", hash: 0x7b7af7da5cb5a41f) }
-        static var discussionMessageDeleted: String { Localization.translate(key: "Chat.Discussion.MessageDeleted", hash: 0xc222e2537a4b3614) }
         static var editCancelText: String { Localization.translate(key: "Chat.Edit.Cancel.Text", hash: 0x198a91fc0abed95f) }
         static var emojiDartResultNew: String { Localization.translate(key: "Chat.Emoji.Dart.ResultNew", hash: 0xc2a4dacda7905132) }
         static func emojiDefResultNew(_ p1: String) -> String { Localization.translate(key: "Chat.Emoji.Def.ResultNew", hash: 0xb7e2aa9596870364, [p1]) }
@@ -147,8 +150,6 @@ enum L {
         static var addOption: String { Localization.translate(key: "ChatPoll.AddOption", hash: 0x2293215c61dd1a4c) }
         static var explanation: String { Localization.translate(key: "ChatPoll.Explanation", hash: 0x3b7ef8e861f09fda) }
         static var resultsAfterEnd: String { Localization.translate(key: "ChatPoll.ResultsAfterEnd", hash: 0x5d55092eb10dca59) }
-        static func resultsIn(_ p1: String) -> String { Localization.translate(key: "ChatPoll.ResultsIn", hash: 0x7845519c346b98dd, [p1]) }
-        static func viewVotes(_ p1: Int) -> String { Localization.translate(key: "ChatPoll.ViewVotes_other", pluralHashes: .init(zeroHolder: 0xdf3d9a98936b50d6, zero: 0x40960dec6ea1136b, one: 0x4f2e3e93321d535a, two: 0xc0f4ee7cbec11866, few: 0xeea6500ef2d8eb0b, many: 0xc5c3e06820d99849, other: 0x33d539f5ceb8d4d9), [p1]) }
     }
 
     enum chatService {
@@ -213,10 +214,6 @@ enum L {
         static var replyActionButtonShowReceipt: String { Localization.translate(key: "Message.ReplyActionButtonShowReceipt", hash: 0xe2d841914eec0240) }
     }
 
-    enum messageTimer {
-        static func shortDays(_ p1: String) -> String { Localization.translate(key: "MessageTimer.ShortDays", hash: 0x8c8385d554cd39ed, [p1]) }
-    }
-
     enum messages {
         static var forwardHeader: String { Localization.translate(key: "Messages.ForwardHeader", hash: 0x667d4dfb24e21f10) }
         static var replyLoadingLoading: String { Localization.translate(key: "Messages.ReplyLoading.Loading", hash: 0xcb8b9f3ff575c5b4) }
@@ -255,16 +252,16 @@ enum L {
         static var linkCopied: String { Localization.translate(key: "Share.Link.Copied", hash: 0xf3d1d46d7a0b6299) }
     }
 
-    enum stats {
-        static func groupTopPosterMessages(_ p1: Int) -> String { Localization.translate(key: "Stats.GroupTopPosterMessages_other", pluralHashes: .init(zeroHolder: 0x7fa6430830a395a7, zero: 0xb0544bab195b4075, one: 0x7d6155119cb4adf4, two: 0x8994701bb66670a4, few: 0x2140708941a5a0db, many: 0x706f8e6631681a61, other: 0x8d5050d19ea15f60), [p1]) }
-    }
-
     enum sticker {
         static var premiumClickInfo: String { Localization.translate(key: "Sticker.Premium.Click.Info", hash: 0xec0a6ef7bde26931) }
     }
 
     enum story {
         static var errorNotExist: String { Localization.translate(key: "Story.Error.NotExist", hash: 0x7db027312392f5b6) }
+    }
+
+    enum textView {
+        static var transformSpoiler: String { Localization.translate(key: "TextView.Transform.Spoiler", hash: 0xab4fe9d5d8f6e3b5) }
     }
 
     enum unscoped {

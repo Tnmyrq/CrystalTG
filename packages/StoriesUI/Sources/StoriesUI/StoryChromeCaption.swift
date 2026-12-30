@@ -3,7 +3,6 @@ import PlatformServices
 import FoundationUtils
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import InputDataUI
 import LoomCore
 import LoomUI
@@ -20,7 +19,7 @@ struct StoryChromeRepostContent: Equatable {
     let name: String
     let channel: Bool
     let group: Bool
-    let storyId: StoryId?
+    let storyId: EngineStoryId?
 
     init(_ info: EngineStoryItem.ForwardInfo) {
         switch info {
@@ -29,7 +28,7 @@ struct StoryChromeRepostContent: Equatable {
             name = value.compactDisplayTitle
             channel = value.isChannel
             group = !value.isUser && !channel
-            storyId = StoryId(peerId: peer.id, id: id)
+            storyId = EngineStoryId(peerId: peer.id, id: id)
         case let .unknown(title, _):
             name = title
             channel = false
@@ -81,7 +80,7 @@ final class StoryChromeCaptionState: LoomStoryCaptionState {
 extension StoryChromeView {
     func setCaption(text: String, entities: [MessageTextEntity], revealed: Bool, animated: Bool, arguments: StoryArguments?) {
         let state = captionState
-        let value = captionValue(text: text, entities: entities, arguments: arguments)
+        let value = Self.captionValue(text: text, entities: entities, context: context, anchor: surfaceAnchor(), arguments: arguments)
         let content = LoomCaptionContent(value.captionSpans())
         state.value = value
         state.show(content, revealed: revealed, animated: animated)
@@ -98,11 +97,10 @@ extension StoryChromeView {
         layoutCaption()
     }
 
-    private func captionValue(text: String, entities: [MessageTextEntity], arguments: StoryArguments?) -> ChatTextSpans {
-        let anchor = surfaceAnchor()
+    static func captionValue(text: String, entities: [MessageTextEntity], context: any AccountContextProtocol, anchor: LoomPresentationHost?, arguments: StoryArguments?) -> ChatTextSpans {
         let color = darkAppearance.colors.text
-        return ChatMessageEntities.caption(text, entities: entities, context: context, fontSize: darkAppearance.fontSize,
-            textColor: color, linkColor: color, code: color, pre: color, underlineLinks: true, isDark: true,
+        return ChatMessageEntities.caption(text, entities: entities, context: context, fontSize: darkAppearance.fontSize, look: darkAppearance,
+            linkColor: color, code: color, pre: color, underlineLinks: true,
             openInfo: { [weak arguments, weak anchor] peerId, toChat, messageId, initialAction in
                 if toChat {
                     arguments?.actions?.openChat(peerId, messageId, initialAction)
@@ -144,7 +142,7 @@ extension StoryChromeView {
         }
         state.settle(fold.shape)
         let surface = LoomCaptionSurface(content: content, shape: fold.shape, presentation: state.paint)
-        let layout = state.layout(content, shape: fold.shape, surface: surface, tint: color.cgColor, spoilerColor: color.withAlphaComponent(1).cgColor,
+        let layout = state.layout(content, surface: surface, tint: color.cgColor, spoilerColor: color.withAlphaComponent(1).cgColor,
                                   snap: { $0.toScreenPixel }, isEmoji: { ($0 as? InlineStickerItem)?.customEmojiAttribute != nil })
         view.nativeParagraphText = content.shaped
         applyCaptionContentFilter()
@@ -156,17 +154,13 @@ extension StoryChromeView {
             captionText.unregister(id)
             return .list([])
         }
-        return .list([LoomHostText.span(id: id, generation: captionText.register(id, layout.withPaletteIdentity(view.theme.identity)), text: text)])
+        return .list([LoomHostText.span(id: id, generation: captionText.register(id, layout.withFixedColors()), text: text)])
     }
 
     private func applyCaptionContentFilter() {
-        let filter = presentation.contentFilter
-        let hostFilter: LoomHostTextContentFilter? = filter.isIdentity ? nil : .init(id: filter, applyBGRA: filter.applyBGRA)
-        var theme = view.theme
-        guard theme.hostTextContentFilter?.id != hostFilter?.id else { return }
-        theme.hostTextContentFilter = hostFilter
-        let view = self.view
-        view.performPresentationUpdate { view.theme = theme }
+        let view = self.view, filter = presentation.hostTextContentFilter
+        guard view.theme.hostTextContentFilter?.id != filter?.id else { return }
+        view.performPresentationUpdate { view.theme.hostTextContentFilter = filter }
     }
 
     func handleCaptionEvent(_ name: String, _ arguments: [Value]) -> Bool {

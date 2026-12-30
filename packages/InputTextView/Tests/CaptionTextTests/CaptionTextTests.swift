@@ -67,6 +67,22 @@ final class CaptionTextTests: XCTestCase {
         XCTAssertTrue(content.runs.contains { $0.embedded && $0.customEmoji })
     }
 
+    func testEqualObjectOccurrencesKeepFirstValueAcrossSpanAndFormatEdges() {
+        final class EqualMarker: NSObject {
+            override func isEqual(_ object: Any?) -> Bool { object is EqualMarker }
+            override var hash: Int { 7 }
+        }
+        let first = EqualMarker(), next = EqualMarker()
+        let spans = LoomCaptionSpans(spans: [Span("ab", font: font, color: ink), Span("cd", font: font, color: blue)], formats: [
+            (NSRange(location: 0, length: 2), .embedded(first)), (NSRange(location: 2, length: 2), .embedded(next)),
+            (NSRange(location: 1, length: 2), .underline),
+        ])
+        let content = LoomCaptionContent(spans)
+        XCTAssertEqual(content.marks.map(\.range), [NSRange(location: 0, length: 4)])
+        XCTAssertTrue(content.marks[0].value as AnyObject === first)
+        XCTAssertEqual(content.runs.map(\.underline), [false, true, true, false])
+    }
+
     func testEqualityComparesValues() {
         func content(_ link: String, _ emoji: Emoji) -> LoomCaptionContent {
             LoomCaptionContent(caption("link x", [("link", .link(link)), ("x", .embedded(emoji))]))
@@ -106,6 +122,20 @@ final class CaptionTextTests: XCTestCase {
         XCTAssertEqual(result.spans.map(\.text), ["see ", "this", " link"])
         XCTAssertEqual(result.spans.map { $0.font == bold }, [false, true, false])
         XCTAssertEqual(result.formats.map(\.range), [NSRange(location: 9, length: 4)])
+    }
+
+    func testEmphasisCrossesSpanEdgesAndRetainsFormatting() {
+        let bold = LoomFont.boldSystemFont(ofSize: 15)
+        let spans = ["a*", "*b*", "*c**"].map { Span($0, font: font, color: ink) }
+        let value = LoomCaptionSpans(spans: spans, formats: [
+            (NSRange(location: 3, length: 1), .underline),
+            (NSRange(location: 1, length: 2), .strikethrough),
+            (NSRange(location: 6, length: 1), .underline),
+        ])
+        let result = LoomCaptionSpans.emphasized(value, font: bold)
+        XCTAssertEqual(result.spans.map(\.text), ["a", "b", "c"])
+        XCTAssertEqual(result.spans.map { $0.font == bold }, [false, true, false])
+        XCTAssertEqual(result.formats.map(\.range), [NSRange(location: 1, length: 1), NSRange(location: 2, length: 1)])
     }
 
     func testLongQuoteFoldsAndOpens() {
@@ -165,13 +195,28 @@ final class CaptionTextTests: XCTestCase {
         XCTAssertNil(surface(LoomCaptionContent(caption("plain"))).hosted?.decoration)
         let hidden = surface(LoomCaptionContent(caption("a secret here", [("secret", .spoiler)])))
         XCTAssertNotNil(hidden.hosted?.decoration)
-        XCTAssertEqual(hidden.spoilerRects.count, 1)
+        XCTAssertEqual(hidden.spoilers.count, 1)
         XCTAssertNotNil(surface(LoomCaptionContent(caption("quote", [("quote", .quote(quote(1)))]))).hosted?.decoration)
     }
 
     private func comment(_ content: LoomCaptionContent, width: CGFloat = 1000, cutout: CGSize? = nil, emojis: [LoomCaptionBody.Emoji] = []) -> LoomHostTextLayout? {
         LoomCaptionBody(content: content, width: width, cutout: cutout, style: .init(font: font, color: ink, spoilerColor: blue),
                         ruler: clusterRuler, emojis: emojis) { _, _ in nil }?.layout
+    }
+
+    func testHiddenWordsAreCoveredWhereTheyAreDrawn() throws {
+        for (text, word) in [("Happy birthday\nThe code is 48213, come in and go up", "The code is 48213, come in and go up"), ("הקוד הוא 48213 תודה", "48213"), ("رمز sunflower شكرا", "sunflower"), ("I met דניאל today", "דניאל"), ("הקוד הוא סוד גדול", "סוד")] {
+            for marks in [[(word, .spoiler)], [(word, .spoiler), (text, .quote(quote(1)))]] as [[(String, Format)]] {
+                let content = LoomCaptionContent(caption(text, marks))
+                for layout in [surface(content, width: 200, limit: 2).value(content) { _ in nil }.layout, comment(content, width: 200)] {
+                    let layout = try XCTUnwrap(layout), rects = layout.spoilers.map(\.rect)
+                    for (line, origin) in zip(layout.lines, layout.origins) {
+                        guard let ink = line.glyphExtent(of: content.spoilers[0]) else { continue }
+                        XCTAssertTrue(rects.contains { abs($0.minX - origin.x - ink.minX) < 1 && abs($0.maxX - origin.x - ink.maxX) < 1 && $0.minY < origin.y && $0.maxY > origin.y - 4 }, text)
+                    }
+                }
+            }
+        }
     }
 
     func testCommentStartsAfterTheName() throws {
@@ -232,8 +277,7 @@ final class CaptionTextTests: XCTestCase {
     func testValueKeepsCodeSpoilersAndEmoji() throws {
         let text = "code\n🤡 secret"
         let content = LoomCaptionContent(caption(text, [("code", .quote(quote(1, isCode: true, header: true))), ("🤡", .embedded(Mark())), ("secret", .spoiler)]))
-        let shape = content.measure(width: 1000, lineLimit: nil)
-        let value = surface(content).value(content, shape: shape) { _ in "7" }, layout = try XCTUnwrap(value.layout)
+        let value = surface(content).value(content) { _ in "7" }, layout = try XCTUnwrap(value.layout)
         XCTAssertEqual(value.codeHeaders.map(\.text), ["code\n"])
         XCTAssertEqual(layout.emojis.map(\.id), ["7"])
         XCTAssertEqual(layout.spoilers.map(\.range), [(text as NSString).range(of: "secret")])

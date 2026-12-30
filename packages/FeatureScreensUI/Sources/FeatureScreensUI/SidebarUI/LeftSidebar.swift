@@ -9,14 +9,11 @@ import LocalAnimations
 import LoomCore
 import LoomTelegramAPI
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import TelegramEngineBackend
 import TelegramTheme
 import TelegramUtils
-import FoundationUtils
 
 final class LeftSidebarSession: LoomAppDataHost {
     weak var environment: SidebarUIEnvironment?
@@ -25,18 +22,17 @@ final class LeftSidebarSession: LoomAppDataHost {
     init(environment: SidebarUIEnvironment? = nil) { self.environment = environment }
 
     func folderDropTargets(in view: LoomView) -> [(ChatListFilter, String, [String])] {
-        let badges = Set(view.elements(where: { $0.style.id.hasPrefix("folder.badge.") }).map(\.style.id))
         return state.tabs.map { filter in
-            let id = String(filter.sidebarId), badge = "folder.badge." + id
-            return (filter, "folder." + id, ["folder.icon." + id, badges.contains(badge) ? badge : "", "folder.title." + id])
+            let id = String(filter.folderId), badge = "folder.badge." + id
+            return (filter, "folder." + id, ["folder.icon." + id, view.pageRect(id: badge) != nil ? badge : "", "folder.title." + id])
         }
     }
     func selectedFolderFrame(in view: LoomView) -> (ChatListFilter, NSRect)? {
-        guard let selectedId = view.runtime.value(of: "selectedElementId")?.text, !selectedId.isEmpty,
-              let row = view.element(id: selectedId), let filter = state.tabs.first(where: { "folder.\($0.sidebarId)" == selectedId }) else { return nil }
+        guard let selectedId = view.value(of: "selectedElementId")?.text, !selectedId.isEmpty,
+              let row = view.element(id: selectedId), let filter = state.tabs.first(where: { "folder.\($0.folderId)" == selectedId }) else { return nil }
         return (filter, view.convert(view.renderedFrame(row), to: nil))
     }
-    func entry(_ id: Int32) -> ChatListFilter? { state.tabs.first { $0.sidebarId == id } }
+    func entry(_ id: Int32) -> ChatListFilter? { state.tabs.first { $0.folderId == id } }
     func select(_ id: Int32, alreadyOpen: Bool) {
         guard let filter = entry(id) else { return }
         if !alreadyOpen { Analytics.shared.send(AnalyticsEvents.chatListFolderSelect(folderKind: filter == .allChats ? .allChats : .custom, via: .click)) }
@@ -66,7 +62,7 @@ final class LeftSidebarSession: LoomAppDataHost {
 
 private func sidebarFolderRow(_ folder: ChatListFilter, badge: ChatListFilterBadge?) -> Value {
     let icon = FolderIcon(folder).emoticon.iconName, iconSize = sidebarFolderImage(icon).size
-    return ["id": .string(String(folder.sidebarId)), "icon": .string(icon), "iw": .double(Double(iconSize.width)), "ih": .double(Double(iconSize.height)), "title": .string(folder.title),
+    return ["id": .string(String(folder.folderId)), "icon": .string(icon), "iw": .double(Double(iconSize.width)), "ih": .double(Double(iconSize.height)), "title": .string(folder.title),
             "entities": .list(folder.entities.compactMap(SidebarEmoji.init).map(sidebarLoomValue)), "animated": .bool(folder.enableAnimations), "all": .bool(folder.isAllChats),
             "shared": .bool(folder.data?.isShared == true), "plain": .bool(folder.hasExplicitChatsOnly), "unread": .int(badge?.count ?? 0), "hasUnmutedUnread": .bool(badge?.hasUnmutedUnread == true)]
 }
@@ -86,8 +82,7 @@ private func readAllInFilter(_ filter: ChatListFilter?, context: any AccountCont
         guard var predicate = predicateForFilter(filter) else { return .complete() }
         let visibility = HiddenChatsContext.context(for: context.account).current
         if !visibility.isPrivate { predicate.excludePeerIds.formUnion(visibility.hiddenPeerIds) }
-        let items: [(EngineChatList.Group, ChatListFilterPredicate?)] = [(.root, predicate)] + predicate.includeAdditionalPeerGroupIds.map { (EngineChatList.Group($0), predicate) }
-        return context.engine.messages.markAllChatsAsReadInteractively(items: items)
+        return context.engine.messages.markAllChatsAsReadInteractively(items: [(.root, predicate)] + predicate.includeAdditionalPeerGroupIds.map { (EngineChatList.Group($0), predicate) })
     }).start()
 }
 
@@ -109,7 +104,7 @@ func performFilterMenuAction(_ action: SidebarMenuAction, filter: ChatListFilter
         guard let data else { return }
         environment.pickFolderPeers(data, context: context) { update in
             context.engine.peers.updateChatListFiltersInteractively { filters in
-                filters.map { stored in stored.sidebarId == filter.sidebarId ? stored.data.map { stored.withUpdatedData(update($0)) } ?? stored : stored }
+                FolderEditor.storing(filter.withUpdatedData(update(data)), replacing: filter, in: filters)
             } |> ignoreValues
         }
     case .markRead: readAllInFilter(filter, context: context, environment: environment)
@@ -119,7 +114,7 @@ func performFilterMenuAction(_ action: SidebarMenuAction, filter: ChatListFilter
     case .delete:
         if filter.data?.isShared == true { environment.deleteSharedFolder(filter) } else {
             LoomAppUI.ask(L.chatList.filterConfirmRemoveText, title: L.chatList.filterConfirmRemoveHeader, ok: L.chatList.filterConfirmRemoveOK, cancel: L.alert.cancel, for: context.window) { answer in
-                if answer.ok { _ = context.engine.peers.updateChatListFiltersInteractively { $0.filter { $0.sidebarId != filter.sidebarId } }.start() }
+                if answer.ok { _ = context.engine.peers.updateChatListFiltersInteractively { $0.filter { $0.folderId != filter.folderId } }.start() }
             }
         }
     }

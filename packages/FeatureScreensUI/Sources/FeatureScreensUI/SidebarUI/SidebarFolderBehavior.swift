@@ -4,7 +4,6 @@ import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import TelegramEngineBackend
 import TelegramUtils
 
 public func shareFolderPremiumLimits(context: any AccountContextProtocol, current: ChatListFilter, links: [ExportedChatFolderLink]?) -> Signal<(limitFilters: Bool, limitInvites: Bool), NoError> {
@@ -39,7 +38,7 @@ extension ChatListFilterData {
     }
 }
 
-func sidebarMenuAddingPeers(_ data: ChatListFilterData, peerIds: [PeerId], limit: Int, include: Bool = true, keepsUnlisted: (PeerId) -> Bool = { _ in false }) -> ChatListFilterData {
+func sidebarMenuAddingPeers(_ data: ChatListFilterData, peerIds: [EnginePeer.Id], limit: Int, include: Bool = true, keepsUnlisted: (EnginePeer.Id) -> Bool = { _ in false }) -> ChatListFilterData {
     var data = data
     let existing = include ? data.includePeers.peers : data.excludePeers, selected = Set(peerIds)
     let unlisted = existing.filter { keepsUnlisted($0) && !selected.contains($0) }

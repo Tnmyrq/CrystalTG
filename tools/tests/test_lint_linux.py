@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -158,6 +159,36 @@ let package = Package(name: portableOnly ? "Portable" : "Mac")
         code, output = self.run_lint("--ci")
         self.assertEqual(code, 1)
         self.assertIn("packages/Feature/Sources/Feature/File.swift:1: no such module 'AppKit'", output)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True)
+
+    @unittest.skipUnless(shutil.which("git"), "requires Git")
+    def test_sparse_checkout_cannot_hide_a_compile_failure_or_drop_a_package(self):
+        self.two_packages()
+        self.write("packages/Feature/Sources/Feature/Visible/Good.swift", "import Foundation\n")
+        broken = "packages/Feature/Sources/Feature/Hidden/Bad.swift"
+        self.write(broken, "import Foundation\n")
+        self.git("init", "-q")
+        self.git("add", "packages")
+        self.assertEqual(self.run_lint("--update-baseline")[0], 0)
+        baseline = Path(self.root, lint.BASELINE).read_bytes()
+        self.git("add", lint.BASELINE)
+        self.write(broken, "import AppKit\n")
+        self.git("add", broken)
+        self.assertEqual(self.run_lint("--ci")[0], 1)
+        self.git("sparse-checkout", "init", "--cone")
+        for paths in (["packages/Base", "packages/Feature/Sources/Feature/Visible", "tools"],
+                      ["packages/Base", "tools"]):
+            self.git("sparse-checkout", "set", *paths)
+            self.assertFalse(Path(self.root, broken).exists())
+            for mode in ("--ci", "--update-baseline"):
+                code, output = self.run_lint(mode)
+                self.assertEqual(code, 2, output)
+                self.assertIn("sparse checkout omits", output)
+                self.assertEqual(Path(self.root, lint.BASELINE).read_bytes(), baseline)
+        self.git("sparse-checkout", "disable")
+        self.assertEqual(self.run_lint("--ci")[0], 1)
 
     def test_an_update_never_drops_a_module_that_fails(self):
         self.two_packages()
@@ -375,6 +406,20 @@ let package = Package(name: "Base", targets: [library])
         self.write("native/include/whole.c", "int first;\n")
         self.assertEqual(self.compiled_after(lambda: self.write("native/include/whole.c", "int second;\n")), ["Base", "Feature"])
 
+    def test_a_split_include_flag_tracks_headers_and_invalidates_only_its_users(self):
+        folder = Path(self.root, "external headers")
+        setting = {"tool": "cxx", "kind": {"unsafeFlags": {"_0": ["-I", str(folder)]}}}
+        self.package("Base", [target("Base", settings=[setting]), target("Other")])
+        self.package("Feature", [target("Feature", product("Base", "Base"))], [("packages", "Base")])
+        header = Path(self.write("external headers/detail/Rules.h", "int first;"))
+        self.assertEqual(self.compiled_after(lambda: header.write_text("int second;")), ["Base", "Feature"])
+        self.assertEqual(self.compiled_after(header.unlink), ["Base", "Feature"])
+        self.assertEqual(self.run_lint("--update-baseline")[0], 0)
+        shutil.rmtree(folder)
+        code, output = self.run_lint("--ci")
+        self.assertEqual(code, 0, output)
+        self.assertIn("skipped 2 recorded modules that need the headers in external headers", output)
+
     def test_a_module_that_moves_to_another_package_is_compiled_again(self):
         self.package("Rows", [target("Hits")])
 
@@ -534,6 +579,22 @@ os.execv(cc, [cc, *(flag for flag in sys.argv[1:] if flag != "-fblocks")])
             path = os.path.join(self.root, checkout, "packages/Wallet/Sources/Library/module.modulemap")
             self.assertTrue(any("-fmodule-map-file=" + path in [json.loads(line) for line in file.read_text().splitlines()]
                                 for file in arguments))
+
+    def test_manifest_view_preserves_string_literals(self):
+        self.assertEqual(lint.view('let path = "os(Linux)"', "Linux"), 'let path = "os(Linux)"')
+
+    def test_manifest_view_accepts_whitespace_in_os_condition(self):
+        self.assertEqual(lint.view("#if os( macOS )\n#endif", "Linux"), "#if false\n#endif")
+
+    def test_explicit_empty_sources_do_not_scan_target_directory(self):
+        module = lint.Module("P", "/p", {"name": "T", "type": "regular", "path": "src", "sources": []}, {})
+        with unittest.mock.patch("os.walk", return_value=[("/p/src", [], ["X.swift"])]):
+            self.assertEqual(module.files(), [])
+
+    def test_newest_toolchain_compares_versions_numerically(self):
+        with unittest.mock.patch("glob.glob", return_value=["/swift-6.9-RELEASE", "/swift-6.10-RELEASE"]), \
+             unittest.mock.patch("os.path.exists", return_value=True):
+            self.assertEqual(self.originals[0].newest(None, "/swift-*"), os.path.realpath("/swift-6.10-RELEASE"))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,7 @@
 import AppWiring
+import LoomCore
+import LoomTelegram
+import SettingsUI
 import TelegramMedia
 import SwiftSignalKit
 import LoomAppKit; import PlatformLoom; import Colors; import FoundationUtils; import ImageDecodeXPC
@@ -27,9 +30,7 @@ private var loomScreenOverrides: URL? {
     }
     return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Telegram Loom Screens")
     #else
-    var flavour = Bundle.main.infoDictionary?["TGLoomFlavour"] as? String ?? "app"
-    if flavour.isEmpty || !flavour.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) { flavour = "app" }
-    return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Telegram Loom Customizations", isDirectory: true).appendingPathComponent(flavour, isDirectory: true)
+    return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first.map(AppStamp().customizations(in:))
     #endif
 }
 
@@ -114,6 +115,27 @@ func installLoomEngines() {
     }
     #endif
 }
+
+let telegramLoomLibraries: LoomLibraries = {
+    let libraries = LoomTelegramLibraries.registry()
+    #if DEBUG
+    libraries.stubs = { LoomLiveStubs.shared?.libraries }
+    #endif
+    AppLibrary.install(libraries, localTools: true, walletBalance: { context in
+        guard #available(macOS 10.15, *), let context = context as? AccountContext else { return .single(nil) }
+        return WalletUI.walletLogoutWarningBalance(walletContext: context.walletContext, appConfiguration: context.appConfiguration)
+    })
+    LoomInterfaceActions.install(libraries, host: LoomInterfaceHost(window: AppCall.stageWindow, account: AppCall.account, menu: { call in
+        let context = AppCall.account(call) as? AccountContext
+        return ((context?.loomUI ?? telegramLoomUI).context, LoomMediaControl.menuFactory(context))
+    }))
+
+    LoomAppDataInstall.install(libraries)
+    #if !APP_STORE
+    LoomDeveloperTools.install(in: libraries)
+    #endif
+    return libraries
+}()
 
 let telegramLoomUI: LoomUIEnvironment = LoomUIEnvironment(overrides: loomScreenOverrides, signer: loomOverrideSigner, requireSignatures: loomRequiresSignedOverrides, overrideTrust: loomOverrideTrust, themeKey: { ObjectIdentifier(theme) }, retheme: { telegramLoomRetheme(&$0, theme) }) {
     telegramLoomContext(theme)

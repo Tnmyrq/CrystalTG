@@ -51,9 +51,9 @@ final class EntertainmentSidebarFlowTests: XCTestCase {
             return libraries
         }
 
-        func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {}
+        func loomRuntimeNeedsFlush(_ runtime: LoomRustSession) {}
 
-        func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {
+        func loomRuntime(_ runtime: LoomRustSession, emitted name: String, args: [Value]) {
             calls.append(Call(name, args))
             switch name {
             case "prepare":
@@ -69,14 +69,11 @@ final class EntertainmentSidebarFlowTests: XCTestCase {
             }
         }
 
-        func runtime() throws -> LoomRuntime {
-            var root = URL(fileURLWithPath: #filePath)
-            for _ in 0..<4 { root.deleteLastPathComponent() }
-            let file = root.appendingPathComponent("EntertainmentUI/Sources/EntertainmentUI/Loom/entertainment.sidebar.loom")
-            let source = try String(contentsOf: file, encoding: .utf8)
+        func runtime() throws -> LoomRustSession {
+            let file = featureLoomFile("EntertainmentUI/Sources/EntertainmentUI/Loom/entertainment.sidebar.loom")
             let libraries = libraries()
-            let compiled = try LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app)
-            let runtime = LoomRuntime(document: try Document(data: compiled.encoded()), libraries: libraries, trust: .app)
+            let compiled = try compileFeatureLoom(file, libraries: libraries)
+            let runtime = LoomRustSession(document: try Document(data: compiled.encoded()), libraries: libraries, trust: .app)
             runtime.delegate = self
             runtime.activateSources()
             _ = runtime.flush()
@@ -120,14 +117,14 @@ final class EntertainmentSidebarFlowTests: XCTestCase {
 
     func testReleasingTheSidebarCancelsThePermissionWatch() throws {
         let flow = Flow()
-        var runtime: LoomRuntime? = try flow.runtime()
+        var runtime: LoomRustSession? = try flow.runtime()
         XCTAssertEqual(runtime?.activeSubscriptions, 1)
         runtime = nil
         XCTAssertEqual(flow.sourceCancellations, 1)
         XCTAssertNil(flow.publishPermission)
     }
 
-    private func mountedPicker(in runtime: LoomRuntime) -> Element? {
+    private func mountedPicker(in runtime: LoomRustSession) -> Element? {
         var picker: Element?
         runtime.root.forEachDescendant { if $0.style.id == "picker" { picker = $0 } }
         return picker
@@ -146,7 +143,7 @@ final class EntertainmentSidebarFlowTests: XCTestCase {
         XCTAssertTrue(runtime.handle("paneMounted", [.bool(false)]))
 
         let size = CGSize(width: 350, height: 552)
-        LayoutEngine(measurer: FixedMeasurer()).layout(runtime.root, in: size)
+        FixedMeasurer().layout(runtime, in: size)
         let picker = try XCTUnwrap(mountedPicker(in: runtime))
         XCTAssertEqual(picker.kind, .media)
         XCTAssertEqual(picker.style.image, "entertainment:picker")

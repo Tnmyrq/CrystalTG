@@ -5,7 +5,6 @@ import HostedRows
 import PlatformServices; import FoundationUtils
 import TelegramCore
 import TelegramMedia
-import Postbox
 import SwiftSignalKit
 import ChatModeTypes
 import InputTextView
@@ -13,7 +12,7 @@ import LoomCore
 import TelegramContext
 import TelegramTheme
 import TelegramUtils
-import InlineStickerLayer
+import InlineText
 
 // MARK: - Item
 
@@ -22,13 +21,13 @@ public protocol ChatHistoryEmptyCard: AnyObject {
     var changed: (() -> Void)? { get set }
     var images: LoomImageSource? { get }
     func facts(width: CGFloat, view: LoomView) -> Value?
-    func layer(_ element: Element) -> LoomHostedLayer?
+    func layer(_ element: any LoomMediaSlot) -> LoomHostedLayer?
     func perform(_ name: String, _ arguments: [Value], over view: LoomView) -> Bool
 }
 
 extension ChatHistoryEmptyCard {
     public var images: LoomImageSource? { nil }
-    public func layer(_ element: Element) -> LoomHostedLayer? { nil }
+    public func layer(_ element: any LoomMediaSlot) -> LoomHostedLayer? { nil }
     public func perform(_ name: String, _ arguments: [Value], over view: LoomView) -> Bool { false }
 }
 
@@ -50,7 +49,7 @@ public class ChatEmptyPeerItem: ChatHistoryEmptyCard {
     }
 
     public private(set) var text: ChatResizableLabel
-    public private(set) var image: Media?
+    public private(set) var image: EngineMedia?
     public private(set) var sticker: TelegramMediaFile?
     public private(set) var premiumRequired: Bool = false
     private(set) var managedBotColors: (top: PlatformColor, bottom: PlatformColor)?
@@ -80,9 +79,9 @@ public class ChatEmptyPeerItem: ChatHistoryEmptyCard {
     private lazy var overlay = ChatEmptyPeerOverlay(self)
     public static let assetPrefix = "emptyPeerAsset:"
     static let stickerPrefix = "emptyPeerSticker:"
-    public static func claims(_ element: Element) -> Bool { element.style.image.hasPrefix(stickerPrefix) }
+    public static func claims(_ element: any LoomMediaSlot) -> Bool { element.image.hasPrefix(stickerPrefix) }
     public var images: LoomImageSource? { overlay.pipeline }
-    public func layer(_ element: Element) -> LoomHostedLayer? { overlay.layer(element) }
+    public func layer(_ element: any LoomMediaSlot) -> LoomHostedLayer? { overlay.layer(element) }
     public func facts(width: CGFloat, view: LoomView) -> Value? { overlay.facts(width: width, view: view) }
     public func perform(_ name: String, _ arguments: [Value], over view: LoomView) -> Bool { overlay.perform(name, arguments, over: view) }
     public static let obstructionGap: CGFloat = 16
@@ -136,12 +135,12 @@ public class ChatEmptyPeerItem: ChatHistoryEmptyCard {
         return ChatTextSpans(segments: content.segments, color: presentation.colors.text, font: .medium(.text))
     }
 
-    public static func paidMessages(chatInteraction: ChatInteraction) -> (peer: Peer, stars: Int64)? {
+    public static func paidMessages(chatInteraction: ChatInteraction) -> (peer: EnginePeer, stars: Int64)? {
         guard let peer = chatInteraction.peer, let stars = chatInteraction.presentation.sendPaidMessageStars,
               ChatEmptyPeerPresentation.resolve("paid", facts(chatInteraction))?.isTruthy == true else {
             return nil
         }
-        return (peer, stars.value)
+        return (EnginePeer(peer), stars.value)
     }
 
     private static func modeFacts(_ mode: ChatMode) -> [String: Value] {
@@ -252,17 +251,17 @@ public class ChatEmptyPeerItem: ChatHistoryEmptyCard {
 
         typealias PeerData = TelegramEngine.EngineData.Item.Peer
 
-        let cachedData = Signal<CachedPeerData?, NoError>.single(chatInteraction.presentation.cachedData)
+        let cachedData = Signal.single(chatInteraction.presentation.cachedData)
             |> then(context.engine.data.subscribe(PeerData.CachedData(id: chatInteraction.peerId)))
             |> deliverOnMainQueue
-        let peer = Signal<Peer?, NoError>.single(chatInteraction.presentation.mainPeer)
-            |> then(context.engine.data.subscribe(PeerData.Peer(id: chatInteraction.peerId)) |> map { $0?._asPeer() })
+        let peer = Signal.single(chatInteraction.presentation.mainPeer.map(EnginePeer.init))
+            |> then(context.engine.data.subscribe(PeerData.Peer(id: chatInteraction.peerId)))
             |> deliverOnMainQueue
         let sticker = Signal<FoundStickerItem?, NoError>.single(nil)
             |> then(context.engine.stickers.randomGreetingSticker() |> deliverOnMainQueue)
-        let managerPeer: Signal<Peer?, NoError> = cachedData |> mapToSignal { cached in
+        let managerPeer: Signal<EnginePeer?, NoError> = cachedData |> mapToSignal { cached in
             guard let managerId = (cached as? CachedUserData)?.botManagerId else { return .single(nil) }
-            return context.engine.data.get(PeerData.Peer(id: managerId)) |> map { $0?._asPeer() } |> deliverOnMainQueue
+            return context.engine.data.get(PeerData.Peer(id: managerId)) |> deliverOnMainQueue
         }
 
         peerViewDisposable.set(combineLatest(queue: .mainQueue(), cachedData, peer, sticker, managerPeer).start(next: { [weak self] cached, peer, sticker, managerPeer in
@@ -270,7 +269,17 @@ public class ChatEmptyPeerItem: ChatHistoryEmptyCard {
         }))
     }
 
-    private func updateProfile(cached: CachedUserData?, peer: Peer?, greetingSticker: FoundStickerItem?, managerPeer: Peer?, theme: TelegramPresentationTheme) {
+    private static func peerDisplay(_ peer: EnginePeer) -> (title: String, compact: String, restricted: Bool) {
+        switch peer {
+        case let .user(user): return (user.displayTitle, user.compactDisplayTitle, user.restrictionInfo != nil)
+        case let .channel(channel): return (channel.displayTitle, channel.compactDisplayTitle, channel.restrictionInfo != nil)
+        case let .legacyGroup(group): return (group.displayTitle, group.compactDisplayTitle, false)
+        case let .secretChat(secret): return (secret.displayTitle, secret.compactDisplayTitle, false)
+        case let .community(community): return (community.displayTitle, community.compactDisplayTitle, false)
+        }
+    }
+
+    private func updateProfile(cached: CachedUserData?, peer: EnginePeer?, greetingSticker: FoundStickerItem?, managerPeer: EnginePeer?, theme: TelegramPresentationTheme) {
         let intro: TelegramBusinessIntro?
         if let cached, case let .known(value) = cached.businessIntro {
             intro = value
@@ -280,22 +289,23 @@ public class ChatEmptyPeerItem: ChatHistoryEmptyCard {
         let context = chatInteraction.interactionContext
         let peerId = chatInteraction.peerId
         let markdownValues = LoomMarkdownTemplate()
+        let display = peer.map(Self.peerDisplay)
         let facts: [String: Value] = [
             "hasCachedUser": .bool(cached != nil),
             "mode": chatInteraction.mode == .history ? "history" : "other",
-            "title": peer.map { .string($0.displayTitle) } ?? .null,
-            "name": peer.map { .string($0.compactDisplayTitle) } ?? .null,
-            "restricted": .bool(peer?.restrictionInfo != nil),
+            "title": display.map { .string($0.title) } ?? .null,
+            "name": display.map { .string($0.compact) } ?? .null,
+            "restricted": .bool(display?.restricted == true),
             "scam": .bool(peer?.isScam == true),
             "fake": .bool(peer?.isFake == true),
             "description": cached?.botInfo.map { .string($0.description) } ?? .null,
             "about": cached?.about.map(Value.string) ?? .null,
             "managed": .bool(cached?.botManagerId != nil),
-            "manager": managerPeer.map { .string($0.displayTitle) } ?? .null,
+            "manager": managerPeer.map { .string(Self.peerDisplay($0).title) } ?? .null,
             "requiresPremium": .bool(cached?.flags.contains(.premiumRequired) == true),
             "premium": .bool(context.isPremium),
             "intro": intro.map { .record(["title": .string($0.title), "text": .string($0.text), "hasSticker": .bool($0.stickerFile != nil)]) } ?? .null,
-            "introName": intro.flatMap { _ in peer.map { .string(markdownValues.insert($0.compactDisplayTitle)) } } ?? .null
+            "introName": intro.flatMap { _ in display.map { .string(markdownValues.insert($0.compact)) } } ?? .null
         ]
         guard let plan = ChatEmptyPeerPresentation.record("profile", facts) else { return }
         if let variant = plan["variant"]?.asString {
@@ -308,7 +318,7 @@ public class ChatEmptyPeerItem: ChatHistoryEmptyCard {
             self.managedBotColors = nil
             switch variant {
             case "bot":
-                if let botInfo = cached?.botInfo { self.image = botInfo.video ?? botInfo.photo }
+                if let botInfo = cached?.botInfo { self.image = (botInfo.video ?? botInfo.photo).map(EngineMedia.init) }
                 self.standImage = nil
             case "managed":
                 spans = spans.replacingFirst(">", with: .icon("Icon_GeneralNext", color: theme.colors.link, font: .normal(.text)))

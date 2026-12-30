@@ -1,6 +1,4 @@
-import ChatMessageContent
 import PlatformServices
-import ChatCore
 import TelegramMedia; import OnDeviceSpeech
 import FoundationUtils
 import LoomCore
@@ -13,7 +11,6 @@ import Foundation; import InputTextView
 import TelegramCore
 import TelegramTheme
 import TelegramUtils
-import Colors
 import UniqueGiftBackground
 
 enum ChatLoomDrawnWebpageMedia {
@@ -64,7 +61,7 @@ enum ChatLoomDrawnWebpageMedia {
         let color = layout.presentation.activity.main
         let text = whatThisLayout(color)
         let size = NSMakeSize(text.layoutSize.width + 6, text.layoutSize.height + 2)
-        let rect = CGRect(x: container.minX + line.frame.maxX + 5, y: container.minY + textOrigin.y + 1, width: size.width, height: size.height)
+        let rect = CGRect(x: container.minX + line.frame.width + 5, y: container.minY + textOrigin.y + 1, width: size.width, height: size.height)
         guard ChatLoomDrawnChrome.valid(rect),
               chrome.element(.rect("wpWhatThis", rect, color: color.withAlphaComponent(0.2), radius: rect.height / 2)) else { return false }
         guard chrome.add("wpw", text, at: rect.roundedCenter(text.layoutSize).origin) != nil else { return false }
@@ -394,7 +391,7 @@ enum ChatLoomDrawnWebpageMedia {
             guard chrome.element(.media(id + ".player", kind: "wp", argument: player, rect)) else { return false }
         }
         let resourceKey = file.resource.id.stringRepresentation
-        let snapshot = ChatLoomDrawnRichStatus.snapshot("video:\(ChatLoomDrawnWebpage.messageToken(parent)):\(slot):\(resourceKey)",
+        let snapshot = ChatLoomDrawnRichStatus.snapshot("video:\(ChatLoomDrawnWebpage.messageToken(parent.id)):\(slot):\(resourceKey)",
                                                       item: item, updatesVideoProgress: true) {
             Signal { subscriber in
                 let disposables = DisposableSet()
@@ -459,7 +456,7 @@ enum ChatLoomDrawnWebpageMedia {
     }
 }
 
-final class ChatLoomDrawnWebpageLiveLayer: LoomHostedArtwork {
+final class ChatLoomDrawnWebpageLiveLayer: LoomSlotArtwork {
     private static let live = NSHashTable<ChatLoomDrawnWebpageLiveLayer>.weakObjects()
 
     static func pointerMoved() {
@@ -511,24 +508,6 @@ final class ChatLoomDrawnWebpageLiveLayer: LoomHostedArtwork {
         Self.live.add(self)
     }
 
-    init(standalone video: TelegramMediaFile, context: any AccountContextProtocol, corners: LoomImageOptions) {
-        self.kind = "svideo"
-        self.token = ""
-        self.index = nil
-        self.cornersOverride = corners
-        self.corners = corners
-        file = video
-        super.init()
-        let reference = FileMediaReference.standalone(media: video)
-        fetchDisposable.set(freeMediaFileInteractiveFetched(context: context, fileReference: reference).start())
-        statusDisposable.set((context.account.postbox.mediaBox.resourceStatus(video.resource) |> deliverOnMainQueue).start(next: { [weak self] status in
-            if case .Local = status {
-                self?.makePlayer(reference, context: context)
-            }
-        }))
-        Self.live.add(self)
-    }
-
     deinit {
         statusDisposable.dispose()
         playerStatusDisposable.dispose()
@@ -540,7 +519,7 @@ final class ChatLoomDrawnWebpageLiveLayer: LoomHostedArtwork {
         updatePlayer()
     }
 
-    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
+    override func arrangeSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, theme: LoomTheme) {
         if let item = ChatLoomDrawnWebpage.trackedItem(token), let layout = item.webpageLayout, layout !== shown {
             _ = apply(layout)
         }
@@ -610,7 +589,7 @@ final class ChatLoomDrawnWebpageLiveLayer: LoomHostedArtwork {
             fetchDisposable.set(automatic ? messageMediaFileInteractiveFetched(context: context, messageId: parent.id, messageReference: MessageReference(parent),
                                                                               file: video, userInitiated: false).start() : nil)
         }
-        statusDisposable.set((chatMessageFileStatus(context: context, message: parent, file: video) |> deliverOnMainQueue).start(next: { [weak self] status in
+        statusDisposable.set((chatMessageFileStatus(context: context, messageId: parent.id, file: video) |> deliverOnMainQueue).start(next: { [weak self] status in
             if case .Local = status {
                 self?.makePlayer(reference, context: context)
             }
@@ -636,7 +615,7 @@ final class ChatLoomDrawnWebpageLiveLayer: LoomHostedArtwork {
         surface.layer.opacity = 0
         surface.bounds = CGRect(origin: .zero, size: size)
         let player = MediaPlayer(postbox: context.account.postbox, userLocation: reference.userLocation, userContentType: reference.userContentType, reference: reference.resourceReference(file.resource), streamable: file.isStreamable, video: true, preferSoftwareDecoding: false, enableSound: false, volume: 0.0, fetchAutomatically: false)
-        player.actionAtEnd = kind == "video" || kind == "gvideo" || kind == "rvideo" || kind == "svideo" || kind == "round" ? .loop(nil) : .stop
+        player.actionAtEnd = kind == "video" || kind == "gvideo" || kind == "rvideo" || kind == "round" ? .loop(nil) : .stop
         layer.addSublayer(surface.layer)
         player.attachPlayerSurface(surface)
         self.player = player

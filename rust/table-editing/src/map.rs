@@ -24,6 +24,7 @@ pub struct TableMap<Id> {
     anchors: Vec<Anchor<Id>>,
     owners: Vec<Option<usize>>,
     well_formed: bool,
+    max_rowspan: usize,
 }
 
 impl<Id: Clone> TableMap<Id> {
@@ -32,6 +33,7 @@ impl<Id: Clone> TableMap<Id> {
         let mut owners = vec![None; rows * columns];
         let mut anchors = Vec::new();
         let mut clamped = false;
+        let mut max_rowspan = 1;
         let filled = if columns == 0 { &[] } else { table.rows.as_slice() };
         for (row, cells) in filled.iter().enumerate() {
             let mut column = 0;
@@ -46,6 +48,7 @@ impl<Id: Clone> TableMap<Id> {
                 let asked = (cell.colspan.max(1), cell.rowspan.max(1));
                 let colspan = asked.0.min((columns - column) as i64) as usize;
                 let rowspan = asked.1.min((rows - row) as i64) as usize;
+                max_rowspan = max_rowspan.max(rowspan);
                 clamped |= asked != (colspan as i64, rowspan as i64);
                 for covered in row..row + rowspan {
                     let start = covered * columns + column;
@@ -56,7 +59,7 @@ impl<Id: Clone> TableMap<Id> {
             }
         }
         let well_formed = !clamped && owners.iter().all(Option::is_some);
-        Self { rows, columns, anchors, owners, well_formed }
+        Self { rows, columns, anchors, owners, well_formed, max_rowspan }
     }
 
     pub fn rows(&self) -> usize {
@@ -106,6 +109,18 @@ impl<Id: Clone> TableMap<Id> {
         if rect.top > rect.bottom || rect.left > rect.right || top > bottom || left > right {
             return found;
         }
+        if self.max_rowspan == 1 {
+            for row in top as usize..=bottom as usize {
+                let start = row * self.columns;
+                let slots = &self.owners[start + left as usize..=start + right as usize];
+                for run in slots.chunk_by(|a, b| a == b) {
+                    if let Some(at) = run[0] {
+                        found.push(self.anchors[at].clone());
+                    }
+                }
+            }
+            return found;
+        }
         let mut seen = vec![false; self.anchors.len()];
         for row in top as usize..=bottom as usize {
             for column in left as usize..=right as usize {
@@ -119,26 +134,48 @@ impl<Id: Clone> TableMap<Id> {
         found
     }
 
-    pub fn expanded(&self, rect: Rect) -> Rect {
-        let mut current = rect;
-        loop {
-            let mut next = current;
-            for anchor in &self.anchors {
-                let (top, left) = (anchor.row as i64, anchor.column as i64);
-                let bottom = top + anchor.rowspan as i64 - 1;
-                let right = left + anchor.colspan as i64 - 1;
-                if top <= current.bottom && bottom >= current.top && left <= current.right && right >= current.left {
-                    next.top = next.top.min(top);
-                    next.left = next.left.min(left);
-                    next.bottom = next.bottom.max(bottom);
-                    next.right = next.right.max(right);
-                }
+    fn include_spans(&self, area: Rect, next: &mut Rect) {
+        let earliest = area.top.saturating_sub((self.max_rowspan - 1) as i64);
+        let start = self.anchors.partition_point(|anchor| (anchor.row as i64) < earliest);
+        let end = self.anchors.partition_point(|anchor| anchor.row as i64 <= area.bottom);
+        for anchor in &self.anchors[start.min(end)..end] {
+            if anchor.rowspan == 1 && anchor.colspan == 1 {
+                continue;
             }
-            if next == current {
-                return current;
+            let (top, left) = (anchor.row as i64, anchor.column as i64);
+            let bottom = top + anchor.rowspan as i64 - 1;
+            let right = left + anchor.colspan as i64 - 1;
+            if bottom >= area.top && left <= area.right && right >= area.left {
+                next.top = next.top.min(top);
+                next.left = next.left.min(left);
+                next.bottom = next.bottom.max(bottom);
+                next.right = next.right.max(right);
             }
-            current = next;
         }
+    }
+
+    pub fn expanded(&self, rect: Rect) -> Rect {
+        if self.anchors.len() == self.owners.len() {
+            return rect;
+        }
+        let mut current = rect;
+        let mut next = rect;
+        self.include_spans(current, &mut next);
+        while next != current {
+            let previous = current;
+            current = next;
+            if current.left != previous.left || current.right != previous.right {
+                self.include_spans(current, &mut next);
+                continue;
+            }
+            if current.top < previous.top {
+                self.include_spans(Rect { bottom: previous.top - 1, ..current }, &mut next);
+            }
+            if current.bottom > previous.bottom {
+                self.include_spans(Rect { top: previous.bottom + 1, ..current }, &mut next);
+            }
+        }
+        current
     }
 
     pub(crate) fn declared_before(&self, row: usize, column: usize) -> usize {

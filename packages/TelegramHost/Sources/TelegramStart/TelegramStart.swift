@@ -3,15 +3,13 @@ import AppUpdates
 import AppWiring
 import FeatureScreensUI
 import Foundation
-import FoundationUtils
 import ImageDecodeXPC
 import LoomCore
 import LoomSignalBridge
 import LoomUI
 import PlatformServices
-import Postbox
-import Strings
 import TelegramContext
+import TelegramCore
 import WindowChrome
 
 public final class TelegramStart {
@@ -19,7 +17,6 @@ public final class TelegramStart {
     public struct NewerProfile: Error {}
 
     public static let size = CGSize(width: 900, height: 640)
-    private static let systemBars: CGFloat = 80
 
     public let window: PortableWindow
     private let folder: StartFolder
@@ -35,9 +32,10 @@ public final class TelegramStart {
     public static var home: URL { StartFolder.home }
     public static var hasOwnFolder: Bool { StartFolder.name != nil }
 
-    static func minimumSize(for size: CGSize, on screens: [PlatformScreen]) -> CGSize {
-        let areas = screens.map(\.visibleFrame.size), available = CGSize(width: areas.map(\.width).min() ?? 0, height: areas.map { $0.height - systemBars }.min() ?? 0)
-        return LoomWindowScalePlan.clampedMinimum(minimum: WindowColumns.minimumSize, frame: size, maximum: CGSize(width: CGFloat.infinity, height: .infinity), available: available)
+    static func minimumSize(for size: CGSize, on screens: [PlatformScreen] = Platform.current.screens.all,
+                            minimum: CGSize = WindowColumns.minimumSize, titleBar: CGFloat = 32) -> CGSize {
+        CGSize(width: min(size.width, minimum.width, (screens.lazy.map(\.visibleFrame.width).min() ?? .infinity) / 2),
+               height: min(size.height, minimum.height, (screens.lazy.map(\.visibleFrame.height).min() ?? .infinity) / 2 - titleBar))
     }
 
     public static func takeMarkedLinks(from arguments: inout [String]) -> [String] {
@@ -66,23 +64,23 @@ public final class TelegramStart {
         return true
     }
 
-    public init(folder: URL, size: CGSize, isDark: Bool? = nil, usesTestServers: Bool = true, mapTiles: String? = nil, links: [String] = [], files: [String] = [], warn: @escaping (String) -> Void) throws {
+    public init(folder: URL, size: CGSize, isDark: Bool? = nil, usesTestServers: Bool = true, mapTiles: String? = nil, links: [String] = [], files: [String] = [], activationToken: @escaping (String) -> Void = { _ in }, warn: @escaping (String) -> Void) throws {
         self.warn = warn
         ApiEnvironment.ownFolder = folder
         AppHooks.installTexts()
-        let folder = try StartAccounts.opening(folder, warn: warn) { try StartFolder(folder, links: links, files: files, warn: warn) }, language = AppLanguage(in: folder.url)
+        let folder = try StartAccounts.opening(folder, warn: warn) { try StartFolder(folder, links: links, files: files, activationToken: activationToken, warn: warn) }, language = AppLanguage(in: folder.url)
         self.folder = folder
         System.updateScaleFactor(Platform.current.screens.main?.backingScaleFactor ?? System.backingScale)
         if let mapTiles {
             if let server = Self.tileServer(mapTiles) { Platform.mapTiles = server.tiles } else { warn("The map stays empty, because \(mapTiles) isn't the address of a tile server") }
         }
         window = PortableWindow(size: size)
-        window.minSize = Self.minimumSize(for: size, on: Platform.current.screens.all)
+        window.minSize = Self.minimumSize(for: size)
         window.backingScaleFactor = System.backingScale
         window.root.addSubview(screenScale)
         _ = AppInterfaceDirection.follow()
-        StartMenuKeys.install(StartMenuKeys.usual.merging([.W: { [unowned window] in window.closeOrHide() }]) { $1 }, in: window)
-        let open = { [unowned self] (encryption: ValueBoxEncryptionParameters) in
+        StartMenuKeys.install(in: window)
+        let open = { [unowned self] (encryption: EngineValueBoxEncryptionParameters) in
             armCrashMarker(folder: folder.crashFolder)
             let app = StartApp(folder, encryption: encryption, window: window, scale: screenScale.scale, isDark: isDark, usesTestServers: usesTestServers, language: language, updates: updates, warn: warn)
             self.app = app
@@ -105,7 +103,7 @@ public final class TelegramStart {
         }
         if folder.previousCrash?.isInstantCrash == true {
             StartLock.connect(window, isDark: isDark)
-            recovery = CrashRecoveryWindowController(in: window) { choice in
+            recovery = CrashRecoveryWindowController(in: window, update: updates.recovery) { choice in
                 guard choice == .resetLocalData else { return resume() }
                 if folder.erase() { return AppLock.startOver() }
                 warn("The local data in \(folder.url.path) can't be reset")

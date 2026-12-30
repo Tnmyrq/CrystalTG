@@ -75,6 +75,13 @@ class LintPortableTests(unittest.TestCase):
         self.assertEqual(lint.scan(self.root), {FEATURE: ["WebKit"]})
         self.assertEqual(lint.scan_drawing(self.root), {FEATURE: {"CoreGraphics": 1}})
 
+    def test_import_boundaries_follow_swift_tokens(self):
+        self.write(FEATURE, "import`AppKit`\n@_spi(SPI)import Cocoa\nimport struct`CoreGraphics`.CGPoint\nimport Metal\u0301\nimport WebKit🙂\n")
+        self.assertEqual(lint.scan(self.root), {FEATURE: ["AppKit", "Cocoa"]})
+        self.assertEqual(lint.scan_drawing(self.root), {FEATURE: {"CoreGraphics": 1}})
+        self.write(FEATURE, "import Darwin\nimport`Glibc`\n")
+        self.assertEqual(lint.scan(self.root), {})
+
     def test_platform_layers_tests_manifests_the_engine_and_the_app_are_exempt(self):
         for path in ("packages/PlatformMac/Sources/PlatformMac/A.swift", "packages/PlatformIOS/Sources/PlatformIOS/A.swift",
                      "packages/LoomAppKit/Sources/LoomAppKit/A.swift", "packages/Loom/Sources/LoomUI/A.swift",
@@ -330,6 +337,24 @@ class LintPortableTests(unittest.TestCase):
         self.assertEqual(self.run_lint("--update-baseline")[0], 0)
         with open(os.path.join(self.root, lint.BASELINE), encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["files"], {FEATURE: ["AppKit", "Cocoa", "QuartzCore"]})
+
+    def test_unreadable_matched_source_reports_error(self):
+        with mock.patch.object(os, "stat", side_effect=PermissionError("denied")):
+            with self.assertRaises(RuntimeError) as raised:
+                list(lint.sources(self.root, ["AppKit"]))
+        self.assertIn(FEATURE, str(raised.exception))
+
+    def test_invalid_drawing_entry_reports_baseline_error(self):
+        self.write(lint.BASELINE, json.dumps({
+            "files": {},
+            "total": 0,
+            "packages": {},
+            "drawing": {"a.swift": 1},
+            "drawing_total": 1,
+        }))
+        code, output = self.run_lint("--ci")
+        self.assertEqual(code, 1)
+        self.assertIn('"drawing"', output)
 
 
 if __name__ == "__main__":

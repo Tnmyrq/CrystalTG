@@ -3,9 +3,11 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -97,6 +99,17 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(command[command.index("-derivedDataPath") + 1], os.path.abspath("dd"))
         self.assertNotIn("-workspace", command)
 
+    @patch.object(measure.subprocess, "call", return_value=0)
+    def test_only_mac_package_builds_drop_the_tool_call_id(self, call):
+        settings = {"LOOM_PORTABLE": "1", "SWIFT_DETERMINISTIC_HASHING": "0"}
+        parent = dict(settings, CODEX_TOOL_CALL_ID="synthetic")
+        with patch.dict(os.environ, parent, clear=True):
+            for mac, package in ((True, "LoomWidgets"), (True, None), (False, None)):
+                with self.subTest(mac=mac, package=package), patch.object(measure, "MAC", mac):
+                    measure.build("dd", io.StringIO(), [], package)
+                    self.assertEqual(call.call_args.kwargs.get("env"), settings if package else None)
+                    self.assertEqual(dict(os.environ), parent)
+
     @patch.object(measure, "MAC", True)
     def test_timing_summary_does_not_add_a_link(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -105,6 +118,34 @@ class MeasureTests(unittest.TestCase):
                 f.write("Ld /tmp/LoomCore.o normal (in target 'LoomCore')\n")
                 f.write("Build Timing Summary\nLd (1 task) | 0.027 seconds\n")
             self.assertEqual(measure.count(log)["relinked"], ["LoomCore.o"])
+
+    def test_timing_summary_mention_does_not_truncate_link_steps(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                log = newline.join((
+                    "note: Build Timing Summary log follows",
+                    "Ld /tmp/B normal (in target 'B')",
+                    "  Build Timing Summary  ",
+                    "Ld (1 task) | 0.123 seconds",
+                ))
+                counted = measure.count_xcode(log)
+                self.assertEqual(counted["targets_relinked"], 1)
+                self.assertEqual(counted["relinked"], ["B"])
+                self.assertEqual(counted["timing"], {"Ld": [1, 0.123]})
+        no_summary = "note: Build Timing Summary log follows\nLd /tmp/C normal (in target 'C')\n"
+        self.assertEqual(measure.count_xcode(no_summary)["relinked"], ["C"])
+
+    def test_swiftpm_counts_source_names_with_spaces(self):
+        log = (
+            "[1/4] Compiling ChatUI Chat Row.swift\n"
+            "[2/4] Compiling ChatUI Chat Row.swift\n"
+            "[3/4] Compiling ChatUI Plain.swift\n"
+            "[4/4] Emitting module ChatUI\n"
+        )
+        counted = measure.count_swiftpm(log)
+        self.assertEqual(counted["swift_files"], 2)
+        self.assertEqual(counted["modules_rebuilt"], 1)
+        self.assertEqual(counted["compiled_per_target"], {"ChatUI": 2})
 
     def test_xcode_paths_with_spaces(self):
         log = r"""SwiftCompile normal arm64 Compiling\ One.swift /My\ App/One.swift (in target 'ChatUI')
@@ -192,7 +233,7 @@ SwiftCompile normal arm64 /My\ App/Shared.swift (in target 'SettingsUI')
     def test_failure_excerpt_preserves_utf8_log_and_handles_locale_stdout(self):
         log_text = "[1\u2009/\u20091] Telegram-product\nerror: \u2603\n"
 
-        def failed_build(folder, output, extra, package):
+        def failed_build(folder, output, extra, package, cancellation=None):
             output.buffer.write(log_text.encode("utf-8"))
             return 5, 1.0
 
@@ -339,6 +380,30 @@ print(Path(sys.argv[sys.argv.index(flag) + 1]).resolve())
         self.assertEqual(numbered.read_bytes(), b"another saved log\n")
         self.assert_history(["noop edit 1"], ["New"])
 
+    def test_another_measurement_cannot_edit_during_either_build(self):
+        probe = self.root / "Probe.swift"
+        original = b"func probe() {\n}\n"
+        probe.write_bytes(original)
+        driver = self.root / "packages/TelegramHost/build.py"
+        driver.write_text("""import os
+import subprocess
+import sys
+
+if os.environ["MEASURE_TEST_TARGET"] == "outer":
+    command = [sys.executable, "-B", "tools/build-speed/measure.py", "body", "--site", "Probe.swift", "func probe() {",
+               "--dd", "other", "--engine", "other", "--out", "other"]
+    result = subprocess.run(command, env=dict(os.environ, MEASURE_TEST_TARGET="inner"),
+                            capture_output=True, text=True, timeout=10)
+    print(result.returncode, result.stderr)
+""")
+        self.measure_cli("outer", "body", "--site", "Probe.swift", "func probe() {")
+        self.assertEqual(len(self.rows()), 2)
+        for row in self.rows():
+            self.assertIn("1 Cannot lock this checkout", Path(row["log"]).read_text())
+        self.assertFalse((self.root / "other").exists())
+        self.assertEqual(probe.read_bytes(), original)
+        self.measure_cli("inner", "noop")
+
     def test_edit_and_undo_logs_are_retained_when_repeated(self):
         probe = self.root / "Probe.swift"
         original = b"func probe() {\r\n}\r\n"
@@ -375,6 +440,206 @@ print(Path(sys.argv[sys.argv.index(flag) + 1]).resolve())
                                      capture_output=True, text=True)
             self.assertEqual(process.returncode, 2)
             self.assertIn("--runs must be positive", process.stderr)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def wait_for_marker(self, path, timeout=5):
+        deadline = time.monotonic() + timeout
+        while not path.exists():
+            if time.monotonic() >= deadline:
+                self.fail(f"Timed out while waiting for {path.name}")
+            time.sleep(0.01)
+
+    def start_cancellable_measurement(self, ignore_sigterm=False, with_worker=False):
+        probe = self.root / "Probe.swift"
+        original = b"func probe() {\r\n}\r\n"
+        probe.write_bytes(original)
+        driver = self.root / "packages/TelegramHost/build.py"
+        driver.write_text("""import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+def wait_for_release():
+    deadline = time.monotonic() + 10
+    while not Path("release").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+def stopped(signum, frame):
+    Path("stopping").write_text(str(signum))
+    if "--test-worker" not in sys.argv:
+        wait_for_release()
+    Path("observed-at-stop").write_bytes(Path("Probe.swift").read_bytes())
+    Path("builder-done").touch()
+    sys.exit(128 + signum)
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN if "--ignore-test-term" in sys.argv else stopped)
+signal.signal(signal.SIGINT, stopped)
+if "--test-worker" in sys.argv:
+    subprocess.Popen([sys.executable, "-B", "worker.py"])
+Path("builder-ready.tmp").write_text(str(os.getpid()))
+Path("builder-ready.tmp").replace("builder-ready")
+wait_for_release()
+Path("builder-done").touch()
+""", encoding="utf-8")
+        folder_arg = "--dd" if sys.platform == "darwin" else "--engine"
+        command = [sys.executable, "-B", str(self.script), "body", "--site", "Probe.swift", "func probe() {",
+                   folder_arg, str(self.root), "--out", str(self.out)]
+        if ignore_sigterm:
+            command.append("--build-arg=--ignore-test-term")
+        if with_worker:
+            command.append("--build-arg=--test-worker")
+            (self.root / "worker.py").write_text("""import signal
+import time
+from pathlib import Path
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+deadline = time.monotonic() + 10
+while not Path("release").exists() and time.monotonic() < deadline:
+    with Path("worker-heartbeat").open("ab") as output:
+        output.write(b"x")
+    if b"_ = 0" not in Path("Probe.swift").read_bytes():
+        Path("worker-saw-restored").touch()
+    Path("worker-ready").touch()
+    time.sleep(0.01)
+""", encoding="utf-8")
+        process = subprocess.Popen(command, cwd=self.root, start_new_session=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.cleanup_cancellable_measurement, process)
+        self.wait_for_marker(self.root / "builder-ready")
+        self.assertIn(b"_ = 0", probe.read_bytes())
+        return process, command, probe, original
+
+    def cleanup_cancellable_measurement(self, process):
+        (self.root / "release").touch()
+        try:
+            process.communicate(timeout=6)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate(timeout=3)
+        if (self.root / "builder-ready").exists():
+            if not (self.root / "builder-done").exists():
+                try:
+                    os.kill(int((self.root / "builder-ready").read_text()), 0)
+                except ProcessLookupError:
+                    return
+            self.wait_for_marker(self.root / "builder-done")
+        if (self.root / "worker-ready").exists():
+            time.sleep(0.05)
+
+    def assert_cancelled_build(self, signum, group=False, concurrent=False, external_edit=None):
+        process, command, probe, original = self.start_cancellable_measurement()
+        edited = probe.read_bytes()
+        if external_edit is not None:
+            probe.write_bytes(external_edit)
+        if group:
+            os.killpg(process.pid, signum)
+        else:
+            process.send_signal(signum)
+        self.wait_for_marker(self.root / "stopping")
+        self.assertIsNone(process.poll(), "runner must wait for its builder before restoring sources")
+        expected = edited if external_edit is None else external_edit
+        self.assertEqual(probe.read_bytes(), expected)
+        if concurrent:
+            process.send_signal(signum)
+            second = subprocess.run(command[:-2] + ["--out", str(self.root / "other")],
+                                    cwd=self.root, capture_output=True, text=True, timeout=3)
+            self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
+            self.assertIn("Cannot lock", second.stderr)
+            self.assertFalse((self.root / "other").exists())
+            self.assertIsNone(process.poll())
+            self.assertEqual(probe.read_bytes(), expected)
+        (self.root / "release").touch()
+        stdout, stderr = process.communicate(timeout=6)
+        self.assertEqual((self.root / "stopping").read_text(), str(int(signum)))
+        self.assertTrue((self.root / "builder-done").exists())
+        self.assertEqual((self.root / "observed-at-stop").read_bytes(), expected)
+        self.assertEqual(probe.read_bytes(), original if external_edit is None else external_edit)
+        self.assertNotIn("median", stdout)
+        self.assertFalse((self.out / "results.jsonl").exists())
+        self.assertEqual(len(list(self.out.glob("log-*.txt"))), 1)
+        if external_edit is not None:
+            self.assertEqual(process.returncode, 1, stdout + stderr)
+            self.assertIn("Probe.swift changed during the build", stderr)
+        else:
+            expected_code = -signal.SIGINT if signum == signal.SIGINT else 128 + signal.SIGTERM
+            self.assertEqual(process.returncode, expected_code, stdout + stderr)
+
+    @unittest.skipUnless(os.name == "posix", "uses catchable POSIX signals")
+    def test_direct_sigterm_stops_builder_restores_and_holds_lock(self):
+        self.assert_cancelled_build(signal.SIGTERM, concurrent=True)
+
+    @unittest.skipUnless(os.name == "posix", "uses catchable POSIX signals")
+    def test_group_sigterm_stops_builder_before_restoring(self):
+        self.assert_cancelled_build(signal.SIGTERM, group=True)
+
+    @unittest.skipUnless(os.name == "posix", "uses catchable POSIX signals")
+    def test_group_sigint_still_stops_builder_before_restoring(self):
+        self.assert_cancelled_build(signal.SIGINT, group=True)
+
+    @unittest.skipUnless(os.name == "posix", "uses catchable POSIX signals")
+    def test_direct_sigterm_escalates_when_builder_ignores_it(self):
+        process, _, probe, original = self.start_cancellable_measurement(ignore_sigterm=True)
+        child_pid = int((self.root / "builder-ready").read_text())
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=8)
+        self.assertEqual(probe.read_bytes(), original)
+        self.assertEqual(process.returncode, 128 + signal.SIGTERM, stdout + stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid, 0)
+        self.assertFalse((self.root / "builder-done").exists(), "stand-in must be stopped before natural exit")
+        self.assertFalse((self.out / "results.jsonl").exists())
+        self.assertNotIn("median", stdout)
+
+
+    @unittest.skipUnless(os.name == "posix", "uses catchable POSIX signals")
+    def test_sigterm_stops_same_group_worker_even_if_builder_exits_first(self):
+        process, _, probe, original = self.start_cancellable_measurement(with_worker=True)
+        self.wait_for_marker(self.root / "worker-ready")
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=6)
+        self.assertEqual(probe.read_bytes(), original)
+        self.assertEqual(process.returncode, 128 + signal.SIGTERM, stdout + stderr)
+        self.assertTrue((self.root / "builder-done").exists())
+        heartbeat = self.root / "worker-heartbeat"
+        final = heartbeat.read_bytes()
+        time.sleep(0.15)
+        self.assertEqual(heartbeat.read_bytes(), final, "worker still running after source restoration")
+        self.assertFalse((self.root / "worker-saw-restored").exists())
+        self.assertFalse((self.out / "results.jsonl").exists())
+        self.assertNotIn("median", stdout)
+
+    @unittest.skipUnless(os.name == "posix", "uses catchable POSIX signals")
+    def test_sigterm_keeps_external_save(self):
+        self.assert_cancelled_build(signal.SIGTERM, external_edit=b"func updated() {}\r\n")
+
+    @unittest.skipUnless(os.name == "posix", "uses catchable POSIX signals")
+    def test_sigterm_after_writing_probe_before_restore_token(self):
+        probe = self.root / "Probe.swift"
+        original = b"func probe() {\r\n}\r\n"
+        probe.write_bytes(original)
+        wrapper = self.script.parent / "interrupt.py"
+        wrapper.write_text("""import os
+import signal
+import measure
+
+write = measure.write
+
+def interrupt_after_write(path, data):
+    write(path, data)
+    if path == "Probe.swift" and b"_ = 0" in data:
+        os.kill(os.getpid(), signal.SIGTERM)
+
+measure.write = interrupt_after_write
+measure.main()
+""", encoding="utf-8")
+        folder_arg = "--dd" if sys.platform == "darwin" else "--engine"
+        process = subprocess.run([sys.executable, "-B", str(wrapper), "body", "--site", "Probe.swift",
+                                  "func probe() {", folder_arg, str(self.root), "--out", str(self.out)],
+                                 cwd=self.root, capture_output=True, text=True, timeout=5)
+        self.assertEqual(probe.read_bytes(), original, process.stdout + process.stderr)
+        self.assertEqual(process.returncode, 128 + signal.SIGTERM, process.stdout + process.stderr)
         self.assertEqual(list(self.out.iterdir()), [])
 
     def test_successful_repetitions_still_print_the_median(self):

@@ -7,10 +7,9 @@ import RichTextEditorCore
 @available(macOS 12, *)
 final class GapCursorTests: AppKitTestCase {
     private func canvas() -> DocumentCanvasSession {
-        let v = makeCanvas([
+        makeCanvas([
             .core(para("a", "Above")), .media(MediaBlock(id: BlockID("img"), kind: .image, mediaID: "x", caption: [TextRun(text: "Cap")]))
         ], width: 300, height: 300)
-        return v
     }
 
     func testCustomEmojiAtMediaGapCreatesParagraphBeforeTheCaptionedMedia() throws {
@@ -19,8 +18,7 @@ final class GapCursorTests: AppKitTestCase {
     }
 
     func testCustomEmojiAtButtonCreatesParagraphAfterTheRow() throws {
-        let view = DocumentCanvasSession()
-        view.setBlocks([.buttonRow(ButtonRowBlock(id: BlockID("buttons")))], width: 300)
+        let view = makeCanvas([.buttonRow(ButtonRowBlock(id: BlockID("buttons")))], width: 300)
         try checkInsertion(view, position: view.boxes[0].nodeStart + 1, paragraphIndex: 1)
     }
 
@@ -30,15 +28,12 @@ final class GapCursorTests: AppKitTestCase {
     }
 
     func testFormulaAtButtonBoundaryCreatesParagraphAfterTheRow() throws {
-        let view = DocumentCanvasSession()
-        view.setBlocks([.buttonRow(ButtonRowBlock(id: BlockID("buttons")))], width: 300)
+        let view = makeCanvas([.buttonRow(ButtonRowBlock(id: BlockID("buttons")))], width: 300)
         try checkInsertion(view, position: view.boxes[0].nodeStart, paragraphIndex: 1, formula: "a+b")
     }
 
     private func checkInsertion(_ view: DocumentCanvasSession, position: Int, paragraphIndex: Int, formula: String? = nil) throws {
-        let manager = UndoManager()
-        manager.groupsByEvent = false
-        view.undoManagerOverride = manager
+        let manager = undoManager(view)
         let original = view.currentModelBlocks()
         view.setCaret(global: position)
         manager.beginUndoGrouping()

@@ -1,6 +1,6 @@
 import Colors; import FoundationUtils
+import PlatformServices
 import TelegramCore
-import Postbox
 import TelegramTheme
 import TelegramContext
 import TelegramUtils
@@ -15,15 +15,9 @@ extension StarGift.UniqueGift.Attribute.Rarity {
     public var badgeText: String {
         switch self {
         case let .permille(value):
-            if value == 0 {
-                return "<0.1%"
-            }
-            let percent = Double(value) / 10.0
-            if percent.truncatingRemainder(dividingBy: 1) == 0 {
-                return "\(Int(percent))%"
-            } else {
-                return String(format: "%.1f%%", percent)
-            }
+            let isWhole = value > 0 && value % 10 == 0
+            let percent = String(format: isWhole ? "%.0f%%" : "%.1f%%", locale: SystemLanguage.formats, Double(max(value, 1)) / 10)
+            return value == 0 ? "<" + percent : percent
         case .rare:
             return L.gift.uniqueRarityRare
         case .epic:
@@ -93,10 +87,6 @@ func transferAttributeRows(gift unique: StarGift.UniqueGift, includeValue: Bool)
 public struct GiftPinnedInfo: Equatable {
     public var pinnedInfo: Bool
     public var reference: StarGiftReference
-    public init(pinnedInfo: Bool, reference: StarGiftReference) {
-        self.pinnedInfo = pinnedInfo
-        self.reference = reference
-    }
 }
 
 func giftAuthorMenuItems(title: String, username: String?, about: EnginePeerCachedInfoItem<String?>, avatar: ContextMenuItem?, open: @escaping () -> Void) -> [ContextMenuItem] {

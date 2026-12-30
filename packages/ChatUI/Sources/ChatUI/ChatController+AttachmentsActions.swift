@@ -1,6 +1,5 @@
 import PlatformServices
 import Foundation
-import Postbox
 import SwiftSignalKit
 import FeatureNavigation
 import InputDataUI
@@ -10,8 +9,6 @@ import AppAnalytics
 
 extension ChatController {
     func installAttachmentsActions() {
-        let context = self.context
-        let chatInteraction = self.chatInteraction
         chatInteraction.attachFiles = { [weak self] in self?.openAttachmentFiles($0) }
 
         chatInteraction.attachPicture = { [weak self] in
@@ -19,13 +16,7 @@ extension ChatController {
             guard let `self` = self else {return}
             if let window = self.window {
                 let journey = self.chatInteraction.makeMediaAnalyticsJourney(context: analyticsContext, entry: .imagePicker, mode: .media, source: self.analyticsScreen)
-                guard self.chatInteraction.presentation.canAttach(.photos) else {
-                    journey?.fail(.permission)
-                    if let text = self.chatInteraction.presentation.attachRestrictionText(.photos) {
-                        LoomAppUI.toast(text, for: window)
-                    }
-                    return
-                }
+                guard self.chatInteraction.checkAttachmentPermission(.photos, in: window, journey: journey) else { return }
                 let selectionAction = self.chatInteraction.captureDeferredSendAction()
                 FeatureFilePanelsHooks.pickImage(for: window, analyticsContext: analyticsContext, completion: { [weak self] picture in
                     guard let self else {
@@ -34,51 +25,26 @@ extension ChatController {
                     }
                     guard selectionAction.takeIfCurrent(onInvalidated: { journey?.discard() }) else { return }
                     if let picture {
-                        journey?.preparing()
-                        let preparedAction = self.chatInteraction.captureDeferredSendAction()
                         let file = switch picture {
                         case let .image(image): putToTemp(image: image)
                         case let .photo(data): putToTemp(imageData: data)
                         }
-                        let signal = file |> deliverOnMainQueue
-                        _ = (analyticsContext ?? Analytics.shared.unresolvedContext()).preservingPresentation(signal).start(next: { [weak self] path in
-                            guard let self else {
-                                journey?.discard()
-                                return
-                            }
-                            guard preparedAction.takeIfCurrent(onInvalidated: { journey?.discard() }) else { return }
-                            self.chatInteraction.showPreviewSender([URL(fileURLWithPath: path)], true, nil, analyticsContext: analyticsContext, journey: journey)
-                        })
+                        self.chatInteraction.showPreviewSender(of: file |> map { [URL(fileURLWithPath: $0)] }, true, analyticsContext: analyticsContext, journey: journey)
                     } else {
                         journey?.discard()
                     }
                 })
             }
         }
-
-        chatInteraction.attachLocation = { [weak self] morphRegion in
-            guard let `self` = self else {return}
-            self.chatInteraction.showLocationPicker(morphRegion: morphRegion)
-        }
-
-        chatInteraction.attachAudio = { [weak self] morphRegion in
-            guard let `self` = self else { return }
-            guard self.chatInteraction.presentation.canAttach(.music) else {
-                if let text = self.chatInteraction.presentation.attachRestrictionText(.music) {
-                    LoomAppUI.toast(text, for: context.window)
-                }
-                return
-            }
-            LoomScreens.present(LoomScreens.modal("peermedia.sendaudio", context: context, native: ["chatInteraction": self.chatInteraction]), for: context.window, morphRegion: morphRegion)
-        }
     }
 
     private func openAttachmentFiles(_ picker: ChatAttachmentPicker) {
         let asMedia = picker != .files && picker != .folders
-        let exts: [String]? = picker == .photos ? FeatureFilePanelsHooks.photoExts : picker == .videos ? MediaFileKinds.filmExtensions : picker == .folders ? [] : nil
+        let media = picker == .photosAndVideos && Platform.current.filePanels.prefersMediaPicker
+        let exts: [String]? = media ? FeatureFilePanelsHooks.mediaExts : picker == .photos ? FeatureFilePanelsHooks.photoExts
+            : picker == .videos ? MediaFileKinds.filmExtensions : picker == .folders ? [] : nil
         let analyticsContext = chatInteraction.captureAnalyticsContext()
         guard let window else { return }
-        let context = self.context
         let journey = chatInteraction.makeMediaAnalyticsJourney(context: analyticsContext, entry: asMedia && picker != .media ? .attachPhotoVideo : .attachFile, mode: asMedia ? .media : .file, source: analyticsScreen)
         let selectionAction = chatInteraction.captureDeferredSendAction()
         if let slowMode = chatInteraction.presentation.slowMode, let errorText = slowMode.errorText {
@@ -88,13 +54,7 @@ extension ChatController {
             return
         }
         guard chatInteraction.peer != nil else { return }
-        guard chatInteraction.presentation.canAttach(picker) else {
-            journey?.fail(.permission)
-            if let text = chatInteraction.presentation.attachRestrictionText(picker) {
-                LoomAppUI.toast(text, for: window)
-            }
-            return
-        }
+        guard chatInteraction.checkAttachmentPermission(picker, in: window, journey: journey) else { return }
 
         FeatureFilePanelsHooks.filePanel(with: exts, allowMultiple: true, canChooseDirectories: true, for: window, analyticsContext: analyticsContext, cancelled: {
             guard selectionAction.takeIfCurrent(onInvalidated: { journey?.discard() }) else { return }
@@ -103,7 +63,7 @@ extension ChatController {
             guard let self else { journey?.discard(); return }
             guard selectionAction.takeIfCurrent(onInvalidated: { journey?.discard() }) else { return }
             guard let result else { journey?.discard(); return }
-            self.chatInteraction.showSelectedFiles(result, asMedia: asMedia, analyticsContext: analyticsContext, journey: journey)
+            self.chatInteraction.showPreviewSender(result.map { URL(fileURLWithPath: $0, isDirectory: false) }, asMedia, nil, analyticsContext: analyticsContext, journey: journey)
         })
     }
 }

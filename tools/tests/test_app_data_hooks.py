@@ -14,7 +14,7 @@ PORTABLE_HOST = REPO / "packages/TelegramHost/Sources/TelegramStart/StartContext
 WALLET = {"features", "walletBalance", "walletProtection"}
 CALLED_DIRECTLY = {
     "avatarName", "canSend", "clearRecentSettings", "countryFlag", "folderSharing", "languageCatalog", "languageCode", "listDate",
-    "localizationRevision", "onlineCounts", "refreshSelection", "solarTimes", "stickerName", "storeFolder", "updateMemberRank", "workspace",
+    "localizationRevision", "onlineCounts", "solarTimes", "stickerName", "storeFolder", "updateMemberRank", "workspace",
 }
 
 
@@ -92,9 +92,18 @@ class AppDataHookTests(unittest.TestCase):
         app = APP.read_text()
         self.assertIn("hooks.connect(self)", app)
         wiring = WIRING.read_text()
-        self.assertIn("deleteHiddenSpace = ", wiring)
-        broken = wiring.replace("deleteHiddenSpace = ", "let unused = ")
-        self.assertIn("deleteHiddenSpace", declared(BACKEND.read_text()) - installed(SCREENS.read_text(), broken, mac(app)))
+        hooks = declared(BACKEND.read_text())
+        self.assertNotIn("confirmClearHistory", hooks)
+        self.assertNotIn("openMiniApp", hooks)
+        for name in ("discovery", "createSupergroup"):
+            with self.subTest(hook=name):
+                self.assertIn(name + " = ", wiring)
+                broken = wiring.replace(name + " = ", "let unused = ")
+                self.assertEqual(hooks - installed(SCREENS.read_text(), broken, mac(app)), {name})
+        screens = SCREENS.read_text()
+        self.assertIn("chatLocation = context.openChatLocations", screens)
+        broken = screens.replace("chatLocation = ", "let unused = ")
+        self.assertIn("chatLocation", declared(BACKEND.read_text()) - installed(broken, WIRING.read_text(), mac(app)))
 
 
 if __name__ == "__main__":

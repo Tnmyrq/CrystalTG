@@ -14,8 +14,8 @@ public struct SettingsAgentItem: Equatable {
 }
 
 public enum SettingsAgentSearch {
-    static func catalog<Context: AccountContextProtocol>(context: Context, data: SettingsRootData<Context>, recent: Bool) -> Signal<Value, NoError> {
-        let entries = settingsSearchableItems(context: context)
+    static func catalog<Context: AccountContextProtocol>(context: Context, data: SettingsRootData<Context>, recent: Bool, features: Value) -> Signal<Value, NoError> {
+        let entries = settingsSearchableItems(context: context, features: features)
         let menu = recent ? Signal<[SettingsSearchableItem<Context>]?, NoError>.single(nil) |> then(entries |> map(Optional.some)) : entries |> map(Optional.some)
         let faq: Signal<[SettingsSearchableItem<Context>], NoError> = .single([]) |> then(recent && LoomSkinHost.token("accountInfoLayout", screen: "settings.root") != 1 ? .complete() : faqSearchableItems(context: context))
         let history: Signal<[SettingsSearchableItemId]?, NoError> = recent ? context.engine.settingsSearchRecentItems() |> map(Optional.some) : .single(nil)
@@ -31,7 +31,13 @@ public enum SettingsAgentSearch {
         let item = data.catalog[position]
         guard item.id.index == id else { return call.reply() }
         context.engine.addRecentSettingsSearchItem(item.id)
-        if let load = item.load { return call.complete(load(context), value: { $0 }) }
+        if let load = item.load {
+            call.waiveTimeout()
+            let request = (load(context) |> deliverOnMainQueue).start(next: { call.reply($0) }, completed: { call.reply() })
+            call.onCancel { request.dispose() }
+            data.searchRequest.set(ActionDisposable { request.dispose(); call.reply() })
+            return
+        }
         item.open(context, context.bindings.rootNavigation()) { presentSettingsSearchController($0, context: context) }
         call.reply()
     }
@@ -64,7 +70,11 @@ public enum SettingsAgentSearch {
                 guard let item = items.first(where: { $0.id.index == id }), opensScreen(item.id) else {
                     return false
                 }
-                item.open(context, context.bindings.rootNavigation()) { presentSettingsSearchController($0, context: context) }
+                if let load = item.load {
+                    _ = load(context).start()
+                } else {
+                    item.open(context, context.bindings.rootNavigation()) { presentSettingsSearchController($0, context: context) }
+                }
                 return true
             }
     }

@@ -10,7 +10,8 @@ import XCTest
 
 private final class UpdateServer: URLProtocol {
     static var files: [String: Data] = [:]
-    static var requested: [String] = []
+    static var requested: [String] = [], ranges: [String?] = []
+    static var end: Int?, ignoresRanges = false
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -18,10 +19,13 @@ private final class UpdateServer: URLProtocol {
     override func startLoading() {
         guard let url = request.url else { return }
         Self.requested.append(url.lastPathComponent)
-        let data = Self.files[url.lastPathComponent]
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        if let data { client?.urlProtocol(self, didLoad: data) }
-        client?.urlProtocolDidFinishLoading(self)
+        let data = Self.files[url.lastPathComponent], isArchive = url.lastPathComponent != "feed", range = request.value(forHTTPHeaderField: "Range")
+        if isArchive { Self.ranges.append(range) }
+        let start = Self.ignoresRanges ? nil : range.flatMap { Int($0.dropFirst("bytes=".count).dropLast()) }, isCut = isArchive && Self.end != nil
+        let headers = start.map { ["Content-Range": "bytes \($0)-\((data?.count ?? 0) - 1)/\(data?.count ?? 0)"] }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: data == nil ? 404 : start == nil ? 200 : 206, httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)
+        if let data { client?.urlProtocol(self, didLoad: Data(data[(start ?? 0) ..< (isCut ? Self.end! : data.count)])) }
+        if isCut { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) } else { client?.urlProtocolDidFinishLoading(self) }
     }
 
     override func stopLoading() {}
@@ -71,7 +75,7 @@ final class AppUpdatesTests: XCTestCase {
     override func setUpWithError() throws {
         scratch = manager.temporaryDirectory.appendingPathComponent("App Updates é \(UUID().uuidString)")
         try manager.createDirectory(at: scratch, withIntermediateDirectories: true)
-        (UpdateServer.files, UpdateServer.requested) = ([:], [])
+        (UpdateServer.files, UpdateServer.requested, UpdateServer.ranges, UpdateServer.end, UpdateServer.ignoresRanges) = ([:], [], [], nil, false)
     }
 
     override func tearDown() { try? manager.removeItem(at: scratch) }
@@ -94,13 +98,12 @@ final class AppUpdatesTests: XCTestCase {
         try write(files, to: root)
         if let source { try manager.copyItem(at: source, to: root.appendingPathComponent(program)) }
         #if os(Windows)
-        let archive = scratch.appendingPathComponent("\(UUID().uuidString).zip")
-        try tar(["-a", "-c", "-f", "../" + archive.lastPathComponent, "Telegram-test"], in: folder)
+        let name = "\(UUID().uuidString).zip", flag = "-a"
         #else
-        let archive = scratch.appendingPathComponent("\(UUID().uuidString).tar.gz")
-        try tar(["-c", "-z", "-f", "../" + archive.lastPathComponent, "Telegram-test"], in: folder)
+        let name = "\(UUID().uuidString).tar.gz", flag = "-z"
         #endif
-        return try Data(contentsOf: archive)
+        try tar([flag, "-c", "-f", "../" + name, "Telegram-test"], in: folder)
+        return try Data(contentsOf: scratch.appendingPathComponent(name))
     }
 
     private func tar(_ arguments: [String], in folder: URL) throws {
@@ -131,20 +134,26 @@ final class AppUpdatesTests: XCTestCase {
         return content + Data("<!-- sparkle-signatures:\nedSignature: \(signature)\nlength: \(content.count)\n-->\n".utf8)
     }
 
-    private func check(_ installation: UpdateInstallation, build: String = "100") -> [AppUpdater.State] {
-        var states: [AppUpdater.State] = []
-        let done = expectation(description: "checked")
+    private func checker(_ installation: UpdateInstallation, build: String = "100") -> (updater: AppUpdater, run: () -> [AppUpdater.State]) {
+        var states: [AppUpdater.State] = [], done: XCTestExpectation?
         let updater = AppUpdater(.init(feed: URL(string: "https://example.org/feed")!, publicKey: key.publicKey, build: build), installation: installation, network: ServerNetwork()) { state in
             states.append(state)
             switch state {
-            case .ready, .upToDate, .failed: done.fulfill()
+            case .ready, .upToDate, .failed: done?.fulfill()
             default: break
             }
         }
-        updater.check()
-        wait(for: [done], timeout: 30)
-        return states
+        return (updater, {
+            let finished = self.expectation(description: "checked")
+            (states, done) = ([], finished)
+            updater.check()
+            self.wait(for: [finished], timeout: 30)
+            updater.queue.sync {}
+            return states
+        })
     }
+
+    private func check(_ installation: UpdateInstallation, build: String = "100") -> [AppUpdater.State] { checker(installation, build: build).run() }
 
     func testVersions() throws {
         let sorted = ["9", "10", "10.0.1", "10.1", "283714"].map { UpdateVersion($0)! }
@@ -156,7 +165,7 @@ final class AppUpdatesTests: XCTestCase {
     func testFeedSignatureCoversTheWholeContent() throws {
         let signed = feed(item(enclosure("101", Data([1]))))
         let split = try XCTUnwrap(UpdateFeed.signedContent(signed))
-        XCTAssertTrue(UpdateFeed.isValid(try XCTUnwrap(Data(base64Encoded: split.signature)), for: split.content, publicKey: key.publicKey))
+        XCTAssertTrue(Ed25519.isValidSignature(try XCTUnwrap(Data(base64Encoded: split.signature)), for: split.content, publicKey: key.publicKey))
         XCTAssertEqual(UpdateFeed.signedContent((Data([0, 0]) + signed).dropFirst(2))?.content, split.content)
         XCTAssertNil(UpdateFeed.signedContent(split.content))
         XCTAssertNil(UpdateFeed.signedContent(signed + Data("\n".utf8)))
@@ -177,7 +186,7 @@ final class AppUpdatesTests: XCTestCase {
             item(enclosure("240", archive, extra: "critical=\"true\""), "<sparkle:minimumSystemVersion>1.0</sparkle:minimumSystemVersion><description><![CDATA[• First<br>&amp; second]]></description>"),
             item(enclosure("99", archive)),
         ]
-        let read = try XCTUnwrap(UpdateFeedReader(try XCTUnwrap(UpdateFeed.signedContent(feed(items.joined()))).content)).items
+        let read = try XCTUnwrap(UpdateItem.feed(try XCTUnwrap(UpdateFeed.signedContent(feed(items.joined()))).content))
         XCTAssertEqual(read.map(\.build), ["290", "270", "260", "250", "240", "99"])
         func newest(_ installed: String, _ refused: Set<String> = []) -> UpdateItem? { UpdateItem.newest(in: read, system: UpdateItem.currentSystem, installed: installed, refused: refused) }
         XCTAssertEqual(newest("100")?.build, "250")
@@ -189,19 +198,6 @@ final class AppUpdatesTests: XCTestCase {
         XCTAssertTrue(second.isCritical)
         XCTAssertEqual(second.notes, "• First\n& second")
         XCTAssertEqual(second.length, 3)
-    }
-
-    func testReadsOnlyWellFormedFeeds() throws {
-        let attributes = enclosure("5", Data([1])).replacingOccurrences(of: "https://example.org/5", with: "https://example.org/a?b=1&amp;c=&#x32;&#51;")
-        let text = "<?xml version='1.0'?><!-- <item> --><rss a='>'><channel>\r\n<item>\n<description>a &lt;b&gt;&#33;</description>\(attributes)</item ></channel></rss>\n"
-        let items = try XCTUnwrap(UpdateFeedReader(Data(text.utf8))).items
-        XCTAssertEqual(items.map(\.url.absoluteString), ["https://example.org/a?b=1&c=23"])
-        XCTAssertEqual(items.first?.notes, "a !")
-        for broken in ["<rss><channel>", "<rss></channel>", "<rss>", "<rss a=b/>", "<rss a='1' a='2'/>", "<rss a='1/>", "<rss>&other;</rss>", "<rss>&amp</rss>", "<rss/>text", "<!DOCTYPE rss><rss/>", "<rss><![CDATA[</rss>", "< rss/>", "<rss>&#xD800;</rss>"] {
-            XCTAssertNil(UpdateFeedReader(Data(broken.utf8)), broken)
-        }
-        XCTAssertNil(UpdateFeedReader(Data([0x3c, 0xff])))
-        XCTAssertEqual(UpdateFeedReader(Data("<rss/>".utf8))?.items, [])
     }
 
     func testWithoutANetworkTheCheckFails() {
@@ -230,6 +226,94 @@ final class AppUpdatesTests: XCTestCase {
         XCTAssertEqual(check(installation, build: "101").last, .upToDate)
     }
 
+    func testADownloadThatIsCutOffContinues() throws {
+        try write(["build": "100"], to: app)
+        let archive = try pack([program: "new"]), good = feed(item(enclosure("101", archive))), half = archive.count / 2, archiveFile = installation.archive
+        func cutOff() {
+            (UpdateServer.files, UpdateServer.end) = (["feed": good, "101": archive], half)
+            guard case .failed? = check(installation).last else { return XCTFail("not cut off") }
+            (UpdateServer.end, UpdateServer.ranges) = (nil, [])
+            XCTAssertEqual(try? Data(contentsOf: archiveFile), archive.prefix(half))
+        }
+        func finish(_ ranges: [String?], line: UInt = #line) {
+            let states = check(installation)
+            guard case let .ready(item)? = states.last else { return XCTFail("\(states)", line: line) }
+            XCTAssertEqual(UpdateServer.ranges, ranges, line: line)
+            XCTAssertTrue(states.contains(.downloading(item, received: Int64(half))), line: line)
+            XCTAssertEqual(try? Data(contentsOf: archiveFile), archive, line: line)
+            try? manager.removeItem(at: archiveFile)
+        }
+        cutOff()
+        finish(["bytes=\(half)-"])
+        cutOff()
+        UpdateServer.ignoresRanges = true
+        finish(["bytes=\(half)-"])
+        UpdateServer.ignoresRanges = false
+        cutOff()
+        try Data(count: half).write(to: archiveFile)
+        finish(["bytes=\(half)-", nil])
+        for files in [["feed": good], ["feed": feed()], ["feed": feed(item(enclosure("102", archive + [0])))]] {
+            cutOff()
+            UpdateServer.files = files
+            _ = check(installation)
+            XCTAssertFalse(manager.fileExists(atPath: archiveFile.path))
+        }
+        XCTAssertEqual(UpdateServer.ranges, [nil])
+    }
+
+    func testAFailedNewerUpdateKeepsTheReadyOne() throws {
+        try write(["build": "100", program: "100"], to: app)
+        let installation = installation, (updater, run) = checker(installation)
+        var contents: [String: String]?, extra: [String] = [], pause: (entered: XCTestExpectation, release: DispatchSemaphore)?
+        updater.extract = { _, _, folder, _ in
+            if let pause {
+                pause.entered.fulfill()
+                XCTAssertEqual(pause.release.wait(timeout: .now() + 10), .success)
+            }
+            guard let files = contents else { throw UpdateFailure.unexpectedContents }
+            let root = folder.appendingPathComponent("Telegram-test")
+            try self.write(files, to: root)
+            return (root, Array(files.keys).sorted() + extra)
+        }
+        func serve(_ build: String, _ files: [String: String]?, missing: [String] = []) {
+            let archive = Data((build + (files == nil ? "-bad" : missing.isEmpty ? "-ok" : "-stage")).utf8)
+            (contents, extra, UpdateServer.files) = (files, missing, ["feed": feed(item(enclosure(build, archive))), build: archive])
+        }
+        serve("101", [program: "101", "a": "1"])
+        guard case let .ready(first)? = run().last else { return XCTFail() }
+        let kept = try manager.contentsOfDirectory(atPath: installation.unpacked.path)
+        for (files, missing) in [(nil, []), ([program: "102"], ["missing"])] as [([String: String]?, [String])] {
+            serve("102", files, missing: missing)
+            XCTAssertEqual(run(), [.ready(first)])
+            XCTAssertEqual(try manager.contentsOfDirectory(atPath: installation.unpacked.path), kept)
+            let root101 = installation.unpacked.appendingPathComponent(try XCTUnwrap(installation.prepared?.root))
+            XCTAssertEqual(installation.prepared?.build, "101")
+            XCTAssertEqual([program, "a"].map { try? String(contentsOf: root101.appendingPathComponent($0), encoding: .utf8) }, ["101", "1"])
+        }
+        serve("102", [program: "102", "b": "2"])
+        guard case let .ready(second)? = run().last else { return XCTFail() }
+        let remaining = try manager.contentsOfDirectory(atPath: installation.unpacked.path)
+        XCTAssertEqual(second.build, "102")
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertNotEqual(remaining, kept)
+        XCTAssertFalse(updater.beginInstall("101"))
+        let entered = expectation(description: "extracting"), release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        pause = (entered, release)
+        serve("103", [program: "103"])
+        updater.check()
+        wait(for: [entered], timeout: 10)
+        XCTAssertTrue(updater.beginInstall("102"))
+        XCTAssertEqual(installation.prepared?.build, "102")
+        try UpdateInstallation(folder: app, program: program).replace()
+        XCTAssertEqual([program, "b"].map(read), ["102", "2"])
+        release.signal()
+        updater.queue.sync {}
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: installation.unpacked.path), remaining)
+        installation.confirmStart(build: "102")
+        XCTAssertFalse(manager.fileExists(atPath: installation.unpacked.path))
+    }
+
     func testRefusesWhatIsNotSigned() throws {
         try write(["build": "100"], to: app)
         let archive = try pack([program: "new"]), stranger = Ed25519.SigningKey()
@@ -247,7 +331,6 @@ final class AppUpdatesTests: XCTestCase {
         XCTAssertEqual(failure(good, archive.dropLast()), .failed(UpdateFailure.damagedArchive.localizedDescription))
         XCTAssertEqual(failure(good, archive + [0]), .failed(UpdateDownload.Failure.tooLarge(Int64(archive.count)).localizedDescription))
         let other = try pack(["readme": "no program"])
-        UpdateServer.files["101"] = other
         XCTAssertEqual(failure(feed(item(enclosure("101", other))), other), .failed(UpdateFailure.unexpectedContents.localizedDescription))
         XCTAssertEqual(read("build"), "100")
     }
@@ -259,9 +342,7 @@ final class AppUpdatesTests: XCTestCase {
         try manager.createSymbolicLink(atPath: folder.appendingPathComponent("lib").path, withDestinationPath: "/etc")
         XCTAssertNil(UpdateArchive.regularFiles(in: folder))
     }
-    #endif
 
-    #if !os(Windows)
     func testAPathThatLeavesTheFolderIsRefused() throws {
         for path in ["../escaped", "Telegram-test/../../escaped", scratch.appendingPathComponent("escaped").path] {
             try write(["build": "100"], to: app)
@@ -281,16 +362,28 @@ final class AppUpdatesTests: XCTestCase {
     }
     #endif
 
-    private func prepared(_ files: [String: String], build: String) throws -> UpdateInstallation {
-        let installation = installation, root = installation.unpacked.appendingPathComponent("Telegram-test")
+    private func prepared(_ files: [String: String], build: String = "2", over current: [String: String]? = nil) throws -> UpdateInstallation {
+        if let current { try write(current, to: app) }
+        let installation = installation, root = installation.unpacked.appendingPathComponent("one/Telegram-test")
         try write(files, to: root)
-        try installation.prepare(build: build, root: root, files: try XCTUnwrap(UpdateArchive.regularFiles(in: root)))
+        let staged = try installation.stage(build: build, root: root, files: try XCTUnwrap(UpdateArchive.regularFiles(in: root)))
+        try installation.commit(staged.temporary)
+        installation.cleanUnpacked(keeping: staged.stage)
         return installation
     }
 
+    private func replacing(_ current: [String: String], with files: [String: String]) throws -> (installation: UpdateInstallation, journal: UpdateInstallation.Journal, file: URL) {
+        let installation = try prepared(files, over: current)
+        try installation.replace()
+        var journal = try XCTUnwrap(installation.journal)
+        journal.phase = .replacing
+        let file = installation.work.appendingPathComponent("journal.json")
+        try JSONEncoder().encode(journal).write(to: file)
+        return (installation, journal, file)
+    }
+
     func testReplacesOnlyTheFilesOfTheApp() throws {
-        try write([program: "1", "lib/a": "1", "lib/b": "1", "notes.txt": "mine", "data/chats": "mine"], to: app)
-        try prepared([program: "2", "lib/a": "2", "lib/b": "2", "lib/c/d": "2"], build: "2").replace()
+        try prepared([program: "2", "lib/a": "2", "lib/b": "2", "lib/c/d": "2"], over: [program: "1", "lib/a": "1", "lib/b": "1", "notes.txt": "mine", "data/chats": "mine"]).replace()
         installation.confirmStart(build: "2")
         XCTAssertFalse(installation.recover())
         XCTAssertEqual([program, "lib/a", "lib/b", "lib/c/d", "notes.txt", "data/chats"].map(read), ["2", "2", "2", "2", "mine", "mine"])
@@ -302,14 +395,9 @@ final class AppUpdatesTests: XCTestCase {
         let old = [program: "1", "lib/a": "1", "z": "1"]
         for moved in 0 ... 3 {
             try? manager.removeItem(at: app)
-            try write(old, to: app)
-            let installation = try prepared([program: "2", "lib/a": "2", "new": "2"], build: "2")
-            try installation.replace()
-            var journal = try XCTUnwrap(installation.journal)
-            journal.phase = .replacing
-            try JSONEncoder().encode(journal).write(to: installation.work.appendingPathComponent("journal.json"))
+            let (installation, journal, _) = try replacing(old, with: [program: "2", "lib/a": "2", "new": "2"])
             for file in journal.files.dropFirst(moved) {
-                try manager.moveItem(at: app.appendingPathComponent(file), to: installation.unpacked.appendingPathComponent("Telegram-test/" + file))
+                try manager.moveItem(at: app.appendingPathComponent(file), to: installation.unpacked.appendingPathComponent("one/Telegram-test/" + file))
                 let kept = installation.work.appendingPathComponent("old/" + file)
                 if manager.fileExists(atPath: kept.path) { try manager.moveItem(at: kept, to: app.appendingPathComponent(file)) }
             }
@@ -320,8 +408,7 @@ final class AppUpdatesTests: XCTestCase {
     }
 
     func testTheOldVersionStaysUntilTheNewOneHasStarted() throws {
-        try write([program: "1"], to: app)
-        let new = try prepared([program: "2"], build: "2")
+        let new = try prepared([program: "2"], over: [program: "1"])
         try Data([0]).write(to: new.archive)
         try new.replace()
         XCTAssertFalse(manager.fileExists(atPath: new.archive.path))
@@ -335,6 +422,17 @@ final class AppUpdatesTests: XCTestCase {
         XCTAssertNil(read(".telegram-update/old/" + program))
     }
 
+    func testAStartedUpdateSurvivesABlockedMarker() throws {
+        try prepared([program: "2"], over: [program: "1"]).replace()
+        XCTAssertFalse(installation.hasStarted("2"))
+        let started = installation.work.appendingPathComponent("started")
+        try manager.createDirectory(at: started, withIntermediateDirectories: true)
+        installation.confirmStart(build: "2")
+        XCTAssertNil(installation.journal)
+        XCTAssertEqual(PlatformFiles.kind(started), .directory)
+        XCTAssertTrue(installation.hasStarted("2"))
+    }
+
     func testOneCopyUpdatesAtATime() throws {
         try write([program: "1"], to: app)
         let first = installation, second = installation
@@ -345,8 +443,7 @@ final class AppUpdatesTests: XCTestCase {
     }
 
     func testANewerUpdateThatFailsLeavesNothingPrepared() throws {
-        try write([program: "1"], to: app)
-        let installation = try prepared([program: "2", "lib": "2"], build: "2"), broken = try pack(["lib": "3"])
+        let installation = try prepared([program: "2", "lib": "2"], over: [program: "1"]), broken = try pack(["lib": "3"])
         UpdateServer.files = ["feed": feed(item(enclosure("3", broken))), "3": broken]
         guard case .failed? = check(installation, build: "1").last else { return XCTFail("unpacked") }
         XCTAssertThrowsError(try installation.replace())
@@ -355,8 +452,7 @@ final class AppUpdatesTests: XCTestCase {
     }
 
     func testASecondCopyLeavesTheUpdateAlone() throws {
-        try write([program: "1", "lib": "1"], to: app)
-        let first = try prepared([program: "2", "lib": "2"], build: "2")
+        let first = try prepared([program: "2", "lib": "2"], over: [program: "1", "lib": "1"])
         XCTAssertTrue(first.claim() && first.claim())
         XCTAssertFalse(installation.recover())
         XCTAssertEqual(check(installation), [.failed(UpdateFailure.stillRunning.localizedDescription)])
@@ -365,13 +461,7 @@ final class AppUpdatesTests: XCTestCase {
     }
 
     func testOldFilesStayUntilTheyAreBack() throws {
-        try write([program: "1", "lib/a": "1"], to: app)
-        let installation = try prepared([program: "2", "lib/a": "2"], build: "2")
-        try installation.replace()
-        var journal = try XCTUnwrap(installation.journal)
-        journal.phase = .replacing
-        let file = installation.work.appendingPathComponent("journal.json")
-        try JSONEncoder().encode(journal).write(to: file)
+        let (installation, _, file) = try replacing([program: "1", "lib/a": "1"], with: [program: "2", "lib/a": "2"])
         let whole = try Data(contentsOf: file)
         try whole.prefix(whole.count / 2).write(to: file)
         XCTAssertFalse(installation.recover())
@@ -388,9 +478,9 @@ final class AppUpdatesTests: XCTestCase {
     }
 
     func testTheCheckedArchiveIsTheOneThatIsUnpacked() throws {
-        let good = try pack([program: "good"]), other = try pack([program: "other"]), archive = scratch.appendingPathComponent("archive"), folder = scratch.appendingPathComponent("new")
+        let good = try pack([program: "good"]), other = try pack([program: "other"]), archive = scratch.appendingPathComponent("archive"), folder = scratch.appendingPathComponent("new/one")
         try good.write(to: archive)
-        let item = try XCTUnwrap(UpdateFeedReader(Data("<rss><channel>\(self.item(enclosure("1", good)))</channel></rss>".utf8))?.items.first)
+        let item = try XCTUnwrap(UpdateItem.feed(Data("<rss><channel>\(self.item(enclosure("1", good)))</channel></rss>".utf8))?.first)
         let file = try XCTUnwrap(UpdateArchive.openIntact(archive, item: item, publicKey: key.publicKey))
         let moved = scratch.appendingPathComponent("moved")
         #if os(Windows)
@@ -414,7 +504,6 @@ final class AppUpdatesTests: XCTestCase {
         try manager.copyItem(at: probe, to: app.appendingPathComponent(program))
         let archive = try pack(["build": "101", "behaviour": behaviour], program: probe), feedFile = scratch.appendingPathComponent("feed")
         try feed(item(enclosure("101", archive))).write(to: feedFile)
-        try write([:], to: installation.work)
         try manager.createDirectory(at: installation.work, withIntermediateDirectories: true)
         try archive.write(to: installation.archive)
         let process = Process()

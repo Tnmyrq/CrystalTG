@@ -323,7 +323,7 @@ final class CallVideoLayerTests: XCTestCase {
     }
 
     func testACallWindowKeepsTheRulesOfFullScreenZoomAndChildren() throws {
-        let window = peerCallWindow(CGSize(width: 720, height: 560))
+        let window = try XCTUnwrap(peerCallWindow(CGSize(width: 720, height: 560)) as? PortableCallWindow)
         window.comeForward()
         var full: [Bool] = []
         let watching = window.fullScreen.start(next: { full.append($0) })
@@ -338,8 +338,11 @@ final class CallVideoLayerTests: XCTestCase {
         window.toggleFullScreen(nil)
         XCTAssertEqual(left, 2)
         window.isPinned = true
+        XCTAssertTrue(window.isPinned)
+        XCTAssertTrue(window.staysOnTop)
         window.styleForCall()
         XCTAssertFalse(window.isPinned)
+        XCTAssertFalse(window.staysOnTop)
         let overlay = window.makeOverlay(LoomHostView(frame: .zero), size: CGSize(width: 100, height: 50))
         XCTAssertFalse(overlay.isVisible)
         window.attach(overlay)
@@ -365,6 +368,19 @@ final class CallVideoLayerTests: XCTestCase {
         XCTAssertFalse(window.isVisible)
         window.detachCall()
         XCTAssertNil(page.view.window)
+    }
+
+    func testACallGrowsOverItsOwnMonitorAndBack() {
+        let usual = Platform.current, place = CGRect(x: 2000, y: 50, width: 720, height: 560), second = CGRect(x: 1920, y: 360, width: 1280, height: 720)
+        let screens = [CGRect(x: 0, y: 0, width: 1920, height: 1080), second].map { PlatformScreen(displayID: nil, frame: $0, visibleFrame: $0, backingScaleFactor: 1) }
+        Platform.install(Platform.headless(screens: PlatformScreensStore(initial: screens, readLayout: { screens }, readScreens: { $0 }, observeChanges: { _ in PlatformBlockObservation {} })))
+        defer { Platform.install(usual) }
+        let window = peerCallWindow(place.size)
+        window.setFrame(place, display: false, animate: false)
+        for frame in [CGRect(x: 1920, y: 0, width: 1280, height: 720), place] {
+            window.performZoom(nil)
+            XCTAssertEqual(window.frame, frame)
+        }
     }
 
     func testABrowserReportsTheSizeOfItsPage() {

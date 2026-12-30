@@ -11,9 +11,7 @@ final class PortalFilePanelsTests: XCTestCase {
 
     #if !os(Windows)
     func testPhotoSelectionImportsOrderedMediaAndKeepsTheOnesPastTheLimit() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let folder = temporaryFolder()
         let sources = ["мой кадр.JPG", "clip.mov", "a.M4V", "b.mkv", "c.WebM", "d.avi", "e.3gp"].map { folder.appendingPathComponent($0) }
         for (index, url) in sources.enumerated() { try Data([UInt8(index)]).write(to: url) }
         let extra = folder.appendingPathComponent("extra.png")
@@ -47,8 +45,7 @@ final class PortalFilePanelsTests: XCTestCase {
     }
 
     func testALinkedPhotoCopiesItsFileAndAFolderIsRefused() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let folder = temporaryFolder()
         let named = folder.appendingPathComponent("folder.png")
         try FileManager.default.createDirectory(at: named, withIntermediateDirectories: true)
         let source = folder.appendingPathComponent("source.jpg"), link = folder.appendingPathComponent("link.jpg")
@@ -167,14 +164,6 @@ final class PortalFilePanelsTests: XCTestCase {
 
     @discardableResult private func open(_ request: PlatformOpenPanelRequest = PlatformOpenPanelRequest()) -> PlatformPanel {
         panels.open(request, host: .modal) { [self] in results.append(describe($0) { $0.map(\.path).joined(separator: ",") }) }
-    }
-}
-
-func describe<Value>(_ result: PlatformPanelResult<Value>, _ value: (Value) -> String) -> String {
-    switch result {
-    case let .chosen(chosen): return value(chosen)
-    case .cancelled: return "cancelled"
-    case .failed: return "failed"
     }
 }
 

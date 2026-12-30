@@ -1,7 +1,6 @@
 import InAppSettings
 import ChatCore
 import Foundation; import LoomUI; import PlatformServices
-import Postbox
 import SwiftSignalKit
 import LockdownDialogs
 import InputDataUI
@@ -9,12 +8,13 @@ import LoomCore
 import TelegramContext
 import TelegramTheme
 import TelegramUtils
+import TelegramCore
 
 extension ChatController {
     func installChatMembershipActions() {
         let context = self.context
         let chatInteraction = self.chatInteraction
-        let peerId: PeerId = self.chatInteraction.peerId
+        let peerId: EnginePeer.Id = self.chatInteraction.peerId
         chatInteraction.showDeleterSetup = { [weak self] in
             guard let self, let peer = self.chatInteraction.peer else { return nil }
             let seconds = self.chatInteraction.presentation.messageSecretTimeout?.timeout?.effectiveValue
@@ -24,7 +24,6 @@ extension ChatController {
             ])
             if plan?["action"]?.asString == "tooltip" { return plan?["text"]?.asString }
             if plan?["action"]?.asString == "settings", let modal = LoomScreens.modal("settings.chatautodelete", context: context, state: ["onlyDelete": .bool(true), "peerId": .string(String(peer.id.toInt64()))]) {
-                modal.screen.titleText = plan?["title"]?.asString
                 LoomScreens.present(modal, for: context.window)
             }
             return nil
@@ -46,15 +45,7 @@ extension ChatController {
         }
 
         chatInteraction.removeAndCloseChat = { [weak self] in
-            let progress = LoomSpinnerBinding.current
-            if let strongSelf = self, let window = strongSelf.window {
-                confirmLockdownDestructiveAction(for: window, scope: .extended, title: L.confirm.delete, information: strongSelf.chatInteraction.peer?.compactDisplayTitle ?? L.confirm.delete, action: L.confirm.delete) { [weak strongSelf] confirmed in
-                    guard confirmed, let strongSelf else { return }
-                    _ = withLoomSpinner(context.engine.peers.removePeerChat(peerId: strongSelf.chatInteraction.peerId, reportChatSpam: false), progress: progress, window: window).start(next: { [weak strongSelf] in
-                        strongSelf?.navigationController?.close()
-                    })
-                }
-            }
+            self?.removeChatInteractively()
         }
 
         chatInteraction.joinChannel = { [weak self] in
@@ -65,6 +56,20 @@ extension ChatController {
             }
             let analyticsContext = self.chatInteraction.captureAnalyticsContext()
             joinChannel(context: context, peerId: peerId, analyticsContext: analyticsContext)
+        }
+
+        chatInteraction.returnGroup = { [weak self] in
+            guard let self, let window = self.window else { return }
+            let analyticsContext = self.chatInteraction.captureAnalyticsContext()
+            _ = withLoomSpinner(context.engine.peers.addGroupMember(peerId: peerId, memberId: context.peerId), progress: LoomSpinnerBinding.current, window: window).start(error: { error in
+                let refusal: JoinChannelError
+                switch error {
+                case .tooManyChannels: refusal = .tooMuchJoined
+                case .groupFull: refusal = .tooMuchUsers
+                case .generic, .privacy, .notMutualContact: refusal = .generic
+                }
+                presentJoinChannelError(refusal, context: context, analyticsContext: analyticsContext)
+            })
         }
 
         chatInteraction.joinGroupCall = { [weak self] activeCall, joinHash in

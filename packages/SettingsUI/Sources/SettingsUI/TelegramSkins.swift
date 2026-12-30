@@ -1,6 +1,7 @@
 import Foundation
 import ColorPalette
 import Colors
+import FeatureNavigation
 import InputDataUI
 import LoomCompiler
 import LoomTools
@@ -151,6 +152,13 @@ public final class TelegramSkins {
     private var imported: [String] { defaults.stringArray(forKey: domain + ".installed") ?? [] }
     var folder: URL? { resolver?.directory?.appendingPathComponent("Skins", isDirectory: true) }
     private var selectedID: String { defaults.string(forKey: domain + ".selected") ?? Self.initialID }
+
+    /// The first builds of CrystalTG chose the violet skin themselves; the present look takes its place once, and a later choice stays.
+    public static func takeNewLook(_ defaults: UserDefaults = .settings) {
+        guard !defaults.bool(forKey: "crystalLook") else { return }
+        defaults.set(true, forKey: "crystalLook")
+        if defaults.string(forKey: shared.domain + ".selected") == "crystal" { defaults.set("builtin", forKey: shared.domain + ".selected") }
+    }
 
     public func install(_ resolver: LoomScreenResolver) {
         guard Self.isAvailable else { return }
@@ -397,7 +405,7 @@ public final class TelegramSkins {
                                            isLocked: { LoomScreenResolver.lockedScreen?($0) == true }, isProtected: LoomSkinPolicy.isProtected,
                                            replacement: { replacements[$0] }, failed: { package.failures[$0] != nil },
                                            official: prelude != nil && protectedPrelude === prelude)
-        return RuntimeSkin(package: package, skin: skin, variants: variants(package), implemented: Set(compiled.implementations?.keys.map { $0 } ?? []), icons: package.iconSet(), themes: themeStyles(package))
+        return RuntimeSkin(package: package, skin: skin, variants: variants(package), implemented: compiled.implementations.map { Set($0.keys) } ?? [], icons: package.iconSet(), themes: themeStyles(package))
     }
 
     private func prepareSwitch(_ runtime: RuntimeSkin?, ticket: Progress, apply: @escaping (Bool, (() -> Void)?) -> Void) {
@@ -927,9 +935,8 @@ public final class TelegramSkins {
                 if selectedID == id || selected?.manifest.id == id { load("builtin") } else { notify() }
             } catch { refusal = Self.refused(id, error); notify() }
         case "export":
-            let title = available.first { $0.id == id }?.name.replacingOccurrences(of: "/", with: "-") ?? id
-            let request = PlatformSavePanelRequest(nameFieldStringValue: title + ".tgskin", allowedFileExtensions: ["tgskin"])
-            Platform.current.filePanels.save(request, host: window.map { .sheet(window: $0) } ?? .modal) { [weak self] result in
+            let request = PlatformSavePanelRequest(nameFieldStringValue: (available.first { $0.id == id }?.name.replacingOccurrences(of: "/", with: "-") ?? id) + ".tgskin", allowedFileExtensions: ["tgskin"])
+            FeatureFilePanelsHooks.askWhereToSave(request, host: window.map { .sheet(window: $0) } ?? .modal, for: (window as? PlatformWindow) ?? InputDataUIHooks.mainWindow()) { [weak self] result in
                 if let self, let url = result.value, !self.busy, self.imported.contains(id) { self.load(id, url: url, action: action) }
             }
         case "edit", "create", "rename": load(id, action: action, name: name, context: action == "rename" ? nil : context)
@@ -985,7 +992,7 @@ public final class TelegramSkins {
         guard Self.isAvailable else { return }
         let request = PlatformOpenPanelRequest(canChooseDirectories: true, allowsMultipleSelection: false, allowedFileExtensions: ["tgskin"])
         Platform.current.filePanels.open(request, host: .sheet(window: window)) { [weak self] result in
-            if let url = result.value?.first { self?.importPackage(from: url) }
+            if let url = result.value?.first { self?.importPackage(from: url) } else { FeatureFilePanelsHooks.announceFailure(of: result, for: (window as? PlatformWindow) ?? InputDataUIHooks.mainWindow()) }
         }
     }
 }

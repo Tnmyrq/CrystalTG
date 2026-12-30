@@ -101,6 +101,12 @@ public final class LoomPluginInterface {
         overlays = LoomPluginOverlays(runtime: runtime, theme: theme, locale: locale)
         runtime.inputCaptureHint = localize("Plugins.PressEscToExit")
         runtime.showPanel = { [weak self] item, context in self?.present(item, context: context) }
+        runtime.panelWindowAction = { [weak self] session, action, args in
+            self?.panels.windowAction(for: session, action: action, arguments: args)
+        }
+        runtime.panelWindowState = { [weak self] session in
+            self?.panels.windowState(for: session) ?? .null
+        }
         runtime.showSurface = { [weak self] item, context, gesture in self?.presentSurface(item, context: context, gesture: gesture) }
         runtime.requestPermission = { [weak self] plugin, grant, completion in
             guard let self, let permission = plugin.manifest.permissions.first(where: { $0.id == grant }) else { completion(false); return }
@@ -121,9 +127,16 @@ public final class LoomPluginInterface {
             self.confirm(heading: "\(plugin.manifest.name): \(title)", detail: message,
                          primary: button, requiresDirectInput: true, complete: completion)
         }
-        runtime.confirmLocalWrite = { [weak self] plugin, fields, completion in
+        runtime.confirmLocalWriteWithReview = { [weak self] plugin, fields, review, completion in
             guard let self else { completion(false); return }
-            self.presentMutationConfirmation(plugin: plugin.manifest.name, title: self.localize("Plugins.ReviewChanges"), primary: self.localize("Plugins.ApplyChanges"), fields: fields, done: completion)
+            self.presentMutationConfirmation(
+                plugin: plugin.manifest.name,
+                title: review?.title ?? self.localize("Plugins.ReviewChanges"),
+                primary: review?.action ?? self.localize("Plugins.ApplyChanges"),
+                fields: fields,
+                preview: review?.preview,
+                done: completion
+            )
         }
         runtime.openURLAction = { [weak self] plugin, url, completion in
             guard let self else { completion(false); return }
@@ -348,6 +361,9 @@ public final class LoomPluginInterface {
               let session = try? runtime.open(item, context: item.point == .tab ? .tab : .emptyChat),
               let surface = buildSurface(item, session: session, record: record, size: size,
                                          chromeInset: leadingInset, leading: []) else { return nil }
+        if item.point == .tab && item.ownsHeader {
+            surface.chromeBottomInset = LoomPluginChromeInsets.tabBarBottom
+        }
         return trackPage(item, surface: surface, record: record)
     }
 
@@ -500,11 +516,14 @@ public final class LoomPluginInterface {
         return Self.view("plugin.badge", theme: theme(), state: ["title": .string(label)], size: CGSize(width: 70, height: 16))
     }
 
-    public func confirmLink(_ item: LoomPluginContribution, context: LoomPluginContext) {
-        guard let plugin = runtime.registry.record(item.pluginID) else { return }
+    public func openLink(_ url: String) -> Bool {
+        if url.hasPrefix("tg://plugins") { return openCatalogLink(url) }
+        guard url.hasPrefix("tg://plugin?"), let (item, context) = runtime.link(url),
+              let plugin = runtime.registry.record(item.pluginID) else { return false }
         confirm(heading: format("OpenTitle", plugin.manifest.name), detail: item.title, primary: localize("Plugins.Open")) { [weak self] answer in
             if answer { self?.present(item, context: context) }
         }
+        return true
     }
 
     public func dismiss() {
@@ -1220,8 +1239,10 @@ public final class LoomPluginInterface {
     }
 
     private func presentMutationConfirmation(plugin: String, title: String, primary: String, fields: [TelegramWritePreviewField],
-                                             done: @escaping (Bool) -> Void) {
-        presentWriteSheet(plugin: plugin, title: title, fields: fields, height: 420, state: ["primary": .string(primary)], done: done)
+                                             preview: String? = nil, done: @escaping (Bool) -> Void) {
+        var state: [String: Value] = ["primary": .string(primary)]
+        if let preview { state["preview"] = .string(preview) }
+        presentWriteSheet(plugin: plugin, title: title, fields: fields, height: 420, state: state, done: done)
     }
 
     private func presentWriteSheet(plugin: String, title: String, fields: [TelegramWritePreviewField], height: CGFloat,
@@ -1353,12 +1374,12 @@ public final class LoomPluginInterface {
     #endif
 
     public static func morphSource(of view: LoomView?) -> (() -> AnyObject?)? {
-        guard let view, view.runtime.isHandlingDirectInput, let id = view.activeElement?.style.id, !id.isEmpty else { return nil }
+        guard let view, view.isHandlingDirectInput, let id = view.activeElement?.style.id, !id.isEmpty else { return nil }
         return { [weak view] in view?.interactionView(id: id) }
     }
 
     func isDirectInput(_ view: LoomView) -> Bool {
-        guard view.runtime.isHandlingDirectInput, let event = currentEvent(),
+        guard view.isHandlingDirectInput, let event = currentEvent(),
               event.kind == .mouseUp || event.kind == .keyDown else { return false }
         return event.isFromHardware
     }

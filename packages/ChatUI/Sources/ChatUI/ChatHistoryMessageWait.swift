@@ -2,11 +2,11 @@ import Foundation
 import ChatCore
 import LoomCore
 import LoomUI
-import Postbox
+import TelegramCore
 import TelegramTheme
 
 extension ChatLoomHistoryList {
-    func messageProgress(_ id: MessageId) -> LoomSpinnerBinding? {
+    func messageProgress(_ id: EngineMessage.Id) -> LoomSpinnerBinding? {
         guard drawnMessageRow(id) != nil else { return nil }
         return LoomSpinnerBinding { [weak self] active in
             self?.setMessageWait(id, active: active)
@@ -20,16 +20,16 @@ extension ChatLoomHistoryList {
             guard let (key, item) = drawnMessageRow(id), let row = drawnRowRect(key: key) else { continue }
             fields["\(key)"] = Self.messageWaitValue(item, row: row)
         }
-        view.runtime.set("pend", .record(LoomRecord(fields)))
+        view.set("pend", .record(LoomRecord(fields)))
     }
 
-    private func setMessageWait(_ id: MessageId, active: Bool) {
+    private func setMessageWait(_ id: EngineMessage.Id, active: Bool) {
         let count = (messageWaits[id] ?? 0) + (active ? 1 : -1)
         messageWaits[id] = count > 0 ? count : nil
         republishMessageWaits()
     }
 
-    private func drawnMessageRow(_ id: MessageId) -> (key: Int, item: ChatHistoryMessageRow)? {
+    private func drawnMessageRow(_ id: EngineMessage.Id) -> (key: Int, item: ChatHistoryMessageRow)? {
         for key in order {
             guard let item = item(for: key) as? ChatHistoryMessageRow,
                   item.message?.id == id || item.messages.contains(where: { $0.id == id }) else { continue }

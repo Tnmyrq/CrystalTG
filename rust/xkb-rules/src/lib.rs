@@ -18,13 +18,9 @@ pub struct Registry {
 
 impl Registry {
     pub fn parse(data: &[u8]) -> Result<Self, Error> {
-        let input = String::from_utf8_lossy(data);
-        let mut reader = RulesReader::default();
-        xml::read(&input, &mut reader)?;
-        if reader.registry.languages.is_empty() {
-            return Err(Error::EmptyRegistry);
-        }
-        Ok(reader.registry)
+        Ok(Self {
+            languages: parse_ordered(data)?.into_iter().collect(),
+        })
     }
 
     pub fn entries(&self) -> &HashMap<String, Vec<String>> {
@@ -36,7 +32,8 @@ impl Registry {
             .get(id)
             .or_else(|| {
                 let (index, _) = id.bytes().enumerate().find(|&(i, b)| {
-                    b == b'+' && (i + 1 == id.len() || telegram_characters::cluster_end(id, i) == i + 1)
+                    b == b'+'
+                        && (i + 1 == id.len() || telegram_characters::cluster_end(id, i) == i + 1)
                 })?;
                 self.languages.get(&id[..index])
             })
@@ -52,9 +49,14 @@ impl Registry {
         let mut variants = variants.split(',');
         let mut ordered = Vec::new();
         let mut current = None;
+        let mut id = String::new();
         for (index, layout) in layouts.split(',').enumerate() {
             let variant = variants.next().unwrap_or_default();
-            let codes = self.languages(&format!("{layout}+{variant}"));
+            id.clear();
+            id.push_str(layout);
+            id.push('+');
+            id.push_str(variant);
+            let codes = self.languages(&id);
             if index as isize == active_group {
                 current = codes.first().map(String::as_str);
             }
@@ -68,9 +70,19 @@ impl Registry {
     }
 }
 
+pub fn parse_ordered(data: &[u8]) -> Result<Vec<(String, Vec<String>)>, Error> {
+    let input = String::from_utf8_lossy(data);
+    let mut reader = RulesReader::default();
+    xml::read(&input, &mut reader)?;
+    if reader.entries.is_empty() {
+        return Err(Error::EmptyRegistry);
+    }
+    Ok(reader.entries)
+}
+
 #[derive(Default)]
 struct RulesReader {
-    registry: Registry,
+    entries: Vec<(String, Vec<String>)>,
     layout: String,
     name: String,
     codes: Vec<String>,
@@ -114,9 +126,7 @@ impl RulesReader {
                     }
                     _ => return,
                 };
-                self.registry
-                    .languages
-                    .insert(id, std::mem::take(&mut self.codes));
+                self.entries.push((id, std::mem::take(&mut self.codes)));
             }
             _ => {}
         }

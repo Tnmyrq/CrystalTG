@@ -1,13 +1,12 @@
 import Foundation
 import ChatCore
 import HostedRows; import PlatformServices
-import Postbox
 import TelegramCore
 import TelegramContext
 import TelegramTheme
 
 protocol ChatCompactMediaChromeRow: ChatFloatingAvatarRow, ChatCompactVerifiedRow {
-    var parent: Message { get }
+    var parent: EngineRawMessage { get }
     var listChrome: ChatCompactChrome.List? { get }
     var mediaChrome: ChatCompactChrome.Layout? { get }
     var chromeBubble: CGRect { get }
@@ -29,12 +28,12 @@ extension ChatCompactChrome {
         var clock: ChatLoomDrawnRowChrome.Clock?
         var failed: ChatLoomTextBubble.Check?
 
-        static func state(_ messages: [Message], updating: Bool) -> (sending: Bool, failed: Bool) {
+        static func state(_ messages: [EngineRawMessage], updating: Bool) -> (sending: Bool, failed: Bool) {
             var sending = updating
             for message in messages {
                 if message.flags.contains(.Failed) { return (false, true) }
                 sending = sending || message.flags.contains(.Unsent)
-                if ChatCompactVisibilityBadge.hasPrivateNamespace(message) {
+                if ChatMessageEligibility.hasPrivateNamespace(message.id) {
                     let state = message.attributes.lazy.compactMap { ($0 as? EphemeralOutgoingMessageAttribute)?.state }.first
                     if state == .failed { return (false, true) }
                     sending = sending || state == .sending || message.flags.contains(.Sending)
@@ -70,17 +69,44 @@ extension ChatCompactChrome {
     }
 }
 
-extension ChatCompactMediaChromeRow where Self: HostedRowItem {
-    var menuAndReplyActions: [PlatformAccessibilityAction]? {
-        menuAndReplyActions(checkPrivateReply: true)
+extension ChatHistoryMessageRow {
+    var hiddenSpoiler: EngineMessage.Id? {
+        guard let message = (self as? ChatCompactMediaItem)?.captionMessage ?? message, !chatInteraction.presentation.interfaceState.revealedSpoilers.contains(message.id) else { return nil }
+        func hidden(_ entities: [MessageTextEntity]) -> Bool { entities.contains { $0.type == .Spoiler } }
+        if let poll = message.media.first as? TelegramMediaPoll, hidden(poll.textEntities) || poll.options.contains(where: { hidden($0.entities) }) { return message.id }
+        return hidden(message.shownText.entities) ? message.id : nil
     }
 
-    func menuAndReplyActions(checkPrivateReply: Bool) -> [PlatformAccessibilityAction]? {
+    var spoilerActions: [PlatformAccessibilityAction] {
+        hiddenSpoiler.map { id in [PlatformAccessibilityAction(L.textView.transformSpoiler) { [weak chatInteraction] in
+            chatInteraction?.revealSpoiler(id)
+            return chatInteraction != nil
+        }] } ?? []
+    }
+
+    func drawnActions(_ buttons: [(String?, String)] = [], markup: ChatCompactChrome.Markup?, comments: ChatCompactChrome.Comments?, press: @escaping (String) -> Bool) -> [PlatformAccessibilityAction] {
+        guard chatInteraction.mode != .preview, chatInteraction.presentation.selectionState == nil else { return [] }
+        let keys = (markup?.rows ?? []).enumerated().flatMap { row, buttons in buttons.enumerated().map { (Optional($0.element.source.button.title.fixed), "markup:\(row):\($0.offset)") } }
+        let actions = (buttons + keys).compactMap { title, anchor in title.map { PlatformAccessibilityAction($0) { press(anchor) } } }
+        return actions + (comments.map { comments in [PlatformAccessibilityAction(comments.text) { [weak chatInteraction] in
+            guard let chatInteraction else { return false }
+            ChatCompactChrome.openComments(comments, interaction: chatInteraction)
+            return true
+        }] } ?? [])
+    }
+}
+
+extension ChatCompactMediaChromeRow where Self: HostedRowItem {
+    func menuAndReplyActions(checkPrivateReply: Bool = true) -> [PlatformAccessibilityAction]? {
         guard chatInteraction.presentation.selectionState == nil else { return nil }
-        var actions = [PlatformAccessibilityAction(L.voiceOver.messageContextOpenMessageMenu) { [weak self] in
-            self?.view?.accessibilityPerformShowMenu() ?? false
+        var actions = spoilerActions + drawnActions(markup: markup, comments: comments) { [weak self] in self?.activate($0) ?? false } + [PlatformAccessibilityAction(L.voiceOver.messageContextOpenMessageMenu) { [weak self] in
+            guard let self else { return false }
+            if let view { return view.accessibilityPerformShowMenu() }
+            guard let list = (chatHistory?.surface as? ChatLoomHistoryListHost)?.list,
+                  let key = list.drawnKey(for: self), list.item(for: key) === self else { return false }
+            return list.interaction.native?.showMenu(key: key) ?? false
         }]
-        if chatInteraction.presentation.canReplyInRestrictedMode, !checkPrivateReply || ChatMessageEligibility.allowsPrivateReply(parent, accountPeerId: context.peerId) {
+        if chatInteraction.presentation.canReplyInRestrictedMode, !checkPrivateReply || ChatMessageEligibility.allowsPrivateReply(EngineMessage(parent), accountPeerId: context.peerId) {
             actions.append(PlatformAccessibilityAction(L.voiceOver.messageContextReply) { [weak self] in
                 self?.historyRowActions.reply() ?? false
             })
@@ -90,7 +116,7 @@ extension ChatCompactMediaChromeRow where Self: HostedRowItem {
 }
 
 extension ChatCompactMediaChromeRow {
-    var firstMessage: Message? { parent }
+    var firstMessage: EngineRawMessage? { parent }
     var historyChannelCommentButton: Bool? { nil }
     var forwardHeader: ChatCompactForward.Header? { nil }
     var mediaHeader: ChatCompactChrome.Header? { mediaChrome?.header }
@@ -102,7 +128,7 @@ extension ChatCompactMediaChromeRow {
     var markup: ChatCompactChrome.Markup? { nil }
 
     func activate(_ anchor: String) -> Bool {
-        ChatCompactChrome.activateMarkup(anchor, markup: markup, message: parent, interaction: chatInteraction) ?? false
+        ChatCompactChrome.activateMarkup(anchor, markup: markup, message: EngineMessage(parent), interaction: chatInteraction) ?? false
     }
 
     func openCompactComments() -> Bool {
@@ -110,8 +136,8 @@ extension ChatCompactMediaChromeRow {
         ChatCompactChrome.openComments(comments, interaction: chatInteraction)
         return true
     }
-    var compactVerification: Peer? { mediaHeader?.verification }
-    var peer: Peer? { listChrome?.peer ?? mediaChrome?.peer }
+    var compactVerification: EngineRawPeer? { mediaHeader?.verification }
+    var peer: EngineRawPeer? { listChrome?.peer ?? mediaChrome?.peer }
     var leftInset: CGFloat { ChatCompactRowGeometry.leftInset + (mediaChrome?.monoforumInset ?? listChrome?.leadingInset ?? 0) }
     var nameHide: String? { nil }
     var canHasFloatingPhoto: Bool {
@@ -183,7 +209,7 @@ extension ChatCompactMediaChromeRow {
             forwardHeader.append(message: message, authorHeight: mediaHeader?.height, bubble: chromeBubble, rowHeight: height,
                                  incoming: isIncoming, suffix: "cf", to: &chrome)
         }
-        mediaChrome.marks?.append(to: &chrome, at: chromeStamp)
+        mediaChrome.marks?.append(to: &chrome, row: self, at: chromeStamp)
         ChatCompactChrome.shareButton(bubble: chromeBubble, stamp: chromeStamp, presentation: presentation, scale: presentation.scaleFactor,
                                       shares: isSharable, pinned: chatInteraction.showsPinnedMessageSource, incoming: isIncoming).map { chrome.addShare($0) }
         if isBubbled, let comments {
@@ -199,7 +225,7 @@ extension ChatCompactMediaChromeRow {
     func appendLogAvatar(to chrome: inout ChatLoomDrawnRowChrome) {
         guard ChatCompactChrome.fillsPhoto(chatInteraction), isBubbled, (mediaChrome?.avatarInset ?? 0) > 0, let peer else { return }
         let rect = ChatRowGeometry.avatarFrame(leftInset: leftInset, rowHeight: height - bubbleGapDelta, isBubbled: true)
-        _ = ChatCompactChrome.addFilledAvatar(.init(peer: peer, message: firstMessage, frame: rect), to: &chrome)
+        _ = ChatCompactChrome.addFilledAvatar(.init(peer: peer, message: firstMessage, frame: rect), row: self, to: &chrome)
     }
 
     var drawnMediaChrome: ChatLoomDrawnRowChrome {

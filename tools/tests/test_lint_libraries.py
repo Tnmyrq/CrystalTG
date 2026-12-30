@@ -158,5 +158,66 @@ class BaselineComparisonTests(unittest.TestCase):
         self.assertEqual(uses[LIBRARY]["args-text"], [(3, "let value = args /* gap */ [0].text")])
 
 
+import importlib.machinery
+import importlib.util
+from unittest.mock import patch
+
+
+class LintLibrariesRegressionTests(unittest.TestCase):
+    def test_sparse_checkout_is_not_a_library_deletion(self):
+        repo = Repo(self)
+        first = "packages/A/Sources/ALoomLibrary.swift"
+        second = "packages/B/Sources/BLoomLibrary.swift"
+        generated = "packages/Generated/Generated/XLoomLibrary.swift"
+        repo.write(first, "let first = 1\n" * 2)
+        repo.write(second, "let second = 2\n" * 5)
+        repo.write(generated, "let generated = 3\n" * 9)
+        code, out = repo.run("--update-baseline")
+        self.assertEqual(code, 0, out)
+        baseline = repo.root / lint.BASELINE
+        original = baseline.read_bytes()
+        self.assertEqual(set(json.loads(original)["files"]), {first, second})
+        repo.commit()
+        repo.git("sparse-checkout", "init", "--cone")
+        repo.git("sparse-checkout", "set", "packages/A", "tools")
+        self.assertFalse((repo.root / second).exists())
+        for args in (("--ci",), ("--update-baseline",), ("--json",)):
+            with self.subTest(args=args):
+                code, out = repo.run(*args)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("sparse checkout", out)
+                self.assertIn(second, out)
+                self.assertEqual(baseline.read_bytes(), original)
+        repo.git("sparse-checkout", "set", "packages/A", "packages/B", "tools")
+        self.assertFalse((repo.root / generated).exists())
+        self.assertEqual(repo.run("--ci")[0], 0)
+        self.assertEqual(repo.run("--update-baseline")[0], 0)
+        self.assertEqual(json.loads(baseline.read_bytes()), json.loads(original))
+        (repo.root / second).unlink()
+        self.assertEqual(repo.run("--update-baseline")[0], 0)
+        self.assertEqual(json.loads(baseline.read_bytes())["files"], {first: {"lines": 2}})
+
+    @staticmethod
+    def _load():
+        tool = Path(__file__).resolve().parents[1] / "lint-libraries"
+        loader = importlib.machinery.SourceFileLoader("lint_libraries_reg", str(tool))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    def test_parse_baseline_rejects_boolean_counts(self):
+        mod = self._load()
+        with self.assertRaises(ValueError):
+            mod.parse_baseline('{"files":{"x":{"lines":true}}}', "x")
+
+    def test_allowlist_rejects_carriage_return_in_reason(self):
+        mod = self._load()
+        data = {"allow": [{"path": "packages/P/PLoomLibrary.swift", "reason": "a\rb"}]}
+        with patch.object(mod, "load_json", return_value=data):
+            with self.assertRaisesRegex(ValueError, "one-line reason"):
+                mod.load_allowlist(".")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -240,22 +240,20 @@ final class ChatListSearchLoomResults: LoomScreenLibrary {
         let contentHeight: CGFloat
     }
 
-    private final class WorkerState: LoomRuntimeDelegate {
-        let runtime: LoomRuntime
+    private final class WorkerState {
+        let session: LoomRule
         var payload: ChatListSearchPayload?
         var tokenSeq = 0
         var prevRows: [String: (record: LoomRecord, stamped: Value, token: Int)] = [:]
         var lastShowingPrevious = false
         var lastBuilt: [Value] = []
 
-        init(runtime: LoomRuntime) {
-            self.runtime = runtime
-            runtime.delegate = self
+        init(runtime: LoomRule) {
+            session = runtime
+            runtime.onEmit = { [weak self] in self?.receive($0, $1) }
         }
 
-        func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {}
-
-        func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {
+        private func receive(_ name: String, _ args: [Value]) {
             guard name == "evalResult", args.count >= 2 else { return }
             lastShowingPrevious = args[0].isTruthy
             lastBuilt = args[1].asList ?? []
@@ -271,8 +269,8 @@ final class ChatListSearchLoomResults: LoomScreenLibrary {
     private var placements: [String: Placement] = [:]
     private var adPlacements: [String: Data] = [:]
     private var selectable: [String] = []
-    private var lastSelected = ""
-    private var highlighted: String { screen?.loomView?.runtime.value(of: "highlighted")?.asString ?? "" }
+    private(set) var lastSelected = ""
+    private var highlighted: String { screen?.loomView?.value(of: "highlighted")?.asString ?? "" }
     private var impressions: [String: Data] = [:]
     private var visibilityWatch: PlatformWindowWatch?
     private var skinObserver: NSObjectProtocol?
@@ -411,7 +409,7 @@ final class ChatListSearchLoomResults: LoomScreenLibrary {
     }
 
     private func connect(_ view: LoomView) {
-        let backgroundWorker = WorkerState(runtime: LoomRuntime(document: view.runtime.document, environment: view.runtime.environment, trust: .app))
+        let backgroundWorker = WorkerState(runtime: LoomRule(document: view.pageDocument, environment: view.pageEnvironment, trust: .app))
         _ = worker.swap(backgroundWorker)
         view.onWindowChange = { [weak self] change in
             guard let self, let view = self.screen?.loomView else { return }
@@ -443,7 +441,7 @@ final class ChatListSearchLoomResults: LoomScreenLibrary {
         view.prewarmsListText = false
         view.shapesOffMain = false
         view.preferLayerBackedListRendering()
-        view.runtime.rowHeightHint = { list, item in
+        view.rowHeightHint = { list, item in
             if list.kind == .hlist { return 70 }
             guard case let .record(fields) = item, let height = fields["height"]?.asDouble else { return nil }
             switch fields["kind"]?.asString {
@@ -473,7 +471,7 @@ final class ChatListSearchLoomResults: LoomScreenLibrary {
             guard let state = worker.with({ $0 }), let payload = state.payload else { return }
             state.lastShowingPrevious = false
             state.lastBuilt = []
-            _ = state.runtime.handle(name, args + [payload.raw])
+            state.session.handle(name, args + [payload.raw])
             let evaluated = Self.extractEvaluated(from: state, payload: payload)
             DispatchQueue.main.async {
                 self?.apply(evaluated, location: nil, scrollToTop: false, keepSelection: true)
@@ -491,7 +489,7 @@ final class ChatListSearchLoomResults: LoomScreenLibrary {
         }
         state.lastShowingPrevious = false
         state.lastBuilt = []
-        _ = state.runtime.handle("evalRaw", [payload.raw, .bool(payload.page.keepsRows(of: shownPage.with { $0 }))])
+        state.session.handle("evalRaw", [payload.raw, .bool(payload.page.keepsRows(of: shownPage.with { $0 }))])
         let evaluated = Self.extractEvaluated(from: state, payload: payload)
         if !evaluated.showingPrevious {
             state.payload = payload
@@ -614,7 +612,7 @@ final class ChatListSearchLoomResults: LoomScreenLibrary {
         let worker = self.worker
         prepareQueue.async {
             guard let state = worker.with({ $0 }) else { return }
-            _ = state.runtime.handle("invalidate", [.bool(keepVisible)])
+            state.session.handle("invalidate", [.bool(keepVisible)])
             if !keepVisible {
                 state.payload = nil
                 state.prevRows.removeAll()
@@ -648,7 +646,7 @@ final class ChatListSearchLoomResults: LoomScreenLibrary {
     static func updateStoryLoading(_ loading: Bool, key: String, valid: () -> Bool, in view: LoomView) {
         if loading, valid() {
             view.publish("storyLoading", .string(key))
-        } else if view.runtime.value(of: "storyLoading")?.asString == key {
+        } else if view.value(of: "storyLoading")?.asString == key {
             view.publish("storyLoading", .string(""))
         }
     }
@@ -705,7 +703,7 @@ final class ChatListSearchLoomResults: LoomScreenLibrary {
     }
 
     var isAllLoading: Bool {
-        let records = screen?.loomView?.runtime.value(of: "results")?.asList ?? []
+        let records = screen?.loomView?.value(of: "results")?.asList ?? []
         return !records.isEmpty && records.allSatisfy { item in
             if case let .record(fields) = item { return fields["id"]?.asString == "loading" }
             return false

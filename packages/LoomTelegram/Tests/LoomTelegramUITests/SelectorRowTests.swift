@@ -25,18 +25,18 @@ extension SelectorRowTests {
         Screen { Card { SelectorRow(title: "From", value: "Everyone", id: "from") } }
         """)
         let row = try XCTUnwrap(element(view) { $0.style.tapOnPress })
-        let layer = try XCTUnwrap(row.renderObject as? CALayer)
-        let idle = layer.backgroundColor
+        func fill() -> CGColor? { displayLayers(view, row).compactMap(\.backgroundColor).first }
+        let idle = fill()
         view.mouseDown(with: mouse(.leftMouseDown, at: row, in: view))
-        XCTAssertNotEqual(layer.backgroundColor, idle)
+        XCTAssertNotEqual(fill(), idle)
         let button = LoomView.primaryButtonDown
         defer { LoomView.primaryButtonDown = button }
         LoomView.primaryButtonDown = { true }
         view.mouseMoved(with: mouse(.mouseMoved, at: row, in: view))
-        XCTAssertNotEqual(layer.backgroundColor, idle)
+        XCTAssertNotEqual(fill(), idle)
         LoomView.primaryButtonDown = { false }
         view.mouseMoved(with: mouse(.mouseMoved, at: row, in: view))
-        XCTAssertEqual(layer.backgroundColor, idle)
+        XCTAssertEqual(fill(), idle)
     }
 
     func testRightClickOpensTheSameMenu() throws {
@@ -90,15 +90,13 @@ extension SelectorRowTests {
         view.onEmit = { name, _ in if name == "open" { opens += 1 } }
 
         view.mouseDown(with: mouse(.leftMouseDown, at: row, in: view))
-        view.runtime.set("opensOnPress", .bool(true))
-        view.updateNow()
+        view.setAndUpdate("opensOnPress", .bool(true))
         view.mouseUp(with: mouse(.leftMouseUp, at: row, in: view))
         XCTAssertEqual(opens, 0)
 
         view.mouseDown(with: mouse(.leftMouseDown, at: row, in: view))
         XCTAssertEqual(opens, 1)
-        view.runtime.set("opensOnPress", .bool(false))
-        view.updateNow()
+        view.setAndUpdate("opensOnPress", .bool(false))
         view.mouseUp(with: mouse(.leftMouseUp, at: row, in: view))
         XCTAssertEqual(opens, 2)
     }

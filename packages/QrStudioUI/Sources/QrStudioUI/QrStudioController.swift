@@ -6,7 +6,6 @@ import LoomCore
 import LoomTelegram
 import LoomUI
 import LottiePlayer
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -19,7 +18,7 @@ import TelegramEngineBackend
 import UniqueGiftBackground
 import FeatureNavigation
 
-public func showQrStudio(context: any AccountContextProtocol, peerId: PeerId, morphSource: (() -> LoomHost?)? = nil, analyticsContext: AnalyticsContext? = nil) {
+public func showQrStudio(context: any AccountContextProtocol, peerId: EnginePeer.Id, morphSource: (() -> LoomHost?)? = nil, analyticsContext: AnalyticsContext? = nil) {
     let window = context.hostWindow
     guard !QrCard.isPresented(in: window) else { return }
     let restricted = (analyticsContext ?? Analytics.shared.unresolvedContext()).restricting(peerId: peerId)
@@ -348,7 +347,7 @@ public enum QrCard {
             let engine = context.engine
             switch read.fields {
             case let .shareStyle(peerValue):
-                guard let raw = Int64(peerValue), PeerId(raw) == peer.id else { emit(LoomAppDataUpdate(.null)); return {} }
+                guard let raw = Int64(peerValue), EnginePeer.Id(raw) == peer.id else { emit(LoomAppDataUpdate(.null)); return {} }
                 let id = peer.id
                 let owner = engine.account.peerId
                 let key = owner == id ? "qrStudioLook_\(id.toInt64())" : "qrStudioLook_\(owner.toInt64())_\(id.toInt64())"
@@ -422,7 +421,7 @@ public enum QrCard {
                     saveShareStyle()
                 }
             case let .inventory(peerValue):
-                guard canEdit, let raw = Int64(peerValue), PeerId(raw) == peer.id else { return nil }
+                guard canEdit, let raw = Int64(peerValue), EnginePeer.Id(raw) == peer.id else { return nil }
                 let inventory = LoomShareArtwork.takeGifts(engine, peer.id)
                 shareInventory = inventory
                 let subscription = (inventory.state |> deliverOnMainQueue).start(next: { [weak self] state in
@@ -1000,7 +999,7 @@ public enum QrCard {
         }
     }
 
-    private final class QrStudioHostedLayer: LoomLayerProvider {
+    private final class QrStudioHostedLayer: LoomSlotLayer {
         let nativeContent: LoomHostLayer
         private let onUpdate: (CGSize, CGFloat, Value) -> Void
 
@@ -1009,6 +1008,6 @@ public enum QrCard {
             self.onUpdate = onUpdate
         }
 
-        func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) { self.onUpdate(size, scale, element.style.embedState) }
+        func updateSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) { self.onUpdate(size, scale, slot.embedState) }
     }
 }

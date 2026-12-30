@@ -54,7 +54,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
     private let highlight: NSRange?
     private lazy var interactions: TextViewInteractions = bodyInteractions()
     private(set) lazy var reactionsLayout: ChatReactionsLayout? = message.flatMap { message in
-        ChatCompactReactions.layout(message, entry: entry, interaction: chatInteraction, presentation: presentation, isIncoming: isIncoming, isList: isList,
+        ChatCompactReactions.layout(EngineMessage(message), entry: entry, interaction: chatInteraction, presentation: presentation, isIncoming: isIncoming, isList: isList,
                                     canApply: { [weak self] in self?.reactionIsEligible ?? false })
     }
     private let foldsBody: Bool
@@ -159,7 +159,8 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         self.context = context
         self.message = message
         self.historyChannelCommentButton = channelCommentButton
-        let compactReply = isPreview ? nil : ChatCompactReply(message, entry: entry, interaction: interaction, presentation: presentation,
+        lazy var engineMessage = EngineMessage(message)
+        let compactReply = isPreview ? nil : ChatCompactReply(engineMessage, entry: entry, interaction: interaction, presentation: presentation,
                                              incoming: isIncoming, bubbled: !isList, hasBubble: !isList, includesSummary: true)
         let forward = isNewsPreview ? nil : ChatCompactForward.source(message, entry: entry, interaction: interaction, presentation: presentation, incoming: isIncoming)
         let psa = !isNewsPreview && message.forwardInfo?.psaType != nil
@@ -169,7 +170,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         self.verticalMonoforum = verticalMonoforum
         self.leftInset = ChatCompactRowGeometry.leftInset + ChatCompactRowGeometry.monoforumLeadingInset(vertical: verticalMonoforum, isIncoming: isIncoming, isList: isList)
         let delivery = ChatCompactChrome.Delivery.state([message], updating: entry.additionalData.updatingMedia != nil)
-        self.visibilityTitle = ChatCompactVisibilityBadge.title(message, incoming: isIncoming)
+        self.visibilityTitle = ChatCompactVisibilityBadge.title(EngineMessage(message), incoming: isIncoming, welcomeEditor: interaction.mode.customChatContents?.kind == .welcomeMessages)
         let typingDraft = ChatCompactTextEntry.typingDraft(message)
         self.typingDraft = typingDraft
         self.hidesTimestamp = ChatCompactChrome.hidesTimestamp(message, mode: interaction.mode, isIncoming: isIncoming, isList: isList)
@@ -228,12 +229,11 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
                 guard let comments = ChatCompactChrome.comments(message, isLoading: entry.additionalData.isThreadLoading, presentation: presentation) else { return nil }
                 chrome.comments = comments
             }
-            let markupSource = ChatCompactChrome.markupSource(message, entry: entry, presentation: presentation, isIncoming: isIncoming)
+            let markupSource = ChatCompactChrome.markupSource(EngineMessage(message), entry: entry, presentation: presentation, isIncoming: isIncoming)
             guard markupSource.supported else { return nil }
             chrome.markup = markupSource.source
         }
-        let marks = isNewsPreview ? nil : ChatCompactChrome.Stamp([message], channel: chrome.channel, interaction: interaction, look: statusLook,
-                                                                  effect: !isList && entry.additionalData.messageEffect != nil)
+        let marks = isNewsPreview ? nil : ChatCompactChrome.Stamp([message], entry: entry, channel: chrome.channel, interaction: interaction, look: statusLook)
         if !typingDraft { self.chrome.marks = marks }
         if typingDraft, marks?.isPinned == true || marks?.paid != nil || chrome.channel != nil || entry.additionalData.messageEffect != nil || delivery.failed || delivery.sending { return nil }
         var read = isRead
@@ -250,7 +250,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
                                         pattern: presentation.chat.webPreviewPattern(message))
         }
         if let factCheck = message.factCheckAttribute, case .Loaded = factCheck.content {
-            self.factCheckLayout = FactCheckMessageLayout(message, factCheck: factCheck, context: context, presentation: wpPresentation(), chatInteraction: interaction,
+            self.factCheckLayout = FactCheckMessageLayout(EngineMessage(message), factCheck: factCheck, context: context, presentation: wpPresentation(), chatInteraction: interaction,
                                                           revealed: entry.additionalData.factCheckRevealed)
         } else {
             self.factCheckLayout = nil
@@ -340,7 +340,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
             self.rich = false
             self.textAttributeFamilies = []
         } else {
-            let spans = ChatMessageEntities.bodySpans(sourceText, entities: sourceEntities, message: message, context: context, fontSize: presentation.fontSize,
+            let spans = ChatMessageEntities.bodySpans(sourceText, entities: sourceEntities, message: engineMessage, context: context, fontSize: presentation.fontSize,
                                                       openInfo: openInfo, botCommand: interaction.sendPlainText, hashtag: interaction.hashtag, applyProxy: interaction.applyProxy,
                                                       textColor: chat.bubble(isIncoming, bubbled).text, linkColor: chat.bubble(isIncoming, bubbled).link,
                                                       monospacedCode: chat.bubble(isIncoming, bubbled).monospacedCode,
@@ -349,7 +349,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
                                                       emoji: LockdownContentPolicy.restricts(message) ? .dropped : .embedded(message.associatedMedia),
                                                       blocks: hasQuote ? ChatCompactTextEntry.blocks(message, entry: entry, interaction: interaction, presentation: presentation,
                                                                                                      incoming: isIncoming, bubbled: bubbled, syntax: true) : nil,
-                                                      mediaDuration: hasBlocks ? ChatMessageTimecode.mediaDuration(for: message) : nil)
+                                                      mediaDuration: hasBlocks ? ChatMessageTimecode.mediaDuration(for: engineMessage) : nil)
                 .flatMap({ spans in
                     guard message.id.peerId.namespace == Namespaces.Peer.SecretChat else { return spans }
                     let detected = linkValues(in: spans.string, type: [.Url, .Mention], context: context, openInfo: interaction.openInfo)
@@ -370,7 +370,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         self.spoilerColor = isList ? chat.bubble(isIncoming, false).text : chat.bubble(isIncoming, true).grayText
         self.spoilerRevealed = interaction.presentation.interfaceState.revealedSpoilers.contains(message.id)
         self.appUpdate = isPreview || restricted != nil ? nil
-            : ChatCompactAppUpdate(message: message, presentation: presentation, isIncoming: isIncoming, bubbled: !isList)
+            : AppUpdateMessage.text(of: message).map { ChatCompactAppUpdate(messageId: message.id, text: $0, presentation: presentation, isIncoming: isIncoming, bubbled: !isList) }
         self.highlight = entry.additionalData.highlightFoundText.flatMap { body.range(of: $0.query, options: .caseInsensitive) }.map { NSRange($0, in: body) }
         let contents = interaction.mode.customChatContents
         let assistantAnswer = !isPreview && self.richPage == nil && isIncoming && contents?.kind.isAIAssistant == true
@@ -426,7 +426,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         super.init(initialSize, entry: entry, interaction: interaction, presentation: presentation,
                    incoming: isIncoming, itemType: itemType, look: statusLook, delivery: delivery, reply: compactReply, neighbors: neighbors)
         if isNewsPreview {
-            restrictCopying(interactions, message: message, chatInteraction: interaction, isBlocked: { [weak self] in
+            restrictCopying(interactions, message: EngineMessage(message), chatInteraction: interaction, isBlocked: { [weak self] in
                 self?.newsMayItems == false
             })
         }
@@ -441,11 +441,6 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
     var hasBubble: Bool { !isList }
     var isSharable: Bool {
         message?.isScheduledMessage != true && (chrome.channel?.share == true || chrome.forwardShare || chrome.reviewsShare || webpageLayout?.content.type == "proxy")
-    }
-
-    override func ownerDidUpdate() {
-        super.ownerDidUpdate()
-        webpageLayout?.historyModel = owner as? ChatLoomHistoryModel
     }
 
     static func richDrawable(_ probe: InstantPageV2Layout, page: InstantPage, theme: InstantPageTheme, presentation: TelegramPresentationTheme, isIncoming: Bool, bubbled: Bool,
@@ -495,10 +490,10 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
 
     static func layoutRich(_ page: InstantPage, width: CGFloat, theme: InstantPageTheme, presentation: TelegramPresentationTheme, isIncoming: Bool, bubbled: Bool,
                            entry: ChatHistoryEntry, toggled: Set<Int>? = nil, reveal: Bool = false, draftGroups: [TypingDraftBlockGroup] = []) -> InstantPageV2Layout {
-        let collageMosaic: (([Media], CGFloat) -> [CGRect])? = entry.message.map { parent in
+        let collageMosaic: (([EngineMedia], CGFloat) -> [CGRect])? = entry.message.map { parent in
             { medias, maxWidth in
                 let messages = medias.enumerated().map { i, media in
-                    parent.withUpdatedMedia([media]).withUpdatedStableId(UInt32(truncatingIfNeeded: i &+ 1))
+                    parent.withUpdatedMedia([media._asMedia()]).withUpdatedStableId(UInt32(truncatingIfNeeded: i &+ 1))
                         .withUpdatedId(MessageId(peerId: parent.id.peerId, namespace: Namespaces.Message.Local, id: MessageId.Id(i)))
                 }
                 let grouped = GroupedLayout(messages, type: .photoOrVideo)
@@ -543,14 +538,14 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
 
     private var fullDateFacts: ChatMessageFullDate? {
         guard let message, dateText != nil else { return nil }
-        return ChatMessageFullDate(message, timeDifference: context.timeDifference, untilOnline: .replacesTime, signature: chrome.channel?.signatureName, editDate: edit?.date)
+        return ChatMessageFullDate(EngineMessage(message), timeDifference: context.timeDifference, untilOnline: .replacesTime, signature: chrome.channel?.signatureName, editDate: edit?.date)
     }
 
     var fullDate: String? { fullDateFacts?.text }
 
     var countdownText: String? {
         guard let message else { return nil }
-        return fullDateFacts?.autoDeleteTooltip(message, now: chatInteraction.interactionContext.timestamp)
+        return fullDateFacts?.autoDeleteTooltip(message.autoremoveAttribute, now: chatInteraction.interactionContext.timestamp)
     }
 
     var compactVerification: Peer? { (chrome.header ?? listHeader)?.verification }
@@ -910,7 +905,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
 
     private func right(date: CGSize?) -> ChatCompactRowGeometry.Right {
         ChatCompactRowGeometry.Right(date: date, state: stateIcon?.backingSize, read: readIcon?.backingSize, sending: sending && !isFailed,
-                                     failed: isFailed ? statusLook.icon("failedIcon")?.backingSize : nil, effect: historyMessageEffect != nil, hidesDate: hidesTimestamp)
+                                     failed: isFailed ? statusLook.icon("failedIcon")?.backingSize : nil, hidesDate: hidesTimestamp)
     }
 
     private func bodyInteractions() -> TextViewInteractions {
@@ -920,11 +915,11 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         interactions.processURL = { [weak self, weak chatInteraction] link in
             guard let messageId else { return }
             if let self, self.foldsBody, let message = self.message, case .code = linkType((link, "")),
-               showCopyRestriction(message, chatInteraction: self.chatInteraction) { return }
+               showCopyRestriction(EngineMessage(message), chatInteraction: self.chatInteraction) { return }
             chatInteraction?.processMessageLink(link, messageId: messageId)
         }
         interactions.copy = { [weak self] in
-            if let self, self.foldsBody, let message = self.message, showCopyRestriction(message, chatInteraction: self.chatInteraction) { return true }
+            if let self, self.foldsBody, let message = self.message, showCopyRestriction(EngineMessage(message), chatInteraction: self.chatInteraction) { return true }
             selectManager.copy()
             return !selectManager.isEmpty
         }
@@ -1025,7 +1020,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
     }
 
     private func expiredStoryStampDelta(right: ChatCompactRowGeometry.Right?) -> CGFloat {
-        guard hasNoBody, let right, message.map(ChatHistoryReply.isExpiredStoryMessage) == true else { return 0 }
+        guard hasNoBody, let right, let message, ChatHistoryReply.isExpiredStoryMessage(EngineMessage(message)) else { return 0 }
         return ChatCompactRowGeometry.rightFrames(right, isIncoming: isIncoming, isList: isList, leading: chrome.insets.rightLead).size.height / 2
     }
 
@@ -1054,12 +1049,12 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
     }
 
     private var reactionIsEligible: Bool {
-        guard let message, !ChatMessageEligibility.isUnsupported(message) else { return false }
+        guard let message, !ChatMessageEligibility.isUnsupported(EngineMessage(message)) else { return false }
         return ChatHistoryRowActions.reactionIsEligible(for: message, entry: entry, isPeerSavedMessages: chatInteraction.isPeerSavedMessages)
     }
 
     func reactionMenu() -> Signal<PlatformWindow?, NoError> {
-        guard let message, !ChatMessageEligibility.isUnsupported(message) else { return .single(nil) }
+        guard let message, !ChatMessageEligibility.isUnsupported(EngineMessage(message)) else { return .single(nil) }
         return ChatHistoryRowActions.reactionMenu(for: message, entry: entry, interaction: chatInteraction)
     }
 
@@ -1069,7 +1064,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
     }
 
     func allowsReply(_ message: Message) -> Bool {
-        chatInteraction.chatLocation.threadMsgId != message.id && ChatMessageEligibility.allowsPrivateReply(message, accountPeerId: context.peerId)
+        chatInteraction.chatLocation.threadMsgId != message.id && ChatMessageEligibility.allowsPrivateReply(EngineMessage(message), accountPeerId: context.peerId)
     }
 
     func allowsEdit(_ message: Message) -> Bool { isSelectable && message.activeEphemeralReplacementMessage == nil }
@@ -1079,7 +1074,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
     }
 
     func reactAction() -> Bool {
-        guard let message, !ChatMessageEligibility.isUnsupported(message) else { return false }
+        guard let message, !ChatMessageEligibility.isUnsupported(EngineMessage(message)) else { return false }
         return ChatHistoryRowActions.performQuickReaction(for: message, entry: entry, interaction: chatInteraction)
     }
 
@@ -1149,7 +1144,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         if anchor.hasPrefix("webpage") {
             return ChatLoomDrawnRichActions.webpage(anchor, layout: webpageLayout, morph: morph)
         }
-        return ChatCompactChrome.activateMarkup(anchor, markup: markup, message: message, interaction: chatInteraction) ?? false
+        return ChatCompactChrome.activateMarkup(anchor, markup: markup, message: message.map(EngineMessage.init), interaction: chatInteraction) ?? false
     }
 
     private func mappedRichContent() -> ChatLoomDrawnRichTextContent? {
@@ -1420,7 +1415,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
             return nil
         }
         let bodyFrame = bodyText.map { CGRect(origin: $0.origin, size: $0.drawingSize) } ?? CGRect(origin: origin, size: .zero)
-        guard bodyText == nil || ChatLoomTextBubble.valid(bodyFrame), let right = geometry.rightFrames ?? (typingDraft ? ChatCompactRowGeometry.RightFrames(width: 0) : nil), date == nil || right.date != nil else { return nil }
+        guard bodyText == nil || ChatLoomTextBubble.valid(bodyFrame), let right = geometry.rightFrames ?? (typingDraft ? .empty : nil), date == nil || right.date != nil else { return nil }
         let timeFrame = right.date?.offsetBy(dx: stamp.minX, dy: stamp.minY)
         guard timeFrame.map({ ChatLoomTextBubble.valid($0) }) ?? true else { return nil }
         func check(_ image: LoomPixelImage?, _ rect: CGRect?) -> ChatLoomTextBubble.Check? {
@@ -1440,20 +1435,9 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         }
         if ChatCompactChrome.fillsPhoto(chatInteraction), !isList, isIncoming, self.chrome.avatarInset > 0, let peer = self.chrome.peer {
             let rect = ChatRowGeometry.avatarFrame(leftInset: leftInset, rowHeight: geometry.height, isBubbled: true)
-            guard ChatCompactChrome.addFilledAvatar(.init(peer: peer, message: message, frame: rect), to: &chrome) else { return nil }
+            guard ChatCompactChrome.addFilledAvatar(.init(peer: peer, message: message, frame: rect), row: self, to: &chrome) else { return nil }
         }
-        if let effect = historyMessageEffect, let slot = right.effect {
-            let rect = slot.offsetBy(dx: stamp.minX, dy: stamp.minY)
-            guard ChatLoomTextBubble.valid(rect) else { return nil }
-            if !chrome.addEffectBadge(effect, row: self, frame: rect) {
-                let layout = TelegramTextLayout(LoomCoreTextBackend.Label(effect.emoticon, font: .normal(10)))
-                let box = rect.offsetBy(dx: -1, dy: 0)
-                let inner = CGRect(origin: .zero, size: box.size).focus(layout.layoutSize)
-                let origin = CGPoint(x: box.minX + inner.minX, y: box.minY + inner.minY)
-                chrome.parts.append(.init(suffix: "ce", text: .init(layout, drawingSize: layout.layoutSize, origin: origin), region: .effect))
-            }
-            chrome.families.insert(.effects)
-        }
+        self.chrome.marks?.appendEffect(to: &chrome, row: self, at: stamp)
         if isList {
             chrome.families.insert(.listMode)
             if (listHeader != nil && !chatInteraction.assistantLayout) || verifyCodeAvatar {
@@ -1565,7 +1549,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         if self.chrome.markup != nil {
             guard let markup else { return nil }
             if isList {
-                guard ChatCompactChrome.addMarkup(markup, content: geometry.contentFrame, families: &families, extras: &extras) else { return nil }
+                guard ChatCompactChrome.addMarkup(markup, content: geometry.contentFrame, above: [geometry.reactionsFrame], families: &families, extras: &extras) else { return nil }
             } else {
                 guard ChatCompactChrome.addMarkup(markup, bubble: geometry.bubbleFrame, leading: leading, families: &families, extras: &extras) else { return nil }
             }
@@ -1632,13 +1616,8 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
     private func addListAvatar(to chrome: inout ChatLoomDrawnRowChrome) {
         guard let peer = self.chrome.peer else { return }
         let rect = ChatRowGeometry.avatarFrame(leftInset: leftInset, rowHeight: 0, isBubbled: false)
-        if ChatCompactChrome.hostsListAvatar(peer, hasStories: entry.additionalData.authorStoryStats != nil) {
-            chrome.hostedAvatars.append(rect)
-        } else {
-            chrome.avatars.append((peer: peer, message: message, name: ChatLoomDrawnChromeAvatars.name(peer, message: message), frame: rect))
-        }
-        chrome.regions.append((.avatar, rect))
-        chrome.families.insert(.avatars)
+        ChatCompactChrome.addAvatar(peer, message: message, frame: rect,
+                                    hosted: ChatCompactChrome.hostsListAvatar(peer, hasStories: entry.additionalData.authorStoryStats != nil), row: self, to: &chrome)
     }
 
     private func addListHeader(_ header: ChatCompactChrome.Header, author: ChatHostSelectableText, content: CGRect, to chrome: inout ChatLoomDrawnRowChrome) -> Bool {
@@ -1676,37 +1655,24 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
 
     override var accessibilityHasContent: Bool { message != nil }
 
-    private func accessibility(details: Bool) -> ChatMessageAccessibility? {
-        guard let message else { return nil }
-        let incoming = message.effectivelyIncoming(context.peerId)
-        let kind = ChatMessageAccessibility.kind(for: message)
-        let forward = ChatCompactForward.accessibility(message, accountPeerId: context.peerId)
-        guard details else {
-            return ChatMessageAccessibility(kind: kind, isIncoming: incoming, authorName: message.author?.displayTitle, announceAuthor: false, caption: nil, timestamp: nil, status: .none, forward: forward)
-        }
-        let status: ChatMessageAccessibility.Status = incoming ? .none : isFailed ? .failed : sending ? .sending : .sent(read: isRead, played: nil)
-        let selected = chatInteraction.presentation.selectionState.map { $0.selectedIds.contains(message.id) }
-        return ChatMessageAccessibility(kind: kind, isIncoming: incoming, authorName: message.author?.displayTitle, announceAuthor: false,
-                                        caption: ChatMessageAccessibility.caption(for: message, kind: kind), timestamp: message.timestamp, status: status, forward: forward, isSelected: selected)
+    override var spokenRow: ChatMessageAccessibility? {
+        message.map { spokenMessage($0, incoming: $0.effectivelyIncoming(context.peerId), captioned: $0, delivery: (isFailed, sending, isRead)) }
     }
 
-    override var accessibilityLabel: String? { isLoadingStory ? L.messages.replyLoadingLoading : accessibility(details: false)?.spoken.label }
+    override var accessibilityLabel: String? { isLoadingStory ? L.messages.replyLoadingLoading : super.accessibilityLabel }
     override var accessibilityValue: String? {
-        guard let value = accessibility(details: true)?.spoken.value else { return nil }
-        return ([value] + [visibilityTitle, chrome.channel?.viewsTooltip].compactMap { $0 }).joined(separator: "\n")
+        super.accessibilityValue.map { ([$0] + [visibilityTitle, chrome.channel?.viewsTooltip].compactMap { $0 }).joined(separator: "\n") }
     }
 
-    override var accessibilityHelp: String? {
-        guard let message else { return nil }
-        return ChatMessageAccessibility(kind: ChatMessageAccessibility.kind(for: message), isIncoming: true, authorName: nil, announceAuthor: false,
-                                        caption: nil, timestamp: nil, status: .none, isSelected: chatInteraction.presentation.selectionState.map { $0.selectedIds.contains(message.id) }).spoken.help
-    }
+    override var accessibilityHelp: String? { spokenRow?.spoken.help }
 
     override var accessibilityCustomActions: [PlatformAccessibilityAction]? {
         guard let message, chatInteraction.presentation.selectionState == nil else { return nil }
-        guard ChatMessageEligibility.allowsPrivateReply(message, accountPeerId: context.peerId) else { return [] }
-        guard chatInteraction.presentation.canReplyInRestrictedMode, !chatInteraction.isLogInteraction else { return [] }
-        return [PlatformAccessibilityAction(L.voiceOver.messageContextReply, perform: { [weak self] in
+        let actions = spoilerActions + drawnActions([(webpageLayout?.action_text, "webpage:action"), (showMoreText?.text.value.string, "richtext:showMore")],
+                                                    markup: markup, comments: chrome.comments) { [weak self] in self?.activate($0) ?? false }
+        guard ChatMessageEligibility.allowsPrivateReply(EngineMessage(message), accountPeerId: context.peerId),
+              chatInteraction.presentation.canReplyInRestrictedMode, !chatInteraction.isLogInteraction else { return actions }
+        return actions + [PlatformAccessibilityAction(L.voiceOver.messageContextReply, perform: { [weak self] in
             self?.replyAction() ?? false
         })]
     }

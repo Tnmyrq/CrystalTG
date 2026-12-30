@@ -1,5 +1,3 @@
-import FoundationUtils
-import TelegramIconsTheme
 import Foundation
 import InlineStickerLayer
 import InputDataUI
@@ -8,8 +6,6 @@ import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import LottiePlayer
-import TelegramMediaImages
 import TelegramMedia
 
 import TelegramTheme
@@ -50,11 +46,27 @@ extension ChatListLoomRows {
     final class RowImages: LoomLayeredImageSource {
         weak var avatars: (any LoomPeerAvatarSource)?
         weak var stickers: LoomStickerFiles?
-        var previewItem: ((String) -> LoomMediaImages.Item?)?
+        var previewItem: ((String) -> PreviewItem?)?
         private let account: Account
         let fallback: LoomImageSource?
         private let themed = ThemedImages()
-        private lazy var previewImages = LoomMediaImages(itemForKey: { [weak self] name in self?.previewItem?(name) })
+        private final class Preview {
+            let media: Media, size: CGSize, scale: CGFloat, options: LoomImageOptions
+            private let images: LoomMediaImages
+            private var request: LoomImageRequest?
+            let updates = SwiftSignalKit.Bag<(LoomPixelImage?, Bool) -> Void>()
+            var image: LoomPixelImage?
+
+            init(_ name: String, _ item: LoomMediaImages.Item, size: CGSize, scale: CGFloat, options: LoomImageOptions) {
+                (media, self.size, self.scale, self.options) = (item.media, size, scale, options)
+                images = LoomMediaImages(itemForKey: { _ in item })
+                request = images.loadImage(LoomMediaImages.name(name), size: size, scale: scale, options: options) { [weak self] image, animated in
+                    self?.image = image
+                    self?.updates.copyItems().forEach { $0(image, animated) }
+                }
+            }
+        }
+        private var previews: [MessageId: Preview] = [:]
         private static let listIcons: [String: (TelegramIconsTheme.Key, CGFloat)] = [
             myNotesAvatar: (.chat_my_notes, 5), hiddenAuthorAvatar: (.chat_hidden_author, 5),
             savedAvatar: (.searchSaved, 20), repliesAvatar: (.chat_replies_avatar, 22),
@@ -105,7 +117,24 @@ extension ChatListLoomRows {
 
         func loadOwn(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
             if name.hasPrefix(mediaPreviewPrefix) {
-                return previewImages.loadImage(LoomMediaImages.name(name), size: size, scale: scale, options: options, update: update)
+                guard let (id, item) = previewItem?(name) else { update(nil, false); return nil }
+                let preview: Preview
+                if let old = previews[id], item.usesSharedCache, old.media.isEqual(to: item.media),
+                   old.size == size, old.scale == scale, old.options == options {
+                    preview = old
+                } else {
+                    preview = Preview(name, item, size: size, scale: scale, options: options)
+                }
+                previews[id] = item.usesSharedCache ? preview : nil
+                let token = preview.updates.add(update)
+                update(preview.image, false)
+                return LoomImageRequest { [weak self] in
+                    preview.updates.remove(token)
+                    guard preview.updates.isEmpty, self?.previews[id] === preview else { return }
+                    DispatchQueue.main.async { [weak self, weak preview] in
+                        if let preview, preview.updates.isEmpty, self?.previews[id] === preview { self?.previews[id] = nil }
+                    }
+                }
             }
             if name.hasPrefix(ShiftedTopicInlineMedia.imagePrefix) {
                 let original = "emoji:" + name.dropFirst(ShiftedTopicInlineMedia.imagePrefix.count)
@@ -148,15 +177,11 @@ extension ChatListLoomRows {
             let side = max(1, size.width - inset)
             let canvas = size
             let photo: PeerPhoto = .peer(peer, peer.smallProfileImage, peer.namePeerColor, peerDisplayLetters(peer), nil, nil)
-            let disposable = MetaDisposable()
-            let drawing = themed.keep { [account] in
-                let signal = peerAvatarImage(account: account, photo: photo, displayDimensions: NSMakeSize(side, side), scale: scale, font: .avatar(side / 3 + 3), genCap: true, synchronousLoad: false) |> map { image, animated -> (LoomPixelImage?, Bool) in
-                    guard let image else { return (nil, animated) }
-                    return (RowImages.place(image, side: side, canvas: canvas, scale: scale), animated)
-                } |> deliverOnMainQueue
-                disposable.set(signal.start(next: { image, animated in update(image, animated) }))
-            }
-            return LoomImageRequest { drawing.cancel(); disposable.dispose() }
+            return themed.keep({ [account] in
+                peerAvatarImage(account: account, photo: photo, displayDimensions: NSMakeSize(side, side), scale: scale, font: .avatar(side / 3 + 3), genCap: true, synchronousLoad: false) |> map { image, animated in
+                    (image.flatMap { RowImages.place($0, side: side, canvas: canvas, scale: scale) }, animated)
+                }
+            }, update: update)
         }
 
         static func place(_ image: LoomPixelImage, side: CGFloat, canvas: CGSize, scale: CGFloat) -> LoomPixelImage? {

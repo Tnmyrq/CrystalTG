@@ -3,7 +3,6 @@ import FeatureNavigation
 import InputDataUI
 import LoomUI
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -13,7 +12,8 @@ import XCTest
 
 final class GalleryAdReportTests: XCTestCase {
     final class Context: TestAccountContext {
-        lazy var offline = try! OfflineAccount.open(at: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path).account
+        var server = OfflineServer()
+        lazy var offline = try! OfflineAccount.open(at: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path, server: server).account
         override var account: Account { offline }
         override var engine: TelegramEngine { TelegramEngine(account: offline) }
     }
@@ -22,14 +22,14 @@ final class GalleryAdReportTests: XCTestCase {
         let playback = GalleryVideoPlayback(context: Context())
     }
 
-    private let ad = Message(stableId: 1, stableVersion: 0, id: MessageId(peerId: OfflineAccount.ownId, namespace: Namespaces.Message.Local, id: 1), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 1, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: nil, text: "Ad", attributes: [AdMessageAttribute(opaqueId: Data([5]), messageType: .sponsored, url: "", buttonText: "", sponsorInfo: nil, additionalInfo: nil, canReport: true, hasContentMedia: false, minDisplayDuration: nil, maxDisplayDuration: nil)], media: [], peers: .init(), associatedMessages: .init(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+    private let ad = EngineRawMessage(stableId: 1, stableVersion: 0, id: EngineMessage.Id(peerId: OfflineAccount.ownId, namespace: Namespaces.Message.Local, id: 1), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 1, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: nil, text: "Ad", attributes: [AdMessageAttribute(opaqueId: Data([5]), messageType: .sponsored, url: "", buttonText: "", sponsorInfo: nil, additionalInfo: nil, canReport: true, hasContentMedia: false, minDisplayDuration: nil, maxDisplayDuration: nil)], media: [], peers: .init(), associatedMessages: .init(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
 
     func testTheAdGoesOnlyWithAnAcceptedReportAndEndsAWaitingOne() throws {
         let playback = GalleryVideoPlayback(context: Context()), view = try page(), film = HeadlessWindow()
         var window: HeadlessWindow? = HeadlessWindow()
         playback.windowProvider = { window }
         playback.attach(view)
-        var accepted: [() -> Void] = [], finished: [() -> Void] = [], ended = 0, removed: [Message] = []
+        var accepted: [() -> Void] = [], finished: [() -> Void] = [], ended = 0, removed: [EngineRawMessage] = []
         AppActions.register(.featureReportAd) { _, report in
             for shown in [film, nil] {
                 window = shown
@@ -43,7 +43,7 @@ final class GalleryAdReportTests: XCTestCase {
             }
         }
         defer { AppActions.unregister(.featureReportAd) }
-        playback.setAd(message: ad, arguments: SVideoAdsArguments(removeAd: { message, _, _ in removed.append(message) }, maybeNext: { _ in }, markAsSeen: { _ in }, invoke: { _ in }))
+        playback.setAd(message: ad, arguments: SVideoAdsArguments(removeAd: { message, _, _ in removed.append(message) }, markAsSeen: { _ in }, invoke: { _ in }))
         playback.perform(["reportAd"])
         XCTAssertEqual(view.runtime.value(of: "reportingAd"), true)
         finished[0]()
@@ -77,7 +77,7 @@ final class GalleryAdReportTests: XCTestCase {
     }
 
     func testAGIFPageLetsGoOfItsViewWithItsItem() {
-        let file = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: 2), partialReference: nil, resource: LocalFileMediaResource(fileId: 2, size: 128), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 128, attributes: [.Animated], alternativeRepresentations: [])
+        let file = TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: 2), partialReference: nil, resource: LocalFileMediaResource(fileId: 2, size: 128), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 128, attributes: [.Animated], alternativeRepresentations: [])
         weak var view: AnyObject?
         autoreleasepool {
             let item = MGalleryGIFItem(Context(), .media(file, 0, ad), CGSize(width: 600, height: 400))

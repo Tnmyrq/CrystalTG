@@ -17,6 +17,7 @@ test "channel toggles text, media, gifs and completes gif-related flags" {
 
     tap("perm.33554432")
     expect(effectiveFlags() == 33554560)
+    expect(!hasDraft())
     expectCall("peers.setDefaultRights", args: ["42", 33554560])
     expect(element("perm.4").text == "Send Media 9/10")
 
@@ -142,11 +143,24 @@ test "a group shows its slow mode and no removed users row" {
 
 test "editing an exception keeps its member and writes only once" {
     tap("7")
-    expect(state("editingMember") == "7")
+    expect(state("editingException").memberId == "7")
     expectCall("ui.modal", count: 1)
     handle("rightsEdited", args: [["flags": 4, "until": 1000]])
     handle("rightsEdited", args: [["flags": 4, "until": 1000]])
     expectCall("peers.setMemberRights", args: ["42", "7", 4, 1000], count: 1)
+}
+
+test "a refused exception reopens the same choices without submitting them again" {
+    scenario("refused")
+    handle("restrict", args: ["7", nil])
+    handle("rightsEdited", args: [["flags": 33718400, "until": 1800086400, "draft": ["editedFlags": 32768, "editedUntil": nil, "editedInterval": nil]]])
+    expectCall("ui.modal", count: 1)
+    advance(200)
+    expectCall("ui.ask", count: 1)
+    expectCall("ui.modal", args: ["peer.restricted", ["peerId": "42", "memberId": "7", "participant": "member", "banFlags": nil, "banUntil": nil,
+        "bannedBy": nil, "bannedAt": nil, "editedFlags": 32768, "editedUntil": nil, "editedInterval": nil], "rightsEdited"], count: 1)
+    handle("rightsEdited", args: [nil])
+    expectCall("peers.setMemberRights", count: 1)
 }
 
 test "cancelling the picker or editor never writes" {
@@ -193,6 +207,67 @@ test "opening an exception passes the ban author and dates to the editor" {
     expect(exceptionRow(["peer": ["id": "8", "deleted": true, "title": "Old name"], "ban": nil]).title == "Deleted Account")
 }
 
+test "a refused switch goes back alone and says so" {
+    scenario("refused")
+    set(modifiedFlags: [["bit": 131072, "banned": true]])
+    tap("perm.33554432")
+    expectCall("peers.setDefaultRights", count: 1)
+    advance(1)
+    expect(effectiveFlags() == 131072)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+}
+
+test "only pending changes on the page with Save need a discard question" {
+    set(deferChanges: true)
+    tap("perm.32768")
+    expectCall("ui.unsaved", args: [true])
+    tap("perm.32768")
+    expect(!hasDraft())
+    tap("perm.4")
+    expect(!hasDraft())
+    tap("perm.524288")
+    expect(hasDraft())
+    tap("perm.524288")
+    expect(!hasDraft())
+    handle("select", args: ["slowMode", 2])
+    expect(hasDraft())
+    handle("select", args: ["slowMode", 4])
+    expect(!hasDraft())
+    tap("restrictBoosters")
+    expect(hasDraft())
+    tap("restrictBoosters")
+    expect(!hasDraft())
+    tap("chargeStars")
+    expect(hasDraft())
+    tap("chargeStars")
+    expect(!hasDraft())
+}
+
+test "another admin's changes are not a draft and do not clear my pending choice" {
+    set(deferChanges: true, chat: mergeRecord(state("chat"), ["defaultFlags": 32768, "price": 20, "boosters": 2]))
+    handle("change", args: ["chat"])
+    expect(!hasDraft())
+    tap("perm.32768")
+    set(chat: mergeRecord(state("chat"), ["defaultFlags": 32768 + 67108864]))
+    handle("change", args: ["chat"])
+    expect(hasDraft() && effectiveFlags() == 67108864)
+    set(chat: mergeRecord(state("chat"), ["defaultFlags": 67108864]))
+    handle("change", args: ["chat"])
+    expect(!hasDraft())
+}
+
+test "a refused Save keeps the page and the draft" {
+    scenario("refused")
+    set(deferChanges: true)
+    tap("perm.33554432")
+    handle("primary")
+    advance(1)
+    expect(!slowBusy && effectiveFlags() == 33554560)
+    expect(hasDraft())
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    expectCall("navigate.back", count: 0)
+}
+
 test "draft permissions wait for Save and commit only once" {
     set(deferChanges: true)
     tap("perm.33554432")
@@ -200,6 +275,7 @@ test "draft permissions wait for Save and commit only once" {
     handle("primary")
     handle("primary")
     expectCall("peers.setDefaultRights", args: ["42", 33554560], count: 1)
+    expect(!hasDraft())
     expectCall("navigate.back", count: 1)
 }
 
@@ -214,15 +290,19 @@ test "cancelling a draft discards rights and slow mode changes" {
 }
 
 test "saving a draft applies the chosen price, boost count and slow mode" {
+    scenario("saveMultiple")
     set(deferChanges: true)
     tap("chargeStars")
     tap("restrictBoosters")
     handle("select", args: ["boostCount", 2])
-    handle("select", args: ["slowMode", 4])
+    handle("select", args: ["slowMode", 5])
     expectCall("peers.setPaidMessagePrice", count: 0)
     expectCall("peers.setBoostsToUnrestrict", count: 0)
     expectCall("peers.setSlowMode", count: 0)
     handle("primary")
+    advance(1)
+    advance(1)
+    advance(1)
     expectCall("peers.setSlowMode", args: ["42", 300], count: 1)
     expectCall("peers.setPaidMessagePrice", args: ["42", 10], count: 1)
     expectCall("peers.setBoostsToUnrestrict", args: ["42", 3], count: 1)
@@ -233,21 +313,29 @@ test "the permission editor offers Save only for deferred changes" {
     expect(element("secondary").exists == state("deferChanges"))
 }
 
-test "five seconds of slow mode from another app have their own step" {
-    set(data: ["ready": true, "kind": "channel", "slowMode": 5, "defaultFlags": 0, "maxStars": 10000])
-    expect(slowValues() == [0, 5, 10, 30, 60, 300, 900, 3600])
+test "slow mode can be set to five seconds" {
+    set(deferChanges: true, data: ["ready": true, "kind": "channel", "slowMode": 0, "defaultFlags": 0, "maxStars": 10000])
     expect(slowSteps() == ["Off", "5s", "10s", "30s", "1m", "5m", "15m", "1h"])
-    expect(slowSeconds() == 5)
+    handle("select", args: ["slowMode", 1])
+    expect(contains(slowDescription(slowSeconds()), "5 seconds"))
+    handle("primary")
+    expectCall("peers.setSlowMode", args: ["42", 5], count: 1)
+}
+
+test "an interval from another app has its own step" {
+    set(data: ["ready": true, "kind": "channel", "slowMode": 20, "defaultFlags": 0, "maxStars": 10000])
+    expect(slowValues() == [0, 5, 10, 20, 30, 60, 300, 900, 3600])
+    expect(slowSeconds() == 20)
 }
 
 test "a step chosen next to a foreign value saves the step that was pressed" {
-    set(deferChanges: true, data: ["ready": true, "kind": "channel", "slowMode": 5, "defaultFlags": 0, "maxStars": 10000])
-    handle("select", args: ["slowMode", 2])
-    expect(slowSeconds() == 10)
+    set(deferChanges: true, data: ["ready": true, "kind": "channel", "slowMode": 20, "defaultFlags": 0, "maxStars": 10000])
+    handle("select", args: ["slowMode", 4])
+    expect(slowSeconds() == 30)
     set(data: ["ready": true, "kind": "channel", "slowMode": 0, "defaultFlags": 0, "maxStars": 10000])
-    expect(slowSeconds() == 10)
+    expect(slowSeconds() == 30)
     handle("primary")
-    expectCall("peers.setSlowMode", args: ["42", 10], count: 1)
+    expectCall("peers.setSlowMode", args: ["42", 30], count: 1)
 }
 
 test "a right another admin takes away stays away when I switch a different one" {
@@ -370,4 +458,48 @@ test "rights, price and boosts changed elsewhere are shown and kept by the next 
     expect(state("modifiedFlags") == nil)
     tap("perm.33554432")
     expect(effectiveFlags() == 130)
+}
+
+test "a price or a boost threshold the server refuses goes back and says so" {
+    scenario("refused")
+    set(deferChanges: false, data: ["ready": true, "kind": "channel", "defaultFlags": 0, "slowMode": 30, "maxStars": 10000, "paidMessagesAvailable": true])
+    tap("chargeStars")
+    advance(1)
+    expect(price == nil)
+    tap("restrictBoosters")
+    advance(1)
+    expect(boosters == nil)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 2)
+}
+
+test "removed users are counted with a separator" {
+    set(data: [...data, "kickedCount": 1234])
+    expect(kickedText() == formatNumber(1234))
+}
+
+test "the income from a paid message follows the rate of the server" {
+    expect(paidMessageUsd(1000) == formatNumber(11.05) && paidMessageUsd(nil) == "0")
+    set(withdrawRate: 1000)
+    expect(paidMessageUsd(1000) == formatNumber(8.5))
+}
+
+
+test "saving group permissions and slow mode recovers at the save deadline" {
+    scenario("saveDeadline")
+    handle("select", args: ["slowMode", 3])
+    handle("primary")
+    advance(29999)
+    expect(slowBusy)
+    expectCall("ui.info", count: 0)
+    advance(1)
+    expect(!slowBusy && hasDraft() && slowSeconds() == 30)
+    expectCall("ui.info", count: 1)
+    expectCall("navigate.back", count: 0)
+    handle("primary")
+    advance(0)
+    expectCall("peers.setSlowMode", args: ["42", 30], count: 2)
+    expectCall("navigate.back", count: 1)
+    advance(15000)
+    expectCall("ui.info", count: 1)
+    expectCall("navigate.back", count: 1)
 }

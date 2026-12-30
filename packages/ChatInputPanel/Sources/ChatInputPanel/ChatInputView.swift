@@ -5,9 +5,9 @@ import MediaRecorder
 import FoundationUtils
 import SwiftSignalKit
 import TelegramCore
+import TelegramEngineBackend
 import InputView
 import RichTextEditorCore
-import Postbox
 import TelegramMedia
 import TelegramContext
 import InlineStickerLayer
@@ -21,16 +21,6 @@ import AppAnalytics
 import ChatModeTypes
 import LoomCore
 import LoomUI
-
-private extension TelegramEngine {
-    func canStopTypingDraft(_ id: PeerAndThreadId) -> Signal<Bool, NoError> {
-        let key = PostboxViewKey.typingDrafts(id)
-        return account.postbox.combinedView(keys: [key]) |> map { views in
-            let draft = (views.views[key] as? TypingDraftsView)?.typingDraft
-            return draft?.attributes.contains { ($0 as? TypingDraftMessageAttribute)?.canStop == true } == true
-        }
-    }
-}
 
 public protocol ChatInputDelegate: AnyObject {
     func inputChanged(height: CGFloat, animated: Bool)
@@ -126,18 +116,17 @@ public final class ChatInputView {
     private var selectionProvider: ChatInputSelectionProvider?
     public weak var dictationEnhance: ChatDictationEnhanceLoom?
 
-    private let rtfAttachmentsDisposable = MetaDisposable()
     private var pasteCoordinator: ChatDocumentPasteCoordinator?
     private let accessoryDisposable = MetaDisposable()
     private var pluginAccessory: ChatPluginHooks.InputAccessory? { container.pluginAccessory }
-    private var pluginAccessoryPeer: PeerId?
+    private var pluginAccessoryPeer: EnginePeer.Id?
     private var pluginAccessoryPrefix = ""
     private let richDraftDisposable = MetaDisposable(), inlineRichDraftStoreDisposable = MetaDisposable()
     private var hasPendingInlineRichDraftStore = false
     private let incomingTypingDraftDisposable = MetaDisposable(), newsFeedAccessDisposable = MetaDisposable()
     private var newsFeedAccessObserved = false
     private var newsFeedAccess: Bool?
-    private var incomingTypingDraftKey: PeerAndThreadId?
+    private var incomingTypingDraftKey: (peerId: EnginePeer.Id, threadId: Int64?)?
     private var canStopIncomingStreamingMessage = false
     private var replyMarkupLoom: ChatInputPartScreen?
     private let textInteractions: TextView_Interactions
@@ -333,16 +322,16 @@ public final class ChatInputView {
     }
 
     private func bindIncomingTypingDraft(for chatLocation: ChatLocation, animated: Bool) {
-        let key = PeerAndThreadId(peerId: chatLocation.peerId, threadId: chatLocation.threadId)
-        guard incomingTypingDraftKey != key else { return }
+        let key = (peerId: chatLocation.peerId, threadId: chatLocation.threadId)
+        guard incomingTypingDraftKey.map({ $0 == key }) != true else { return }
         incomingTypingDraftKey = key
         updateCanStopIncomingStreamingMessage(false, animated: animated)
 
         let signal: Signal<Bool, NoError> = chatInteraction.mode.customChatContents.map { contents in
             .single(contents.isAnswering) |> then(contents.kindUpdated |> deliverOnMainQueue |> map { contents.isAnswering })
-        } ?? chatInteraction.interactionContext.engine.canStopTypingDraft(key)
+        } ?? chatInteraction.interactionContext.engine.loomReadCanStopTypingDraft(peerId: key.peerId, threadId: key.threadId)
         incomingTypingDraftDisposable.set((signal |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] canStop in
-            guard let self, self.incomingTypingDraftKey == key else { return }
+            guard let self, self.incomingTypingDraftKey.map({ $0 == key }) == true else { return }
             self.updateCanStopIncomingStreamingMessage(canStop, animated: true)
         }))
     }
@@ -521,7 +510,7 @@ public final class ChatInputView {
             "thread": .bool(chatInteraction.chatLocation.threadId != nil), "edit": .bool(state.interfaceState.editState != nil),
             "keyboard": state.keyboardButtonsMessage?.replyMarkup?.placeholder.map(Value.string) ?? .null,
             "anonymous": .bool((peer as? TelegramChannel)?.hasPermission(.canBeAnonymous) == true),
-            "channel": .bool(peer?.isChannel == true), "muted": .bool(peer.map { $0.isChannel && FastSettings.isChannelMessagesMuted($0.id) } == true),
+            "channel": .bool(peer?.isChannel == true), "muted": .bool(peer.map { $0.isChannel && FastSettings.isChannelMessagesMuted($0.id, account: chatInteraction.context.peerId) } == true),
             "account": .bool(chatInteraction.peerIsAccountPeer)
         ]
         return ChatInputRootPlanner.shared.resolve("placeholder", [info], document: document, cache: false)["text"]?.asString ?? ""
@@ -781,7 +770,8 @@ public final class ChatInputView {
         guard plan["load"] == .bool(true) else { return }
         let reuse = plan["reuse"] == .bool(true)
         guard let keyboard = reuse ? replyMarkupLoom : ChatInputPartScreen.keyboard(context: chatInteraction.context) else { return }
-        keyboard.updateKeyboard(keyboardMessage, rows: attribute.rows, interactions: chatInteraction.processBotKeyboard(with: keyboardMessage),
+        keyboard.updateKeyboard(messageId: keyboardMessage.id, stableVersion: keyboardMessage.stableVersion, rows: attribute.rows,
+                                interactions: chatInteraction.processBotKeyboard(with: keyboardMessage),
                                 theme: theme, width: replyMarkupWidth(for: frame.width), scale: window?.backingScaleFactor ?? System.backingScale)
         if !reuse {
             let fade = plan["fade"]?.asDouble ?? 0
@@ -1069,8 +1059,8 @@ public final class ChatInputView {
             "request": request, "restricted": .bool(value.textRestriction != nil), "draft": .bool(hasRichDraft),
             "timeout": value.slowMode?.timeout.map { .int(Int($0)) } ?? .null, "boostRestricted": .bool(value.restrictedByBoosts),
             "boosts": .int(Int(value.boostNeed)), "edit": .bool(value.interfaceState.editState != nil), "editing": .bool(value.state == .editing),
-            "text": .bool(!input.inputText.isEmpty), "typed": .bool(!value.interfaceState.inputState.inputText.isEmpty),
-            "forwards": .bool(!value.interfaceState.forwardMessageIds.isEmpty), "forwardCount": .int(value.interfaceState.forwardMessages.count),
+            "text": .bool(!input.inputText.isEmpty), "textCount": .int(value.paidTextMessageCount),
+            "forwards": .bool(!value.interfaceState.forwardMessageIds.isEmpty), "forwardCount": .int(value.interfaceState.forwardMessageIds.count),
             "link": .bool(value.chatMode.customChatLink != nil), "canStop": .bool(canStopIncomingStreamingMessage),
             "custom": .bool(value.chatMode.customChatContents is ChatCustomComposer), "stars": value.sendPaidMessageStars.map { .int(Int($0.value)) } ?? .null
         ]
@@ -1082,7 +1072,7 @@ public final class ChatInputView {
         sendActivityDisposable.dispose()
         pluginAccessory?.close()
         if hasPendingInlineRichDraftStore { storeInlineRichDraft(threadId: chatInteraction.chatLocation.threadId) }
-        [inlineRichDraftStoreDisposable, accessoryDisposable, rtfAttachmentsDisposable].forEach { $0.dispose() }
+        [inlineRichDraftStoreDisposable, accessoryDisposable].forEach { $0.dispose() }
         pasteCoordinator?.dispose()
         [richDraftDisposable, incomingTypingDraftDisposable, newsFeedAccessDisposable].forEach { $0.dispose() }
         removeRichDraftKeyHandlers()
@@ -1109,7 +1099,7 @@ public final class ChatInputView {
             if let refData = pasteboard.data(forType: PlatformPasteboardType("TelegramRichTextMessageRefPboardType")), let ref = String(data: refData, encoding: .utf8) {
                 let parts = ref.split(separator: ":").compactMap { Int64($0) }
                 if parts.count == 3 {
-                    ChatInputPanelHooks.showRichTextEditor(interaction, .refetching(MessageId(peerId: PeerId(parts[0]), namespace: Int32(clamping: parts[1]), id: Int32(clamping: parts[2]))), nil)
+                    ChatInputPanelHooks.showRichTextEditor(interaction, .refetching(EngineMessage.Id(peerId: EnginePeer.Id(parts[0]), namespace: Int32(clamping: parts[1]), id: Int32(clamping: parts[2]))), nil)
                     return true
                 }
             }
@@ -1140,27 +1130,13 @@ public final class ChatInputView {
             textFieldContainer.shake(beep: true)
             return true
         }
-        if let data = pasteboard.data(forType: PlatformPasteboardType("TelegramTextPboardType")), let decoded = try? AdaptedPostboxDecoder().decode(ChatTextInputState.self, from: data) {
+        if let data = pasteboard.data(forType: PlatformPasteboardType("TelegramTextPboardType")), let decoded = try? EngineAdaptedPostboxDecoder().decode(ChatTextInputState.self, from: data) {
             interaction.appendText(decoded.unique(isPremium: interaction.interactionContext.isPremium).textInputState())
             return true
         }
         if let imported = InputPasteboardParser.richText(pasteboard) {
             if pasteCoordinator == nil { pasteCoordinator = ChatDocumentPasteCoordinator() }
-            pasteCoordinator?.paste(imported, interaction: interaction) { [weak self, weak interaction] paste, insert in
-                guard let self, let interaction else { return }
-                let attachments = paste.attachments
-                let attachmentAction = interaction.captureDeferredSendAction()
-                guard !attachments.isEmpty else { insert(paste.state); return }
-                let journey = interaction.makeMediaAnalyticsJourney(context: analyticsContext, entry: .clipboard, mode: .media)
-                journey?.preparing()
-                self.rtfAttachmentsDisposable.set((prepareTextAttachments(attachments.map { ($0.data, $0.filename) }) |> deliverOnMainQueue).start(next: { [weak self] urls in
-                    if !urls.isEmpty, attachmentAction.takeIfCurrent(), let interaction = self?.chatInteraction {
-                        interaction.showPreviewSender(urls, true, paste.state, analyticsContext: analyticsContext, journey: journey)
-                    } else if urls.isEmpty {
-                        journey?.fail(.preparation)
-                    }
-                }))
-            }
+            pasteCoordinator?.paste(imported, into: interaction, analyticsContext: analyticsContext)
             return true
         }
         return false

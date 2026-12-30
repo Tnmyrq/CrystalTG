@@ -21,16 +21,12 @@ public func openAppUpdate(_ context: any AccountContextProtocol) {
     #endif
 }
 
-final class ChatCompactUnsupportedItem: HostedRowItem, ChatCompactActionRow {
+final class ChatCompactUnsupportedItem: ChatHistoryMessageItem, ChatCompactPassiveRow {
     static let verticalInset: CGFloat = 4
     private static let maxWidth: CGFloat = 420
 
-    let entry: ChatHistoryEntry
-    let chatInteraction: ChatInteraction
-    let presentation: TelegramPresentationTheme
     let firstMessage: Message?
     let historyChannelCommentButton: Bool?
-    let isIncoming: Bool
     let itemType: ChatItemType
     private var preparedLayout: ChatUnsupportedPapercutLayout?
 
@@ -47,35 +43,21 @@ final class ChatCompactUnsupportedItem: HostedRowItem, ChatCompactActionRow {
 
     static func make(_ size: CGSize, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
                      channelCommentButton: Bool?) -> ChatCompactUnsupportedItem? {
-        guard let message = ChatMessageEligibility.unsupportedMessage(in: entry), let itemType = entry.itemType else { return nil }
+        guard let message = ChatMessageEligibility.unsupportedMessage(in: entry)?._asMessage(), let itemType = entry.itemType else { return nil }
         return ChatCompactUnsupportedItem(size, entry: entry, message: message, itemType: itemType, interaction: interaction,
                                           presentation: presentation, channelCommentButton: channelCommentButton)
     }
 
     private init(_ size: CGSize, entry: ChatHistoryEntry, message: Message, itemType: ChatItemType, interaction: ChatInteraction,
                  presentation: TelegramPresentationTheme, channelCommentButton: Bool?) {
-        self.entry = entry
-        self.chatInteraction = interaction
-        self.presentation = presentation
         self.firstMessage = message
         self.historyChannelCommentButton = channelCommentButton
         self.itemType = itemType
-        self.isIncoming = message.isIncoming(interaction.interactionContext.account, entry.renderType == .bubble)
-        super.init(size, stableId: entry.stableId)
+        super.init(size, entry: entry, interaction: interaction, presentation: presentation,
+                   incoming: message.isIncoming(interaction.interactionContext.account, entry.renderType == .bubble))
     }
 
-    var hasBubble: Bool { false }
-    var isSharable: Bool { false }
-    var canHasFloatingPhoto: Bool { false }
-
-    override var backdorColor: PlatformColor { .clear }
     override var height: CGFloat { cardFrame.height + Self.verticalInset * 2 }
-    override var isSelectable: Bool { chatInteraction.chatLocation.threadMsgId != firstMessage?.id }
-    override var accessibilityIsSelected: Bool { isSelectedMessage }
-
-    override func resizeAnchor(previous: HostedRowItem) -> HostedRowResizeAnchor? {
-        historyResizeAnchor(previous: previous)
-    }
 
     var warningLeftInset: CGFloat {
         isBubbled ? ChatCompactRowGeometry.leftInset : ChatCompactRowGeometry.listLeftInset(avatarColumn: ChatCompactChrome.listAvatarColumn(chatInteraction))
@@ -103,22 +85,8 @@ final class ChatCompactUnsupportedItem: HostedRowItem, ChatCompactActionRow {
         return ChatTextSpans(segments: [.init(title, link: inAppLink.callback(title, { _ in openAppUpdate(context) }))], color: color, font: font)
     }
 
-    override func menuItems(in location: CGPoint) -> Signal<[ContextMenuItem], NoError> {
-        guard let message, !context.isFrozen else { return .single([]) }
-        return chatMenuItems(for: message, entry: entry, textLayout: nil, chatInteraction: chatInteraction)
-    }
-
-    func allowsEdit(_ message: Message) -> Bool { false }
-    func allowsForward(_ message: Message) -> Bool { false }
-    func reactAction() -> Bool { false }
-
-    var historyRowActions: ChatHistoryRowActions {
-        compactActions(sending: false, isFailed: false, resend: { _ in })
-    }
-
     override var accessibilityLabel: String? { layout.title }
     override var accessibilityValue: String? { layout.subtitle }
-    override func accessibilityPerformPress() -> Bool { performSelectionPress() }
 }
 
 extension ChatCompactUnsupportedItem: HostedRowPreviewItem {

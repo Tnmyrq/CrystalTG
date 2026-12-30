@@ -12,6 +12,8 @@ func integer(value, separator) {
 
 func trimFraction(digits) = endsWith(digits, "0") ? trimFraction(substring(digits, 0, count(digits) - 1)) : digits
 
+func fourPlaces(amount) = regexExtract(amount, "^[^.]*(\\..{0,3}[^0.])?") ?? amount
+
 func gramAmount(nanotons, decimalSeparator, groupingSeparator, precision) {
     let amount = str(nanotons)
     let negative = startsWith(amount, "-")
@@ -26,7 +28,18 @@ func gramAmount(nanotons, decimalSeparator, groupingSeparator, precision) {
 
 func decimalSeparator() = substring(formatUnits(15, 1), 1, 2)
 
-func ton(nanotons, digits) = formatUnits(nanotons, 9, digits)
+func decimal(value, digits) = replace(fixed(value, digits), ".", decimalSeparator())
+
+func percent(fraction, digits) = decimal(fraction * 100.0, digits) + "%"
+
+func permille(value) = percent(value / 1000.0, value % 10 == 0 ? 0 : 1)
+
+func percentArgument(translation, value) = str(value) + (regexExtract(translation, "%([^0-9@]|[0-9]+[^0-9$]|$)|٪") == nil ? "%" : "")
+
+func ton(nanotons, digits) {
+    let short = formatUnits(nanotons, 9, digits)
+    return short == "0" || short == "-0" ? formatUnits(nanotons, 9, 9) : short
+}
 
 func stars(value, nanos) {
     let total = nanos == 0 ? value : (value * 1000000000.0 + nanos) / 1000000000.0
@@ -35,7 +48,11 @@ func stars(value, nanos) {
 
 func dollars(value) = abs(value) < 0.01 ? "0" : formatUnits(replace(fixed(value, 9), ".", ""), 9, 2)
 
-func starsLabel(value) = replace(l10nPlural("Star.List.Item.Count", value), str(value), stars(value, 0))
+func starsInDollars(value, rate) = dollars(value * (rate ?? 1300) / 100000)
+
+func groupStars(text, value) = replace(text, str(value), stars(value, 0))
+
+func starsLabel(value) = groupStars(l10nPlural("Star.List.Item.Count", value), value)
 
 func plain(label) = (startsWith(label, "-") ? "-" : "") + join(map(split(label, decimalSeparator()), part => join(regexFindAll(part, "[0-9]+", 4096) ?? [], "")), ".")
 
@@ -68,11 +85,27 @@ func sliderAmount(position, minimum, limit) {
 }
 
 func latinPoint(point) {
-    let zero = first([48, 1632, 1776, 1984, 2406, 2534, 2662, 2790, 2918, 3046, 3174, 3302, 3430, 3558, 3664, 3792, 3872, 4160, 4240, 6112, 6160, 6470, 6608, 6784, 6800, 6992, 7088, 7232, 7248, 42528, 43216, 43264, 43472, 43504, 43600, 44016, 65296, 125264], start => point >= start && point < start + 10)
+    let zero = first([48, 1632, 1776, 1984, 2406, 2534, 2662, 2790, 2918, 3046, 3174, 3302, 3430, 3558, 3664, 3792, 3872, 4160, 4240, 6112, 6160, 6470, 6608, 6784, 6800, 6992, 7088, 7232, 7248, 42528, 43216, 43264, 43472, 43504, 43600, 44016, 65296, 120782, 120792, 120802, 120812, 120822, 125264], start => point >= start && point < start + 10)
     return zero == nil ? point : 48 + point - zero
 }
 
 func latinDigits(value) = fromCodepoints(map(codepoints(value), point => latinPoint(point)))
+
+func groupingSeparator() = substring(formatUnits(1000, 0), 1, count(formatUnits(1000, 0)) - 3)
+
+func typedStars(raw) = join(regexFindAll(replace(replace(latinDigits(raw), "，", ","), "．", "."), "[0-9.,٫٬،。]+", 4096) ?? [], "")
+
+func wholeStars(entry) {
+    let mark = regexExtract(entry, "[^0-9]")
+    let groups = mark == nil ? [entry] : split(entry, mark)
+    let digits = join(groups, "")
+    let grouped = regexMatches(entry, "^([1-9][0-9]{0,2}([.,٬][0-9]{3})+|[1-9][0-9]?(,[0-9]{2})+,[0-9]{3})$") == true
+        && regexMatches(digits, "^[0-9]+$") == true
+        && (count(groups) > 2 || mark == "٬" || mark == groupingSeparator())
+    return mark == nil || grouped ? parseInt(substring(digits, 0, min(18, count(digits)))) : nil
+}
+
+func isFraction(entry) = entry != "" && wholeStars(entry) == nil
 
 func typedGrams(raw, decimals) {
     let kept = join(regexFindAll(latinDigits(raw), "[0-9.,]+", 4096) ?? [], "")

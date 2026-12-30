@@ -223,17 +223,15 @@ final class VideoAvatarFlowTests: XCTestCase {
 
     private final class Flow {
         let document: Document
-        private(set) var runtime: LoomRuntime!
+        private(set) var runtime: LoomRustSession!
         private(set) var calls: [Call] = []
         var updatePosition: ((Value) -> Void)?
         var updateFilmstrip: ((Value) -> Void)?
 
         init(duration: Double = 10) throws {
-            var root = URL(fileURLWithPath: #filePath)
-            for _ in 0..<4 { root.deleteLastPathComponent() }
-            let url = root.appendingPathComponent("AvatarEditorUI/Sources/AvatarEditorUI/Loom/avatar.video.loom")
+            let url = featureLoomFile("AvatarEditorUI/Sources/AvatarEditorUI/Loom/avatar.video.loom")
             let libraries = LoomTelegramLibraries.registry()
-            document = try Document(data: LoomCompiler.compile(String(contentsOf: url, encoding: .utf8), prelude: LoomPrelude.telegram, libraries: libraries, trust: .app).encoded())
+            document = try Document(data: compileFeatureLoom(url, libraries: libraries).encoded())
             libraries.implementAsync("ui.request") { [weak self] arguments, call in
                 if case let .list(items)? = arguments.first, let name = items.first?.asString {
                     self?.calls.append(Call(name: name, arguments: Array(items.dropFirst())))
@@ -243,7 +241,7 @@ final class VideoAvatarFlowTests: XCTestCase {
             libraries.implementAction("ui.done") { [weak self] arguments, _ in
                 self?.calls.append(Call(name: "done", arguments: arguments))
             }
-            runtime = LoomRuntime(document: document, libraries: libraries, trust: .app)
+            runtime = LoomRustSession(document: document, libraries: libraries, trust: .app)
             updatePosition = { [weak runtime] in runtime?.set("playhead", $0) }
             updateFilmstrip = { [weak runtime] in runtime?.set("filmstrip", $0) }
             runtime.set("videoDuration", .double(duration))

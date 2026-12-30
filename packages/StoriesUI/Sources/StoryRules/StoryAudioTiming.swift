@@ -1,4 +1,5 @@
 import Foundation
+import TelegramRust
 
 package struct StoryAudioClip: Equatable {
     package let sourceTime: Double
@@ -33,14 +34,11 @@ package struct StoryAudioTiming: Codable {
 }
 
 package struct StoryWaveform {
-    private let duration: Double
-    private let sampleRate: Double
-    private var peaks: [Int]
+    private let duration: Double, sampleRate: Double
+    private var peaks: [UInt16]
 
     package init(duration: Double, sampleRate: Double = 8000, count: Int = 80) {
-        self.duration = duration
-        self.sampleRate = sampleRate
-        self.peaks = [Int](repeating: 0, count: count)
+        (self.duration, self.sampleRate, peaks) = (duration, sampleRate, [UInt16](repeating: 0, count: count))
     }
 
     package var levels: [Double] {
@@ -49,25 +47,20 @@ package struct StoryWaveform {
     }
 
     package mutating func add(_ bytes: [UInt8], at time: Double) {
-        guard time.isFinite else { return }
-        for index in 0 ..< bytes.count / 2 {
-            let value = Int16(bitPattern: UInt16(bytes[index * 2]) | UInt16(bytes[index * 2 + 1]) << 8)
-            let position = max(0, min(1, (time + Double(index) / sampleRate) / duration))
-            let bin = min(peaks.count - 1, Int(position * Double(peaks.count)))
-            peaks[bin] = max(peaks[bin], abs(Int(value)))
-        }
+        guard time.isFinite, !peaks.isEmpty, bytes.count >= 2 else { return }
+        var input = [UInt8]()
+        for value in [duration, sampleRate, time] { input.append(littleEndian: value.bitPattern) }
+        for peak in peaks { input.append(littleEndian: peak) }
+        input.append(contentsOf: bytes)
+        var next = [UInt16](repeating: 0, count: peaks.count)
+        if telegram_story_waveform_add(0, input, input.count, &next, next.count * 2) == TELEGRAM_RUST_DONE { peaks = next }
     }
 }
 
 package struct StoryPhotoVideoSize: Equatable {
     package static let framesPerSecond = 30
 
-    package let width: Int
-    package let height: Int
-
-    package static func frameCount(duration: Double) -> Int {
-        max(1, Int((duration * Double(framesPerSecond)).rounded(.up)))
-    }
+    package let width: Int, height: Int
 }
 
 extension StoryPhotoVideoSize {

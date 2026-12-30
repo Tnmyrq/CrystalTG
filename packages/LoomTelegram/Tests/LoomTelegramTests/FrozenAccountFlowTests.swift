@@ -16,10 +16,8 @@ final class FrozenAccountFlowTests: XCTestCase {
         var configKeys: [String] = []
     }
 
-    private func screen(deadline: Int, appealURL: Value = .null, formatted: String = "", calls: Calls) throws -> LoomRuntime {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { root.deleteLastPathComponent() }
-        let source = try String(contentsOf: root.appendingPathComponent("SettingsUI/Sources/SettingsUI/Loom/passkeys.frozenaccount.loom"), encoding: .utf8)
+    private func screen(deadline: Int, appealURL: Value = .null, formatted: String = "", calls: Calls) throws -> LoomRustSession {
+        let file = featureLoomFile("SettingsUI/Sources/SettingsUI/Loom/passkeys.frozenaccount.loom")
         let libraries = LoomTelegramLibraries.registry()
         libraries.implementSource("account.config") { args, _, update in
             let key = args.first?.asString ?? ""
@@ -40,7 +38,7 @@ final class FrozenAccountFlowTests: XCTestCase {
             XCTAssertTrue(args.isEmpty)
             calls.actions.append("done")
         }
-        let document = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app).encoded())
+        let document = try Document(data: compileFeatureLoom(file, libraries: libraries).encoded())
         XCTAssertEqual(document.meta["presentation"], .string("modal"))
         XCTAssertEqual(document.meta["button"], .string("FreezeAccount.OK"))
         XCTAssertEqual(document.meta["returnKey"], .string("primary"))
@@ -50,13 +48,13 @@ final class FrozenAccountFlowTests: XCTestCase {
             "FreezeAccount.Option3.Text": "Appeal via [@SpamBot](appeal) before %@.",
             "FreezeAccount.Option3.NoDeadline": "Appeal via [@SpamBot](appeal) to prevent deletion.",
         ]
-        let runtime = LoomRuntime(document: document, environment: DefaultEnvironment(strings: strings), libraries: libraries, trust: .app)
+        let runtime = LoomRustSession(document: document, environment: DefaultEnvironment(strings: strings), libraries: libraries, trust: .app)
         runtime.activateSources()
         _ = runtime.flush()
         return runtime
     }
 
-    private func element(_ id: String, in runtime: LoomRuntime) throws -> Element {
+    private func element(_ id: String, in runtime: LoomRustSession) throws -> Element {
         var match: Element?
         runtime.root.forEachDescendant { element in
             if element.style.id == id { match = element }

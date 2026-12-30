@@ -226,7 +226,7 @@ def declarations(endpoints):
 
 
 def host(endpoints):
-    lines = ["import LoomCore", "import LoomTelegramAPI", "import Postbox", "import SwiftSignalKit", "import TelegramCore",
+    lines = ["import LoomCore", "import LoomTelegramAPI", "import SwiftSignalKit", "import TelegramCore",
              "", "extension LoomTelegramEngineReadBackend {",
              "    func startEngine(_ source: TelegramReadSource, arguments: TelegramReadArguments, visibility: LoomTelegramReadVisibility,",
              "                     emit: @escaping (Value) -> Void, complete: @escaping () -> Void) -> () -> Void {",
@@ -276,7 +276,7 @@ def model_projections():
 
 def example_for(item):
     sample_args = {
-        "peerId": '"peer:2:42"', "id": '"peer:2:42"', "botId": '"peer:0:500"',
+        "peerId": '"peer:2:42"', "botId": '"peer:0:500"',
         "fromPeerId": '"peer:2:42"', "toPeerId": '"peer:0:9"',
         "messageId": '"message:2:42:0:7"', "rootMessageId": '"message:2:42:0:7"',
         "anchorId": '"message:2:42:0:7"', "query": '"release"', "hashtag": '"#loom"',

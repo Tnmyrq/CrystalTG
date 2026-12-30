@@ -1,4 +1,7 @@
 import AppWiring
+#if DEBUG || SAMPLE_ACCOUNT
+import SettingsUI
+#endif
 import ApiCredentials
 import LoomAppKit; import Colors; import FoundationUtils
 import LoomUI
@@ -7,7 +10,6 @@ import ChatListUI
 import AppAnalytics
 import InputDataUI
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import HiddenChats
 import StoriesUI
@@ -23,7 +25,6 @@ import ChatUI
 import AuthUI
 import EntertainmentUI
 import GalleryUI
-import GroupCallScreenUI
 
 import TelegramCallsCore
 import WebAppUI
@@ -146,6 +147,18 @@ final class AuthorizedApplicationContext: NSObject {
         panes.prepare(launchSettings.navigation)
         context.sharedContext.showRunning(in: context)
         panes.follow()
+        #if DEBUG || SAMPLE_ACCOUNT
+        if ApiEnvironment.isolatedTestProfile != nil, ProcessInfo.processInfo.environment["TG_OFFLINE_SEED_STRESS"] != nil,
+           let raw = ProcessInfo.processInfo.environment["TG_OFFLINE_SEED_STRESS_PEER"].flatMap(Int64.init) {
+            if let theme = ProcessInfo.processInfo.environment["TG_OFFLINE_SEED_STRESS_THEME"], theme == "night" || theme == "classic" {
+                _ = SettingsAgentAppearance.applyTheme(context: context, id: theme).start()
+            }
+            Queue.mainQueue().after(0.5) { [weak context] in
+                context?.openChat(.peer(EnginePeer.Id(raw)))
+                NSLog("StressChat: opened \(raw)")
+            }
+        }
+        #endif
     }
 
     private func observeWindow(_ context: AccountContext, window: Window) {
@@ -175,7 +188,7 @@ final class AuthorizedApplicationContext: NSObject {
             guard let chat = ChatController.binding(context.bindings.rootNavigation().controller), panes.hasSelectedChat,
                   peer == nil || peer == TelegramLoomPlugins.pluginPeer(chat.chatInteraction.peerId) else { return false }
             loomPluginDock = TelegramLoomPluginDockPane(content) { [weak self] in
-                if let self { TelegramLoomPlugins.closeDock(self.context) }
+                if let self { TelegramLoomPlugins.existing(self.context)?.interface.panels.closeDocked() }
             }
             loomPluginDockOwner = chat.page
         } else {
@@ -193,12 +206,13 @@ final class AuthorizedApplicationContext: NSObject {
             split.setTrailing(pane: loomPluginDock, width: 320, minimumLeadingWidth: .greatestFiniteMagnitude, animated: animated, overlayWhenNarrow: true, replacementIsPop: replacementIsPop, owner: owner)
             return true
         }
-        if panes.hasSelectedChat, let chat = ChatController.binding(root), TelegramLoomPlugins.retargetDock(context, peer: chat.chatInteraction.peerId) {
+        let panels = TelegramLoomPlugins.existing(context)?.interface.panels
+        if panes.hasSelectedChat, let chat = ChatController.binding(root), panels?.retargetDocked(.sidePanel(TelegramLoomPlugins.pluginPeer(chat.chatInteraction.peerId))) == true {
             loomPluginDockOwner = chat.page
             split.setTrailing(pane: loomPluginDock, width: 320, minimumLeadingWidth: .greatestFiniteMagnitude, animated: animated, overlayWhenNarrow: true, replacementIsPop: replacementIsPop, owner: root)
             return true
         }
-        TelegramLoomPlugins.closeDock(context)
+        panels?.closeDocked()
         return self.loomPluginDock == nil
     }
 
@@ -223,7 +237,7 @@ final class AuthorizedApplicationContext: NSObject {
         let wanted = pane.flatMap { $0.key == endedPluginEmptyKey ? nil : $0 }
         guard wanted?.key != pluginEmptyKey else { return }
         let previous = currentEmptyController
-        if let wanted, let controller = LoomScreens.controller("plugin.mount", context: context, native: ["mount": PluginMount(context, item: wanted.item)]) as? LoomScreenController {
+        if let wanted, let controller = PluginMount.controller(context, item: wanted.item) {
             controller._frameRect = rightController.view.bounds
             let key = wanted.key
             PluginMount.binding(controller)?.onEnded = { [weak self, weak controller] in

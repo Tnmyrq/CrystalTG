@@ -13,30 +13,28 @@ import TelegramTheme
 @testable import ImageCanvasUI
 
 final class ImageCanvasLoomScreensTests: XCTestCase {
+    private let environment = LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) }
     override func tearDown() {
         AppActions.unregister(.imageCanvasMakeStickerPicker)
         super.tearDown()
     }
 
     private func surface(_ image: LoomPixelImage, _ data: EditedImageData) throws -> ImageCanvasHost {
-        let environment = LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) }
         let host = try XCTUnwrap(ImageCanvasHost(environment, account: nil, image: image, data: data))
         host.view.setFrameSize(CGSize(width: 400, height: 400))
         return host
     }
 
     func testCropCanvasRestoresSavedSelectionOnFirstLayout() throws {
-        let image = try canvasBitmap(600, 400)
         let data = EditedImageData(originalUrl: URL(fileURLWithPath: "/unused"), selectedRect: CGRect(x: 40, y: 50, width: 120, height: 90))
-        let host = try surface(image, data)
+        let host = try surface(canvasBitmap(600, 400), data)
         XCTAssertEqual(["w", "h", "rx", "ry", "rw", "rh"].map { host.view.runtime.value(of: $0)?.asInt }, [392, 262, 40, 50, 120, 90])
     }
 
     func testCropCanvasScalesTheSavedPixelCropToItsSize() throws {
-        let image = try canvasBitmap(600, 400)
         var data = EditedImageData(originalUrl: URL(fileURLWithPath: "/unused"), selectedRect: CGRect(x: 40, y: 50, width: 120, height: 90))
         data.selectedPixelRect = CGRect(x: 300, y: 200, width: 300, height: 200)
-        let host = try surface(image, data)
+        let host = try surface(canvasBitmap(600, 400), data)
         for (name, expected) in [("rx", 196.0), ("ry", 131), ("rw", 196), ("rh", 131)] {
             XCTAssertEqual(try XCTUnwrap(host.view.runtime.value(of: name)?.asFiniteDouble), expected, accuracy: 0.001, name)
         }
@@ -75,18 +73,6 @@ final class ImageCanvasLoomScreensTests: XCTestCase {
                 return [[false, false, false]: ".", [true, false, false]: "R", [false, true, false]: "G", [false, false, true]: "B", [true, true, true]: "W"][bright] ?? "?"
             }.joined()
         }
-    }
-
-    private func cameraBounds(_ image: LoomPixelImage) -> CGRect {
-        let bitmap = CanvasBitmap(cgImage: image)
-        var bounds = CGRect.null
-        for y in 0 ..< image.height {
-            for x in 0 ..< image.width {
-                guard let color = bitmap.colorAt(x: x, y: y), max(color.redComponent, color.greenComponent, color.blueComponent) * color.alphaComponent > 0.35 else { continue }
-                bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
-            }
-        }
-        return bounds
     }
 
     private func cameraInset(_ photo: LoomPixelImage, frame: CGRect = CGRect(x: 0, y: 0, width: 60, height: 60)) -> EditImageCanvasEntity? {
@@ -166,13 +152,14 @@ final class ImageCanvasLoomScreensTests: XCTestCase {
         try skipWithoutCanvasPainter()
         let turned = [".....", ".....", ".....", "..RG.", "..BG.", "..BW.", ".....", ".....", "....."]
         let flipped = [".....", ".....", ".....", "..GR.", "..WB.", "..WB.", ".....", ".....", "....."]
-        for (width, height, rotation, golden) in [(90, 160, 0.3, turned), (160, 90, 0.3, turned), (90, 160, 0, flipped), (160, 90, 0, flipped)] {
+        let both = [".....", ".....", ".....", "..GR.", "..WR.", "..WB.", ".....", ".....", "....."]
+        for (width, height, rotation, mirrored, golden) in [(90, 160, 0.3, false, turned), (160, 90, 0.3, false, turned), (90, 160, 0, true, flipped), (160, 90, 0, true, flipped), (90, 160, 0.3, true, both), (160, 90, 0.3, true, both)] {
             var entity = try XCTUnwrap(cameraInset(cameraPhoto(width, height), frame: CGRect(x: 50, y: 88, width: 60, height: 60)))
-            (entity.rotation, entity.scale, entity.mirrored) = (rotation, 1.25, rotation == 0)
+            (entity.rotation, entity.scale, entity.mirrored) = (rotation, 1.25, mirrored)
             let draft = try restoredDraft(entity)
             let restored = try XCTUnwrap(draft.first)
             XCTAssertEqual([restored.position.x, restored.position.y, restored.rotation, restored.scale], [80, 118, rotation, 1.25])
-            XCTAssertEqual(restored.mirrored, rotation == 0)
+            XCTAssertEqual(restored.mirrored, mirrored)
             for scale in [1, 2] {
                 let size = CGSize(width: 135 * scale, height: 240 * scale)
                 let black = try canvasBitmap(135, 240, opaque: true)
@@ -185,7 +172,8 @@ final class ImageCanvasLoomScreensTests: XCTestCase {
                 for image in [preview, export] {
                     XCTAssertEqual(try cameraPixels(image, columns: 5, rows: 9), golden)
                 }
-                let (shown, saved) = (cameraBounds(preview), cameraBounds(export))
+                let lit = { (color: CanvasColor) in max(color.redComponent, color.greenComponent, color.blueComponent) * color.alphaComponent > 0.35 }
+                let (shown, saved) = (bounds(preview, where: lit), bounds(export, where: lit))
                 let circle = CGRect(x: 42.5, y: 80.5, width: 75, height: 75).applying(CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
                 for (left, right, expected) in [(shown.minX, saved.minX, circle.minX), (shown.minY, saved.minY, circle.minY), (shown.maxX, saved.maxX, circle.maxX), (shown.maxY, saved.maxY, circle.maxY)] {
                     XCTAssertEqual(left, right, accuracy: 1)
@@ -256,13 +244,15 @@ final class ImageCanvasLoomScreensTests: XCTestCase {
     }
 
     func testRestoredReactionKeepsItsStyleAndTurnsWithItsFrame() throws {
-        let draft = try XCTUnwrap(restoredDraft(reaction(template: true, dark: true, rotation: .pi / 2)).first)
-        XCTAssertEqual(draft.storyReaction?.isDark, true)
-        XCTAssertEqual(draft.rotation, .pi / 2)
-        for image in try [1, 2].flatMap({ try canvasOutputs(draft, scale: $0) }) {
-            try check(image, 72, 170, [0, 0, 0, 0.5])
-            try check(image, 169, 168, [0, 0, 0, 0])
-            try check(image, 124, 119, [1, 1, 1, 1])
+        for mirrored in [false, true] {
+            let draft = try XCTUnwrap(restoredDraft(reaction(template: true, dark: true, mirrored: mirrored, rotation: .pi / 2)).first)
+            XCTAssertEqual(draft.storyReaction?.isDark, true)
+            XCTAssertEqual(draft.rotation, .pi / 2)
+            for image in try [1, 2].flatMap({ try canvasOutputs(draft, scale: $0) }) {
+                try check(image, 72, mirrored ? 70 : 170, [0, 0, 0, 0.5])
+                try check(image, 169, 168, [0, 0, 0, 0])
+                try check(image, 124, 119, [1, 1, 1, 1])
+            }
         }
     }
 
@@ -565,13 +555,32 @@ final class ImageCanvasLoomScreensTests: XCTestCase {
         XCTAssertNil(canvas.view.element(id: "photo"))
     }
 
-    func testStandaloneEditorAsksForBlurredBackdrop() throws {
-        let environment = LoomUIEnvironment { LoomUIContext(theme: .light, localize: { $0 }) }
-        func meta(alone: Bool) throws -> LoomRecord {
-            try XCTUnwrap(LoomScreens.modal("media.image_canvas", environment: environment, state: ["alone": .bool(alone)])).screen.meta
+    #if !os(macOS)
+    func testAHiddenCropEditorTakesNoCopyOrPaste() throws {
+        let host = try surface(canvasBitmap(600, 400), EditedImageData(originalUrl: URL(fileURLWithPath: "/unused"))), window = PortableWindow(size: CGSize(width: 800, height: 700))
+        var config = LoomScreenConfiguration(), passedOn = 0
+        host.bind(&config)
+        let modal = try XCTUnwrap(LoomScreens.make(.bundled(id: "avatar.editimage", bundle: .module), environment: environment, account: nil, state: config.state, libraries: config.libraries, media: config.media) as? LoomScreenModal)
+        modal.screen.loadViewIfNeeded(CGRect(x: 0, y: 0, width: 760, height: 560))
+        host.attach(modal.screen)
+        window.copyhandler = { passedOn += 1 }
+        host.view.onWindowChange?(.attachment(window))
+        for hidden in [true, false] {
+            modal.screen.loomView?.isHidden = hidden
+            window.copyhandler?()
+            XCTAssertEqual(window.pastehandler?(), !hidden)
+            XCTAssertEqual(passedOn, 1)
         }
-        XCTAssertEqual(try meta(alone: true)["backdrop"]?.asString, "blur")
-        XCTAssertNil(try meta(alone: false)["backdrop"])
+    }
+    #endif
+
+    func testStandaloneEditorAsksForBlurredBackdrop() throws {
+        func meta(_ state: [String: Value], _ id: String = "media.image_canvas") throws -> LoomRecord {
+            try LoomScreenController(XCTUnwrap(LoomScreenRegistry.entry(id)).source, environment: environment, state: state).meta
+        }
+        XCTAssertEqual(try meta(["alone": true])["backdrop"]?.asString, "blur")
+        XCTAssertNil(try meta(["alone": false])["backdrop"])
+        XCTAssertEqual(try ([["alone": true], ["alone": false], ["alone": true, "overClosing": true]].map { try meta($0) } + [[:], ["avatar": true], ["story": true]].map { try meta($0, "avatar.editimage") }).map { $0["holdsInput"]?.isTruthy == true }, [true, true, false, true, false, false])
         XCTAssertTrue(LoomScreens.controller("media.image_canvas", environment: environment, state: ["alone": true, "embedded": true]) is LoomScreenController)
     }
 

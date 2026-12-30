@@ -20,7 +20,7 @@ extension LoomRecord {
     func number(_ key: String) -> CGFloat { CGFloat(self[key]?.asFiniteDouble ?? 0) }
 }
 
-final class ChatScreenLoomLayout: LoomRuntimeDelegate {
+final class ChatScreenLoomLayout {
     static func point(_ value: Value?) -> NSPoint? {
         guard let v = value?.asList, v.count == 2, let x = v[0].asFiniteDouble, let y = v[1].asFiniteDouble else { return nil }
         return NSPoint(x: x, y: y)
@@ -37,7 +37,7 @@ final class ChatScreenLoomLayout: LoomRuntimeDelegate {
     }
 
     private weak var view: LoomView?
-    private let standalone: LoomRuntime?
+    private let standalone: LoomRule?
     private var result: LoomRecord?
 
     private static let presentationDocument: Document? = {
@@ -73,8 +73,8 @@ final class ChatScreenLoomLayout: LoomRuntimeDelegate {
             }
         } else {
             guard let document = standaloneDocument ?? (try? LoomScreenSource.bundled(id: "chat.screen", bundle: .module).bundledDocument()) else { return nil }
-            standalone = LoomRuntime(document: document, trust: .app)
-            standalone?.delegate = self
+            standalone = LoomRule(document: document, trust: .app)
+            standalone?.onEmit = { [weak self] in self?.receive($0, $1) }
         }
     }
 
@@ -84,16 +84,8 @@ final class ChatScreenLoomLayout: LoomRuntimeDelegate {
         }
     }
 
-    func loomRuntime(_ runtime: LoomRuntime, emitted name: String, args: [Value]) {
-        receive(name, args)
-    }
-
-    func loomRuntimeNeedsFlush(_ runtime: LoomRuntime) {}
-    func loomRuntimeWillScheduleActions(_ _: LoomRuntime) {}
-
     func request(_ name: String, _ arguments: [Value]) -> LoomRecord? {
         defer { result = nil }
-        guard let runtime = view?.runtime ?? standalone, runtime.handle(name, arguments) else { return nil }
-        return result
+        return (view?.dispatch(name, arguments) ?? standalone?.handle(name, arguments)) == true ? result : nil
     }
 }

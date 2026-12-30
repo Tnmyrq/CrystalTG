@@ -5,16 +5,15 @@ import LoomUI; import FoundationUtils; import Colors
 import LoomCore
 import LoomTelegramAPI
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import XCTest
 @testable import TelegramEngineBackend
 
 final class LoomAppDataAppBackendTests: XCTestCase {
-    private let records = LoomAppDataRecords(accountPeerId: PeerId(1))
+    private let records = LoomAppDataRecords(accountPeerId: EnginePeer.Id(1))
     private func user(_ id: Int64, status: PeerEmojiStatus? = nil, icon: Int64? = nil) -> EnginePeer {
-        .user(TelegramUser(id: PeerId(id), accessHash: nil, firstName: "Bot", lastName: nil, username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: status, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: icon))
+        .user(TelegramUser(id: EnginePeer.Id(id), accessHash: nil, firstName: "Bot", lastName: nil, username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: status, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: icon))
     }
 
     func testPeerRecordCarriesTheStatusMarkFlags() {
@@ -25,6 +24,13 @@ final class LoomAppDataAppBackendTests: XCTestCase {
         }
     }
 
+    func testMissingDirectMessagePriceIsNotConfirmation() {
+        for link in [nil, PickerPeers.id(43, Namespaces.Peer.CloudChannel)] {
+            var matched: Bool?
+            _ = TelegramEngine.confirmedDirectPrice(link, stars: 10) { _ in .single(nil) }.start(next: { matched = $0 })
+            XCTAssertEqual(matched, false)
+        }
+    }
     func testChannelDirectMessagesFollowTheBroadcastFlagAndNotTheLink() {
         for enabled in [true, false] {
             let channel = PickerPeers.channel(42, "Channel", broadcastFlags: enabled ? [.hasMonoforum] : [], linked: PickerPeers.id(43, Namespaces.Peer.CloudChannel))
@@ -48,7 +54,7 @@ final class LoomAppDataAppBackendTests: XCTestCase {
     }
 
     func testInstalledPackRowsCarryThePackFields() {
-        let id = ItemCollectionId(namespace: Namespaces.ItemCollection.CloudEmojiPacks, id: 19)
+        let id = EngineItemCollectionId(namespace: Namespaces.ItemCollection.CloudEmojiPacks, id: 19)
         let info = StickerPackCollectionInfo(id: id, flags: [], accessHash: 42, title: "Ava", shortName: "ava", thumbnail: nil, thumbnailFileId: nil, immediateThumbnailData: nil, hash: 0, count: 5)
         var files: [TelegramMediaFile] = []
         let pack = LoomAppDataRecords.stickerPack(info, topItem: nil, stored: 5, installed: nil, files: &files)
@@ -76,15 +82,15 @@ final class LoomAppDataAppBackendTests: XCTestCase {
 
     static let documentedKeys = [
         "app.autostart", "app.calls_tab", "app.close_action", "app.contacts_tab", "app.copy_formatting", "app.empty_tips", "app.folder_tabs", "app.force_touch", "app.in_app_sounds", "app.interface_scale", "app.mac_window_buttons", "app.menu_bar_icon", "app.preview_chats",
-        "app.show_ids", "app.sidebar", "app.translate_bar", "emoji.large", "emoji.replace", "emoji.suggest", "emoji.suggest_custom", "input.auto_correct", "input.channel_hashtag_used", "input.grammar_check",
+        "app.show_ids", "app.sidebar", "app.translate_bar", "contacts.by_name", "emoji.large", "emoji.replace", "emoji.suggest", "emoji.suggest_custom", "input.auto_correct", "input.channel_hashtag_used", "input.grammar_check",
         "input.send_with", "input.smart_quotes", "input.spell_check", "media.group_attachments", "media.high_quality_stories", "media.send_large_photos", "power.keys", "power.liquid_glass", "power.low_battery", "power.saving",
     ]
 
     func testChatPageCursorKeepsFolderAndPinOrder() {
-        let peer = PeerId(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(-22))
-        let id = MessageId(peerId: peer, namespace: Namespaces.Message.Local, id: 13)
+        let peer = EnginePeer.Id(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(-22))
+        let id = EngineMessage.Id(peerId: peer, namespace: Namespaces.Message.Local, id: 13)
         for pin: UInt16? in [nil, 0, 42] {
-            let index = ChatListIndex(pinningIndex: pin, messageIndex: MessageIndex(id: id, timestamp: 101))
+            let index = EngineChatListIndex(pinningIndex: pin, messageIndex: EngineMessage.Index(id: id, timestamp: 101))
             let cursor = LoomChatPosition.token(index, folder: 1)
             XCTAssertEqual(LoomChatPosition.index(cursor, folder: 1), index)
             XCTAssertNil(LoomChatPosition.index(cursor, folder: 0))
@@ -146,8 +152,8 @@ final class LoomAppDataAppBackendTests: XCTestCase {
         #else
         let isMac: Value = false
         #endif
-        XCTAssertEqual(values, [["assistantTab": false, "plugins": true, "loomDeveloper": true, "forceTouch": isMac, "grammarCheck": isMac, "accountWindows": isMac, "autostart": false, "windowButtons": .bool(PlatformWindowButtons.canBeChosen)],
-                                ["assistantTab": true, "plugins": true, "loomDeveloper": true, "forceTouch": isMac, "grammarCheck": isMac, "accountWindows": isMac, "autostart": false, "windowButtons": .bool(PlatformWindowButtons.canBeChosen)]])
+        XCTAssertEqual(values, [["assistantTab": false, "plugins": true, "loomDeveloper": true, "forceTouch": isMac, "grammarCheck": isMac, "accountWindows": isMac, "battery": false, "autostart": false, "windowButtons": .bool(PlatformWindowButtons.canBeChosen)],
+                                ["assistantTab": true, "plugins": true, "loomDeveloper": true, "forceTouch": isMac, "grammarCheck": isMac, "accountWindows": isMac, "battery": false, "autostart": false, "windowButtons": .bool(PlatformWindowButtons.canBeChosen)]])
     }
 
     private final class QuietSystem: PlatformSystemProxy, PlatformNetwork, @unchecked Sendable {

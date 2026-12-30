@@ -21,7 +21,6 @@ func callScreen(_ result: PCallResult, source: WindowSource? = nil) {
 }
 
 private func presentCallScreen(_ session: PCallSession, source: WindowSource?) {
-    let account = session.account
     guard let sharedContext = session.sharedContext as? any PhoneCallScreenHost else { return }
     let ownContext: () -> (any AccountContextProtocol)? = { [weak session] in session?.accountContext }
     let arguments = PeerCallArguments(
@@ -44,7 +43,7 @@ private func presentCallScreen(_ session: PCallSession, source: WindowSource?) {
         },
         recall: { [weak session] in
             guard let session else { return }
-            _ = (phoneCall(account: session.account, sharedContext: sharedContext, window: session.window, peerId: session.peerId, ignoreSame: true) |> deliverOnMainQueue).startStandalone(next: { callScreen($0) })
+            _ = (phoneCall(account: session.account, sharedContext: sharedContext, window: session.window, peerId: session.peerId, ignoreSame: true, isVideo: session.isVideo) |> deliverOnMainQueue).startStandalone(next: { callScreen($0) })
         },
         acceptcall: { [weak session] in
             if let session { Analytics.shared.send(AnalyticsEvents.callAccept(video: session.isVideo)) }
@@ -137,7 +136,7 @@ func analyticsCallEndReason(_ state: CallSessionState) -> AnalyticsEvents.CallEn
 
 public func showCallWindow(_ session: PCallSession) { callScreen(.success(session)) }
 
-public func applyUIPCallResult(_ _: any AccountContextProtocol, _ result: PCallResult) {
+public func applyUIPCallResult(_ result: PCallResult) {
     assert(Thread.isMainThread)
     callScreen(result, source: Hosts.current.sourceUnderCursor(fits: CallWindowTransition.fits))
 }

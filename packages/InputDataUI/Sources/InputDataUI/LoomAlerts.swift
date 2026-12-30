@@ -45,10 +45,10 @@ public struct ModalAlertData: Equatable {
         }
     }
     public struct Header: IdentifiedEquatable {
-        public struct OwnershipTransferPeers { public let context: any AccountContextProtocol, from: Peer, to: Peer; public init(context: any AccountContextProtocol, from: Peer, to: Peer) { self.context = context; self.from = from; self.to = to } }
+        public struct OwnershipTransferPeers { public let context: any AccountContextProtocol, from: EnginePeer, to: EnginePeer; public init(context: any AccountContextProtocol, from: EnginePeer, to: EnginePeer) { self.context = context; self.from = from; self.to = to } }
         public enum Content { case ownershipTransfer(OwnershipTransferPeers), loom(LoomRegion) }
         public var id: AnyHashable; public let content: Content; public var equalityId: AnyHashable { id }
-        public init(id: AnyHashable, context: any AccountContextProtocol, fromPeer: Peer, toPeer: Peer) { self.id = id; self.content = .ownershipTransfer(.init(context: context, from: fromPeer, to: toPeer)) }
+        public init(id: AnyHashable, context: any AccountContextProtocol, fromPeer: EnginePeer, toPeer: EnginePeer) { self.id = id; self.content = .ownershipTransfer(.init(context: context, from: fromPeer, to: toPeer)) }
         public init(id: AnyHashable, loom region: LoomRegion) { self.id = id; self.content = .loom(region) }
     }
     public struct Footer: IdentifiedEquatable {
@@ -102,7 +102,10 @@ public struct ModalAlertRequest {
 
 public enum AlertsLoomScreens {
     public static var environment: (TelegramPresentationTheme) -> LoomUIEnvironment? = { InputDataUIHooks.loomEnvironment($0) }
-    public static var loomBundle: Bundle { .module }
+    public static func startup(title: String, info: String, buttons: [String], theme: TelegramPresentationTheme, environment: LoomUIEnvironment, frame: CGRect, automaticallyUpdatesAppearance: Bool = true) -> LoomEmbeddedScreen? {
+        let message: Value = ["title": .string(title), "info": .string(info), "infoColor": .string(theme.colors.darkGrayText.loomSRGBHex(uppercase: false)), "buttons": .list(buttons.map(Value.string))]
+        return LoomEmbeddedScreen(.bundled(id: "alerts.startup", bundle: .module), environment: environment, account: nil, frame: frame, state: ["m": message], automaticallyUpdatesAppearance: automaticallyUpdatesAppearance)
+    }
     public static var makeAlert: (ModalAlertRequest) -> LoomScreenLibrary? = { ModalAlertHostBackend.Session($0) }
 }
 
@@ -112,6 +115,7 @@ public func showModalAlert(for window: PlatformWindow, data: ModalAlertData, com
 
 @discardableResult
 public func presentModalAlert(for window: PlatformWindow, data: ModalAlertData, completion: @escaping (ModalAlertResult) -> Void, cancel: @escaping () -> Void, onDeinit: (() -> Void)?, presentation: TelegramPresentationTheme, takeNewData: ((@escaping (ModalAlertData) -> Void) -> Void)?, style: LoomModalStyle = .alert) -> LoomScreenModal? {
+    let presentation = presentation === theme ? LoomModals.look(over: window) ?? theme : presentation
     let request = ModalAlertRequest(data: data, presentation: presentation, completion: completion, cancel: cancel, onDeinit: onDeinit, takeNewData: takeNewData)
     guard let environment = AlertsLoomScreens.environment(presentation), let alert = AlertsLoomScreens.makeAlert(request) else { return nil }
     return LoomScreens.present("alerts.modal", environment: environment, for: window, native: ["alert": alert], style: style)
@@ -131,7 +135,23 @@ public struct ToastRequest {
 
 public enum LoomToast {
     public static var presentProvider: ((ToastRequest, PlatformWindow) -> (() -> Void)?)? = LoomAlertsBackend.presentToast
-    public static func present(_ request: ToastRequest, for window: PlatformWindow) -> (() -> Void)? { presentProvider?(request, window) }
+    public static var waitingScope: (PlatformWindow) -> AnyObject? = { _ in nil }
+    public static var isLocked = false { didSet { if oldValue && !isLocked { waiting?.resolve(true) } } }
+    private static var waiting: (scope: ObjectIdentifier?, resolve: (Bool) -> Void)?
+    public static func discardWaiting(in scope: AnyObject) {
+        if waiting?.scope == ObjectIdentifier(scope) { waiting?.resolve(false) }
+    }
+    public static func present(_ request: ToastRequest, for window: PlatformWindow) -> (() -> Void)? {
+        guard isLocked else { return presentProvider?(request, window) }
+        waiting?.resolve(false)
+        var close: (() -> Void)? = { waiting?.resolve(false) }
+        let scope = waitingScope(window).map(ObjectIdentifier.init)
+        waiting = (scope, { [weak window] isShown in
+            (waiting, close) = (nil, nil)
+            if isShown, let window, scope == waitingScope(window).map(ObjectIdentifier.init) { close = present(request, for: window) } else { request.closed?() }
+        })
+        return { close?() }
+    }
     public static func presentSuccess(for window: PlatformWindow, icon: LoomPixelImage, seconds: Double) -> (() -> Void)? { LoomAlertsBackend.presentSuccessToast(for: window, icon: icon, seconds: seconds) }
 }
 
@@ -241,8 +261,8 @@ public enum LoomAppUI {
         _ = top.modalWhenReady { info(text, plain: true, for: window) }
     }
     @discardableResult
-    public static func toast(_ text: String, title: String? = nil, button: String? = nil, forceDark: Bool = false, for window: PlatformWindow, callback: ((String) -> Void)? = nil) -> (() -> Void)? {
-        LoomToast.present(ToastRequest(text: text, title: title, button: button, forceDark: forceDark, callback: callback), for: window)
+    public static func toast(_ text: String, title: String? = nil, button: String? = nil, seconds: Double? = nil, forceDark: Bool = false, for window: PlatformWindow, callback: ((String) -> Void)? = nil) -> (() -> Void)? {
+        LoomToast.present(ToastRequest(text: text, title: title, button: button, seconds: seconds, forceDark: forceDark, callback: callback), for: window)
     }
     public static func success(for window: PlatformWindow, seconds: Double = 1.0) { _ = LoomToast.presentSuccess(for: window, icon: theme.icons[.successModalProgress], seconds: seconds) }
     public static func ask(_ text: String, title: String? = "Telegram", ok: String? = nil, cancel: String? = nil, third: String? = nil, option: String? = nil, checked: Bool = false, destructive: Bool = false, single: Bool = false, plain: Bool = false, palette: String? = nil, disclaimer: String? = nil, fullHeader: Bool = false, transfer: ModalAlertData.Header.OwnershipTransferPeers? = nil, header: ModalAlertData.Header? = nil, for window: PlatformWindow, closed: (() -> Void)? = nil, reply: @escaping (LoomAskAnswer) -> Void = { _ in }) {
@@ -250,8 +270,10 @@ public enum LoomAppUI {
         let hdr = header ?? transfer.map { ModalAlertData.Header(id: "avatar_header", context: $0.context, fromPeer: $0.from, toPeer: $0.to) }
         LoomAsk.present(for: window, spec: req, appName: "Telegram", images: nil, header: hdr, closed: closed) { reply(LoomAskAnswer($0)) }
     }
-    static func askToDiscard(for window: PlatformWindow, reply: @escaping (Bool) -> Void) {
-        ask(translate(key: "ChatList.Filter.Discard.Text", []), title: translate(key: "ChatList.Filter.Discard.Header", []), ok: translate(key: "ChatList.Filter.Discard.OK", []), for: window) { reply($0.ok) }
+    static func askToDiscard(for window: PlatformWindow, owner: AnyObject, reply: @escaping (Bool) -> Void) {
+        let request = spec(.string(translate(key: "ChatList.Filter.Discard.Text", [])), title: translate(key: "ChatList.Filter.Discard.Header", []), ok: translate(key: "ChatList.Filter.Discard.OK", []))
+        let host = LoomAskHost(owner: owner, images: nil, layers: nil, account: nil, trust: .untrusted, send: { _, _ in })
+        LoomAsk.present(for: window, spec: request, appName: "Telegram", images: nil, host: host) { reply(LoomAskAnswer($0).ok) }
     }
     public static func ask(plain runs: Value, title: String? = "Telegram", ok: String? = nil, cancel: String? = nil, third: String? = nil, single: Bool = false, for window: PlatformWindow, reply: @escaping (LoomAskAnswer) -> Void = { _ in }) {
         LoomAsk.present(for: window, spec: spec(runs, title: title, ok: ok, cancel: cancel, third: third, single: single, plain: true), appName: "Telegram", images: nil) { reply(LoomAskAnswer($0)) }

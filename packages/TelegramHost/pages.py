@@ -15,21 +15,34 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from fnmatch import fnmatch
 from functools import cache, cached_property
-from itertools import chain, tee
+from itertools import chain, groupby, tee
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent
 PACKAGES = PACKAGE.parent
 ROOT = PACKAGES.parent
-USER, GROUP, CHANNEL = 7770002, (1 << 32) + 7770100, (2 << 32) + 7770200
+USER, GROUP_MEMBER = 7770002, 7770003
+GROUP, CHANNEL = (1 << 32) + 7770100, (2 << 32) + 7770200
+MESSAGE_LAB = (1 << 32) + 7770300
 PEERS = {"peerId": None, "chatId": None, "userId": USER, "fromPeerId": USER, "recipient": USER, "memberId": USER, "adminId": USER, "botId": USER, "groupId": GROUP, "channelId": CHANNEL}
 GROUPS, CHANNELS = ("group", "supergroup", "forum", "topic", "permissions"), ("channel", "boost", "stats", "postsuggestion")
+GROUP_PAGES = {
+    "peer.permissions", "peer.restricted", "peerinfo.reactions", "peerinfo.prehistory",
+    "invite.links", "invite.edit", "invite.details", "invitelinks.joinrequests",
+    "calls.displayas", "calls.joinvoicechat", "calls.rtmpstart",
+    "statistics.groups",
+}
+CHANNEL_PAGES = {
+    "peer.members", "peer.blocklist", "statistics.message", "invite.privacyLimited",
+    "monetization.revenue", "monetization.stars", "monetization.withdraw",
+}
 MARK = re.compile(r"^page-(\w+)(?: (.*))?$")
 NOISE = re.compile(r"OfflineAccountSeed|^\s*$|libEGL|MESA|dconf|^Current stack trace|^\d+\s+\S+\s+0x")
 STARTUP = 90
 PRESSES = 60
 SURROUNDINGS = {"motion", "theme", "time"}
 MAC = re.compile(r"\b(?:Macs?|macOS|Dock|Finder|Safari|Keychain|Touch ID|App ?Store|System Settings)\b|iCloud|macos\.telegram")
+LINK = re.compile(r"\b[A-Za-z][\w+.-]*://\S*")
 
 
 def documents():
@@ -41,14 +54,21 @@ def documents():
 
 
 def registry(folder):
-    pages = {}
+    pages, origins, conflicts = {}, {}, {}
+    def inputs(page):
+        return set(page.get("requires") or []), page.get("libraries") or []
+
     for bundle in sorted(folder.iterdir()):
         if bundle.suffix in (".bundle", ".resources"):
             for name in ("Contents/Resources/Loom/screens.json", "Loom/screens.json"):
                 if (bundle / name).is_file():
-                    pages.update((page["id"], page) for page in json.loads((bundle / name).read_text(encoding="utf-8")))
+                    headers = {page["id"]: page for page in json.loads((bundle / name).read_text(encoding="utf-8"))}
+                    for screen, page in headers.items():
+                        if screen in pages and inputs(pages[screen]) != inputs(page):
+                            conflicts.setdefault(screen, f"conflicting page registries in {origins[screen].name} and {bundle.name}")
+                        pages[screen], origins[screen] = page, bundle
                     break
-    return dict(sorted(pages.items()))
+    return dict(sorted(pages.items())), conflicts
 
 
 class Code:
@@ -86,27 +106,38 @@ class Code:
     def host_sources(self):
         return [text for text in self.linked.values() if "LoomScreenArguments" in text]
 
+    @cached_property
+    def _host_input_cache(self):
+        return {}
+
+    def _class_inputs(self, class_name):
+        cached = self._host_input_cache.get(class_name)
+        if cached is not None:
+            return cached
+        declaration = "class " + class_name
+        pattern = re.compile(r"^(?:\w+ )*" + re.escape(declaration) + r"\b", re.M)
+        extracted = []
+        for text in self.host_sources:
+            start = declaration in text and pattern.search(text)
+            if not start:
+                continue
+            host = re.split(r"\n(?=[^\s#])", text[start.end():], maxsplit=1)[0]
+            body = re.search(r"\n    (?:\w+ )*init\?\(_ (\w+): LoomScreenArguments\) \{(.*?)\n    \}", host, re.S)
+            if body:
+                guards = ", ".join(re.findall(r"guard (.*?) else", body[2], re.S))
+                binding = r'let \w+(?:: [^=]+?)? = ' + body[1] + r'\.'
+                extracted.extend(re.findall(binding + r'(native|peer)\("(\w+)"[^)]*\)(?!\s*\?\?)', guards))
+                direct_state = binding + r'state\["(\w+)"\](?:\??\.\w+)*(?:\([\w.():]+\))?\s*(?=,|$)'
+                extracted.extend(("peer", key) for key in re.findall(direct_state, guards))
+        result = tuple(extracted)
+        self._host_input_cache[class_name] = result
+        return result
+
     def natives(self, header, source):
         names = [self.bindings.get(name, name) for name in header.get("libraries", [])] + re.findall(r'^\s*meta host = "([^"]+)"', source, re.M)
         sample = request({"id": ""} | header, source)
         supplied = {"peer": sample["state"], "native": {"peer"} if "peer" in sample else set()}
-        needed = set()
-        for name in names:
-            declaration = "class " + name.split(".")[-1]
-            pattern = re.compile(r"^(?:\w+ )*" + re.escape(declaration) + r"\b", re.M)
-            for text in self.host_sources:
-                start = declaration in text and pattern.search(text)
-                if not start:
-                    continue
-                host = re.split(r"\n(?=[^\s#])", text[start.end():], maxsplit=1)[0]
-                body = re.search(r"\n    (?:\w+ )*init\?\(_ (\w+): LoomScreenArguments\) \{(.*?)\n    \}", host, re.S)
-                if body:
-                    guards = ", ".join(re.findall(r"guard (.*?) else", body[2], re.S))
-                    binding = r'let \w+(?:: [^=]+?)? = ' + body[1] + r'\.'
-                    inputs = re.findall(binding + r'(native|peer)\("(\w+)"[^)]*\)(?!\s*\?\?)', guards)
-                    needed.update(key for lookup, key in inputs if key not in supplied[lookup])
-                    direct_state = binding + r'state\["(\w+)"\](?:\??\.\w+)*(?:\([\w.():]+\))?\s*(?=,|$)'
-                    needed.update(key for key in re.findall(direct_state, guards) if key not in sample["state"])
+        needed = {key for name in names for lookup, key in self._class_inputs(name.split(".")[-1]) if key not in supplied[lookup]}
         return sorted(needed)
 
     def unset(self):
@@ -143,23 +174,69 @@ def swift(folder):
 
 
 def request(page, source):
-    slots = set(re.findall(r"^\s*state\s+(\w+)", source, re.M)) | set(page.get("requires", []))
-    first = page["id"].split(".")[0]
-    chat = GROUP if first.startswith(GROUPS) else CHANNEL if first.startswith(CHANNELS) else USER
+    screen = page["id"]
+    slots = set(re.findall(r"^\s*state\s+(\w+)", source, re.M))
+    if screen == "invite.links":
+        slots.discard("adminId")
+    slots.update(page.get("requires", []))
+    if screen == "poll.results":
+        chat = MESSAGE_LAB
+    elif screen.startswith(GROUPS) or screen in GROUP_PAGES:
+        chat = GROUP
+    elif screen.startswith(CHANNELS) or screen in CHANNEL_PAGES:
+        chat = CHANNEL
+    else:
+        chat = USER
     given = {name: chat if peer is None else peer for name, peer in PEERS.items() if name in slots or name in ("peerId", "fromPeerId", "recipient")}
+    if screen == "poll.results":
+        given["messageId"] = 11
+    if screen == "chat.switcher":
+        given["ids"] = [str(USER), str(GROUP), str(CHANNEL)]
+    if screen == "statistics.message":
+        given["postId"] = f"message:{chat}:0:2"
+    if screen == "monetization.revenue":
+        given["revenuePeerId"] = str(chat)
+    if screen == "location.preview":
+        given["venue"] = {"latitude": 50, "longitude": 14.4, "title": "Lab Building", "address": "1 Sample Street"}
+    if screen == "translate.modal":
+        given.update(text="Good morning", toLang="es")
+    if screen == "invite.qr":
+        given.update(link="https://t.me/+Chan", isChannel=True)
+    if screen == "invite.privacyLimited":
+        given["ids"] = [USER]
+    if chat == GROUP and "memberId" in given:
+        given["memberId"] = GROUP_MEMBER
+    if screen == "peerinfo.prehistory":
+        given["group"] = True
     if "peer" in slots and re.search(r'^\s*state\s+peer\s*=\s*""\s*$', source, re.M):
         given["peer"] = str(chat)
-    return {"id": page["id"], "state": given} | ({"peer": chat} if "peer" in slots else {})
+    return {"id": screen, "state": given} | ({"peer": chat} if "peer" in slots else {})
 
 
 def clean(line):
     line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
     line = re.sub(r"^\d{4}-\d\d-\d\d[ T][\d:.+Z-]+\s*", "", line)
     line = re.sub(r"^\S+\[\d+(?::[0-9a-fx]+)?\]:?\s*", "", line)
+    root = str(ROOT)
+    if " " in root:
+        for prefix in (root, ROOT.as_posix()):
+            if line.startswith(prefix):
+                relative = re.match(r"^[/\\](?:(?!\.{1,2}[/\\])[\w.+()-]+[/\\])*([\w.+()-]+\.swift:\d+(?::\d+)?)(?=:|$)", line[len(prefix):])
+                if relative:
+                    line = relative[1] + line[len(prefix) + relative.end():]
+                    break
     line = re.sub(r"0x[0-9a-fA-F]+", "0x…", line)
     if "/" not in line and "\\" not in line:
         return line[:300]
-    return re.sub(r"(?:[A-Za-z]:)?[\w./\\-]*[/\\]([\w+-]+\.\w+)|[\w./\\-]+(?!:)", lambda match: match[1] or match[0], line)[:300]
+    links = []
+
+    def keep(match):
+        links.append(match[0])
+        return f"\0{len(links) - 1}\0"
+
+    line = LINK.sub(keep, line)
+    line = re.sub(r"(?:[A-Za-z]:)?[\w./\\-]*[/\\]([\w+-]+\.\w+)|[\w./\\-]+(?!:)", lambda match: match[1] or match[0], line)
+    return re.sub(r"\0(\d+)\0", lambda match: links[int(match[1])], line)[:300]
 
 
 class PageLog:
@@ -213,17 +290,23 @@ def merge_facts(facts, incoming):
 
 
 class Program:
-    def __init__(self, path, theme, pages, limit):
+    def __init__(self, path, theme, pages, limit, interrupted=None):
         self.path, self.theme, self.pages, self.limit = path, theme, pages, limit
         self.results, self.facts, self.folder = {}, {}, ""
+        self.click_failures = {}
+        self.interrupted = interrupted or threading.Event()
 
     def run(self):
-        waiting = list(self.pages)
-        while waiting:
-            done = self.start(waiting[:PRESSES] if "click" in waiting[0] else waiting)
-            if done == 0:
-                sys.exit(f"The program made no page progress before {waiting[0]['id']}.")
-            waiting = waiting[done:]
+        seeded = os.environ.get("TG_OFFLINE_SEED_MESSAGES") == "1"
+        for _, group in groupby(self.pages, key=lambda page: seeded or page["id"] == "poll.results"):
+            pages = list(group)
+            index = 0
+            while index < len(pages):
+                batch = pages[index:index + PRESSES] if "click" in pages[index] else pages[index:]
+                done = self.start(batch)
+                if done == 0:
+                    sys.exit(f"The program made no page progress before {pages[index]['id']}.")
+                index += done
         return self
 
     def start(self, pages):
@@ -234,6 +317,8 @@ class Program:
             command = [self.path, "--root", folder / "root", "--sample", folder / "sample", "--pages", folder / "pages", f"--{self.theme}", "--shot", folder / "shot.png"]
             command += ["--press-pages"] if "click" in pages[0] else ["--wait", "1000000"]
             environment = {"SWIFT_BACKTRACE": "enable=no"} | {name: str(folder) for name in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME")}
+            if any(page["id"] == "poll.results" for page in pages):
+                environment["TG_OFFLINE_SEED_MESSAGES"] = "1"
             process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=os.environ | environment, encoding="utf-8", errors="replace")
             try:
                 with output_lines(process.stderr) as lines:
@@ -251,7 +336,9 @@ class Program:
                     process.kill()
                 process.wait()
 
-    def resume(self, what, page, opened, early):
+    def resume(self, what, page, opened, early, *, failed=True):
+        if failed:
+            self.interrupted.set()
         print("\n".join([f"The program {what} after {page['id']} had closed, the next one goes on from there:", *early]), file=sys.stderr, flush=True)
         return opened
 
@@ -269,6 +356,7 @@ class Program:
             except queue.Empty:
                 if page:
                     page["end"] = "hangs"
+                    self.interrupted.set()
                     return opened
                 if 0 < opened < len(pages):
                     return self.resume("stopped answering", pages[opened - 1], opened, early)
@@ -277,13 +365,16 @@ class Program:
             if line is None:
                 if page:
                     page["end"] = "crashes"
+                    self.interrupted.set()
                     return opened
-                if 0 < opened < len(pages):
-                    return self.resume("ended", pages[opened - 1], opened, early)
                 try:
                     status = process.wait(timeout=max(0, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired:
+                    if 0 < opened < len(pages):
+                        return self.resume("closed its output without exiting", pages[opened - 1], opened, early)
                     sys.exit("The program closed its output without exiting:\n" + "\n".join(early))
+                if 0 < opened < len(pages):
+                    return self.resume(f"ended with {status}", pages[opened - 1], opened, early, failed=status != 0)
                 sys.exit(f"The program ended with {status} between two pages:\n" + "\n".join(early))
             mark = MARK.match(line.strip())
             if mark and not line.endswith("\n"):
@@ -302,6 +393,8 @@ class Program:
             elif mark[1] == "opens":
                 deadline = time.monotonic() + self.limit
                 key = (mark[2], *pages[opened]["click"]) if pages and "click" in pages[opened] else mark[2]
+                if isinstance(key, tuple) and self.results.get(key, {}).get("end") in ("crashes", "hangs"):
+                    self.click_failures.setdefault(key, self.results[key]["end"])
                 page = self.results[key] = {"end": "opened", "log": PageLog(), "actions": set()}
                 opened += 1
             elif mark[1] in ("refused", "closed"):
@@ -324,7 +417,9 @@ class Program:
                 return opened
 
 
-def reason(page, header, source, code):
+def reason(page, header, source, code, needed=None):
+    if "registry" in page:
+        return "no: " + page["registry"]
     log = page["log"]
     if page["end"] == "hangs":
         return "hangs"
@@ -337,9 +432,9 @@ def reason(page, header, source, code):
             return "no: `" + bound.split("is bound to ")[1].split(",")[0] + "` is not in the program"
         sample = request({"id": ""} | header, source)
         absent = [name for name in header.get("requires", []) if name != "account" and name not in sample["state"]]
-        needed = absent or code.natives(header, source)
-        return "no: needs " + names(needed) + " from its caller" if needed else "no: its library refuses the sample account"
-    return "yes"
+        missing = absent or (needed() if needed else code.natives(header, source))
+        return "no: needs " + names(missing) + " from its caller" if missing else "no: its library refuses the sample account"
+    return "yes" if "kinds" in page else "incomplete: missing page-shown"
 
 
 def shows(page):
@@ -392,15 +487,16 @@ def merge_results(results, incoming):
         results[name] = page
 
 
-def row(page, header, source, code, locate=None):
+def row(page, header, source, code, locate=None, needed=None):
     actions, errors = diagnostics(page)
     places = {name: (locate or code.place)(name)[0] for name in missing_functions(page)}
     given = sorted(name for name, place in places.items() if place == "caller")
-    return reason(page, header, source, code), shows(page), sorted(set(places) - set(given)), given, sorted(actions), sorted(errors)
+    return reason(page, header, source, code, needed), shows(page), sorted(set(places) - set(given)), given, sorted(actions), sorted(errors)
 
 
 def cell(text):
-    return str(text).replace("|", "\\|").replace("\n", " ")
+    escaped = str(text).replace("\\", "\\\\").replace("|", "\\|")
+    return re.sub(r"\r\n?|\n", " ", escaped)
 
 
 def names(items):
@@ -423,7 +519,9 @@ def table(pages, sources, runs, facts, code):
     lines, counts, functions, absent = [], {theme: Counter() for theme in runs}, defaultdict(set), defaultdict(set)
     separate, mac = False, defaultdict(set)
     for name, header in pages.items():
-        rows = {theme: row(results[name], header, sources.get(name, ""), code, locate) for theme, results in runs.items()}
+        source = sources.get(name, "")
+        needed = cache(lambda header=header, source=source: code.natives(header, source))
+        rows = {theme: row(results[name], header, source, code, locate, needed) for theme, results in runs.items()}
         for text in {text for results in runs.values() for text in mac_texts(results[name])}:
             mac[text].add(name)
         same = len({repr(value) for value in rows.values()}) == 1
@@ -446,7 +544,8 @@ def table(pages, sources, runs, facts, code):
     summaries = counts.items() if separate else [(" and ".join(runs), next(iter(counts.values())))]
     head = []
     for theme, count in summaries:
-        head += [f"{len(pages)} pages, by {theme}: {count['yes']} opened, {count['no']} not opened, {count['crashes']} crashed, {count['hangs']} hung. "
+        incomplete = f", {count['incomplete']} incomplete" if count['incomplete'] else ""
+        head += [f"{len(pages)} pages, by {theme}: {count['yes']} opened, {count['no']} not opened, {count['crashes']} crashed, {count['hangs']} hung{incomplete}. "
                  f"Of the opened ones {count['missing']} call functions that are not available, {count['empty']} are empty although they ask for data, and {count['part']} are parts that show nothing without their caller.", ""]
     head += ["| Library that is not in the program | Its pages |", "|---|---|"]
     head += [f"| `{library}` | {some(used)} |" for library, used in sorted(absent.items(), key=lambda item: (-len(item[1]), item[0]))]
@@ -467,6 +566,10 @@ def table(pages, sources, runs, facts, code):
     return "\n".join(head + ["| Page | Opened | Shows | Not available | Its caller gives | Asked for in vain | Errors in the log |", "|---|---|---|---|---|---|---|"] + lines) + "\n"
 
 
+def save(path, text):
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
 def answer(result, *, discovery=False):
     if result["end"] != "opened":
         return result["end"]
@@ -480,12 +583,15 @@ def answer(result, *, discovery=False):
     return result["effect"] if "effect" in result and response in ("nothing", "already selected", "already focused", "changed", "focus changed") else response
 
 
-def clicks(program, pages, jobs, limit):
+def clicks(program, pages, jobs, limit, interrupted=None, conflicts=None):
     wanted = {theme: [page | {"click": []} for page in pages] for theme in ("day", "night")}
     answers = defaultdict(dict)
+    failures = set()
+    for screen, conflict in (conflicts or {}).items():
+        answers[(screen,)] = dict.fromkeys(wanted, "unavailable: " + conflict)
     with ThreadPoolExecutor(jobs) as pool:
         while wanted:
-            parts = [pool.submit(Program(program, theme, batch[i::jobs], limit).run)
+            parts = [pool.submit(Program(program, theme, batch[i::jobs], limit, interrupted).run)
                      for theme, batch in wanted.items() for i in range(min(jobs, len(batch)))]
             wanted = defaultdict(list)
             for part in parts:
@@ -495,9 +601,15 @@ def clicks(program, pages, jobs, limit):
                     key = (page["id"], *path)
                     result = run.results[key]
                     controls = result.get("controls", [])
-                    response = answer(result, discovery=not path)
-                    if response is not None:
+                    failure = run.click_failures.get(key)
+                    if result["end"] in ("crashes", "hangs"):
+                        failure = failure or result["end"]
+                    response = failure or answer(result, discovery=not path)
+                    visit = (key, run.theme)
+                    if response is not None and visit not in failures:
                         answers[key][run.theme] = response
+                        if failure:
+                            failures.add(visit)
                     if controls and len(path) < 2:
                         wanted[run.theme].extend(page | {"click": path + [name]} for name in controls)
 
@@ -537,30 +649,42 @@ def main():
     parser.add_argument("--jobs", type=int, default=4, help="concurrent programs per appearance, or in total with --click")
     parser.add_argument("--only", nargs="+", metavar="PAGE", help="open only these pages")
     parser.add_argument("--click", action="store_true", help="press visible controls and first-level menu items by day and night in the sample account")
+    parser.add_argument("--fail-on-crash-or-hang", action="store_true", help="exit with status 1 after the report if a page or a worker between pages crashed or hung")
     options = parser.parse_args()
     if options.jobs < 1:
         parser.error("--jobs must be positive")
     if not 0 < options.limit <= threading.TIMEOUT_MAX:
         parser.error(f"--limit must be positive and at most {threading.TIMEOUT_MAX} seconds")
     program = (options.program or default_program()).resolve()
-    pages = registry(program.parent)
+    if not program.parent.is_dir():
+        sys.exit(f"There is no folder beside the program: {program.parent}. Pass --program with the path printed by build.py.")
+    pages, conflicts = registry(program.parent)
     if options.only:
-        unknown = sorted(set(options.only) - pages.keys())
+        selected = set(options.only)
+        unknown = sorted(selected - pages.keys())
         if unknown:
             parser.error(f"unknown page: {', '.join(unknown)}")
-        pages = {name: page for name, page in pages.items() if name in options.only}
+        pages = {name: page for name, page in pages.items() if name in selected}
     if not pages:
         sys.exit("There are no pages beside the program")
-    sources = {name: file.read_text(encoding="utf-8") for name, file in documents().items() if name in pages}
-    wanted = [request(page, sources.get(name, "")) for name, page in pages.items()]
+    conflicts = {name: conflicts[name] for name in pages if name in conflicts}
+    for name, conflict in conflicts.items():
+        print(f"{name}: {conflict}. Rebuild in a clean folder and pass --program.", file=sys.stderr)
+    sources = {name: file.read_text(encoding="utf-8") for name, file in documents().items() if name in pages and name not in conflicts}
+    wanted = [request(page, sources.get(name, "")) for name, page in pages.items() if name not in conflicts]
+    if not wanted:
+        sys.exit(1)
+    interrupted = threading.Event()
     if options.click:
-        text = clicks(program, wanted, options.jobs, options.limit)
+        text = clicks(program, wanted, options.jobs, options.limit, interrupted, conflicts)
     else:
-        runs, facts = {theme: {} for theme in ("day", "night")}, {}
+        runs = {theme: {name: {"end": "refused", "registry": conflict, "log": PageLog(), "actions": set()} for name, conflict in conflicts.items()}
+                for theme in ("day", "night")}
+        facts = {}
         for _ in range(3):
             jobs = min(options.jobs, len(wanted))
             with ThreadPoolExecutor(jobs * len(runs)) as pool:
-                started = {theme: [pool.submit(Program(program, theme, wanted[part::jobs], options.limit).run) for part in range(jobs)] for theme in runs}
+                started = {theme: [pool.submit(Program(program, theme, wanted[part::jobs], options.limit, interrupted).run) for part in range(jobs)] for theme in runs}
             for theme, parts in started.items():
                 for part in parts:
                     run = part.result()
@@ -571,10 +695,12 @@ def main():
                 break
         text = table(pages, sources, runs, facts, Code())
     if options.output:
-        options.output.write_text(text, encoding="utf-8")
+        save(options.output, text)
     else:
         sys.stdout.reconfigure(encoding="utf-8")
-        print(text)
+        print(text, end="")
+    if conflicts or (options.fail_on_crash_or_hang and interrupted.is_set()):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

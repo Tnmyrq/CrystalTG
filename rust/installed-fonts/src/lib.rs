@@ -84,7 +84,15 @@ fn emoji_name(name: &str) -> bool {
 
 impl<'a> Catalog<'a> {
     pub fn new(faces: &[Face<'a>]) -> Result<Self, Refusal> {
-        let mut catalog = Self::default();
+        Self::with_emoji_order(faces, None)
+    }
+
+    pub fn with_emoji_order(faces: &[Face<'a>], order: Option<&[&str]>) -> Result<Self, Refusal> {
+        let mut catalog = Self {
+            names: HashMap::with_capacity(faces.len()),
+            printable: Vec::with_capacity(faces.len()),
+            emoji: Vec::new(),
+        };
         for (index, face) in faces.iter().enumerate() {
             let mut styles = face.styles.iter().copied();
             let (style, plain) = classify(styles.next().unwrap_or("Regular"));
@@ -111,6 +119,10 @@ impl<'a> Catalog<'a> {
                 }
             }
         }
+        if let Some(order) = order {
+            catalog.emoji = order.iter().filter_map(|name| catalog.named(name)).collect();
+            return Ok(catalog);
+        }
         let mut emoji: Vec<_> = catalog
             .names
             .iter()
@@ -123,6 +135,18 @@ impl<'a> Catalog<'a> {
         emoji.sort_unstable_by_key(|&(key, _)| key);
         catalog.emoji = emoji.into_iter().map(|(_, index)| index).collect();
         Ok(catalog)
+    }
+
+    pub fn into_owned(self) -> Catalog<'static> {
+        Catalog {
+            names: self.names.into_iter().map(|(name, family)| (Cow::Owned(name.into_owned()), family)).collect(),
+            printable: self.printable,
+            emoji: self.emoji,
+        }
+    }
+
+    pub fn emoji_indices(&self) -> &[usize] {
+        &self.emoji
     }
 
     pub fn named(&self, name: &str) -> Option<usize> {
@@ -159,17 +183,26 @@ impl<'a> Catalog<'a> {
 
     pub fn file(&self, name: Option<&str>, families: &[&str], style: Style) -> Option<usize> {
         for name in name.into_iter().chain(families.iter().copied()) {
-            let best = self.family(name).min_by_key(|face| {
-                if face.style == style {
-                    u8::from(!face.plain)
+            let mut best = None;
+            let mut rank = 4;
+            for face in self.family(name) {
+                let candidate = if face.style == style {
+                    if face.plain {
+                        return Some(face.index);
+                    }
+                    1
                 } else if face.style == Style::default() && face.plain {
                     2
                 } else {
                     3
+                };
+                if candidate < rank {
+                    best = Some(face.index);
+                    rank = candidate;
                 }
-            });
-            if let Some(face) = best {
-                return Some(face.index);
+            }
+            if best.is_some() {
+                return best;
             }
         }
         None

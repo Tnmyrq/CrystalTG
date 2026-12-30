@@ -16,7 +16,6 @@ public struct ChatHistoryMetrics: Equatable {
     public let centeredThreadTailInset: CGFloat
     let timestampBottomInset: CGFloat
     let timestampBareOverlayInset: CGFloat
-    let timestampVideoBottomInset: CGFloat
     let timestampOverlayTrailingOffset: CGFloat
     let timestampOverlayBottomOffset: CGFloat
     let timestampOverlayMinimumX: CGFloat
@@ -151,7 +150,6 @@ public struct ChatHistoryMetrics: Equatable {
         centeredThreadTailInset = try measure("centeredThreadTailInset")
         timestampBottomInset = try measure("timestampBottomInset")
         timestampBareOverlayInset = try measure("timestampBareOverlayInset")
-        timestampVideoBottomInset = try measure("timestampVideoBottomInset")
         timestampOverlayTrailingOffset = try measure("timestampOverlayTrailingOffset")
         timestampOverlayBottomOffset = try measure("timestampOverlayBottomOffset")
         timestampOverlayMinimumX = try measure("timestampOverlayMinimumX")
@@ -377,16 +375,6 @@ public struct ChatBubbleFonts: Equatable {
     }()
 
     public static var current: ChatBubbleFonts { bundled.styled(MessageBubbleStyle.current, nameWeight: ChatHistoryMetrics.current.nameFontWeight) }
-
-    public init(name: CGFloat, nameWeight: CGFloat, forward: CGFloat, comments: CGFloat, commentsCount: CGFloat, meta: CGFloat, rank: CGFloat) {
-        self.name = name
-        self.nameWeight = nameWeight
-        self.forward = forward
-        self.comments = comments
-        self.commentsCount = commentsCount
-        self.meta = meta
-        self.rank = rank
-    }
 
     public func styled(_ style: MessageBubbleStyle, nameWeight: CGFloat? = nil) -> ChatBubbleFonts {
         ChatBubbleFonts(name: style.fontSize ?? name, nameWeight: nameWeight ?? self.nameWeight, forward: style.fontSize ?? forward,

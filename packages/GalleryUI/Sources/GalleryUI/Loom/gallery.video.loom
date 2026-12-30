@@ -1,6 +1,7 @@
 import messages
 import ui
 import motion
+import store
 import text
 import entities from "telegram:entities"
 import "./gallery.geometry.loom"
@@ -32,6 +33,7 @@ state data = [
     "isControlsLimited": false,
     "isPip": false,
     "isPipMode": false,
+    "isCarriedBySystem": false,
     "isFullscreen": false,
     "videoRate": 1,
     "preferredQuality": nil,
@@ -47,7 +49,7 @@ state data = [
 ]
 state menuOptions = ["rate": 1, "quality": nil]
 state menuAd = nil
-state lastVolume = 0.8
+state lastVolume = 0.8 from store.watch("lastVolume", 0.8)
 
 state controlsHidden = true
 state idleTimer = nil
@@ -148,6 +150,7 @@ on playerSample(sample, options) {
 state reduceMotion = false from motion.reduced()
 state reportingAd = false
 state scrubbing = false
+state scrubTime = nil
 state panelDragBaseX = 0
 state panelDragBaseY = 0
 state panelOffsetX = 0
@@ -179,7 +182,7 @@ on dragControls(dx, dy, ended) {
 }
 
 on undoVideoCaptions() { ui.publish(["undoCaptions"]) }
-on caption_noSpeech() { ui.toast(l10n("Story.Editor.Captions.NoSpeech")) }
+on caption_noSpeech() { ui.toast(l10n("Chat.Voice.Transribe.Error")) }
 on caption_unsupported() { ui.toast(l10n("Story.Editor.Captions.UnsupportedLanguage")) }
 on caption_failed() { ui.toast(l10n("UnknownError")) }
 
@@ -225,6 +228,16 @@ on optionsMenuOpen() { optionsMenuOpened = true }
 
 on optionsMenuClose() { optionsMenuOpened = false }
 
+func videoRateSlider(rate) = ["min": 0.2, "max": 2.5, "mid": 1, "value": rate, "icon": "menu_speed"]
+
+on stepRate(step) {
+    let slider = videoRateSlider(data.videoRate)
+    let rate = (round(slider.value * 10) + step) / 10
+    ui.publish(["setRate", min(slider.max, max(slider.min, rate))])
+    setControlsHidden(false)
+    restartIdle()
+}
+
 on rateSlid(id, value, final) {
     ui.publish(["setRate", value])
     ui.menuUpdate(videoOptionsItems([...menuOptions, "rate": value]))
@@ -269,9 +282,9 @@ func playActive() = data.status == "playing" || (data.status == "buffering" && d
 func canPlay() = data.duration > 0
 func rewindEnabled() = data.duration > 30
 func progressFraction() = data.duration > 0 ? min(1, max(0, position() / data.duration)) : 0
-func currentTimeText() = position() == 0 && data.duration == 0 ? "--:--" : formatTime(position())
+func currentTimeText() = position() == 0 && data.duration == 0 ? "--:--" : formatTime(scrubTime ?? position())
 func durationText() = data.duration == 0 ? "--:--" : formatTime(data.duration)
-func remainingText() = data.duration == 0 ? "--:--" : formatTime(data.duration - floor(position()))
+func remainingText() = data.duration == 0 ? "--:--" : formatTime(data.duration - floor(scrubTime ?? position()))
 func measuredClock(label) = ["width": floor(text.measure([["text": label]], ["size": 11, "weight": "medium"])[0] ?? 33), "spans": [["text": label]]]
 func progressY() = controlsHeight() - 29
 func hasAd() = data.ad != nil
@@ -346,7 +359,7 @@ func videoOptionsItems(options) {
     let separator = ["separator": true]
     let speed = [
         ["id": ["kind": "rate"], "title": l10n("VoiceOver.Common.PlaybackSpeed"),
-         "slider": ["min": 0.2, "max": 2.5, "mid": 1, "value": options.rate, "icon": "menu_speed"]]
+         "slider": videoRateSlider(options.rate)]
     ]
     let reset = options.rate == 1 ? [] : [separator, ["id": ["kind": "reset"], "title": l10n("PlaybackSpeed.SetToDefault"), "icon": "menu_reset"]]
     let quality = options.quality
@@ -383,7 +396,10 @@ func adMenuItems() = ((data.ad.sponsorInfo ?? "") != "" ? [
 ] : [])
 
 func toggleVolume() {
-    if data.volume > 0 { lastVolume = data.volume }
+    if data.volume > 0 {
+        lastVolume = data.volume
+        store.set("lastVolume", lastVolume)
+    }
     ui.publish(["setVolume", data.volume == 0 ? lastVolume : 0])
 }
 
@@ -402,10 +418,12 @@ on sliderScrub(id, phase, value) {
             ui.publish(["scrubStart"])
         } else if phase == "move" {
             if value != nil {
-                ui.publish(["scrub", data.duration * fraction(value), true])
+                scrubTime = data.duration * fraction(value)
+                ui.publish(["scrub", scrubTime, true])
             }
         } else if phase == "end" {
             scrubbing = false
+            scrubTime = nil
             ui.publish(["scrubEnd", true])
         } else if phase == "hover" {
             if !scrubbing {
@@ -493,12 +511,14 @@ ZStack(alignment: .topLeading) {
             .frame(width: 40, height: 40)
             .pressScale(1.03)
             .pressOpacity(1)
-            .onTap {
+            .onTap(exclusive: true) {
                 if adCountdownActive() {
                     if data.isPremium {
-                        messages.setSponsoredEnabled(false)
-                        ui.publish(["hideAd"])
-                        ui.toast(l10n("Chat.DisableAd.Tooltip"))
+                        try {
+                            await messages.setSponsoredEnabled(false)
+                            ui.publish(["hideAd"])
+                            ui.toast(l10n("Chat.DisableAd.Tooltip"))
+                        } catch err { if err != "cancelled" { ui.info(l10n("UnknownError")) } }
                     } else {
                         ui.publish(["showPremiumNoAds"])
                     }
@@ -661,6 +681,7 @@ ZStack(alignment: .topLeading) {
             Spacer().fillWidth().fillHeight()
                 .layoutDirection(.leftToRight)
                 .onDrag { if !ended { ui.publish(["movePipWindow", x, y]) } }
+                .disabled(data.isCarriedBySystem)
                 .accessibility("", role: "none")
                 .id("pipDragBackground")
 

@@ -55,16 +55,16 @@ final class HostedLayerTests: XCTestCase {
         }
         defer { window.contentView = nil; window.close() }
         let host = try XCTUnwrap(made["host:a"])
-        let mediaLayer = try XCTUnwrap(view.element(id: "a")?.renderObject as? CALayer)
-        let overLayer = try XCTUnwrap(view.element(id: "over")?.renderObject as? CALayer)
+        let mediaRoot = try XCTUnwrap(view.attachmentLayer(id: "a"))
+        let mediaLayer = try XCTUnwrap(mediaRoot.sublayers?.first as? LoomLayer)
+        let overLayer = try XCTUnwrap(view.attachmentLayer(id: "over"))
         XCTAssertTrue(host.layer.superlayer === mediaLayer)
         XCTAssertEqual(host.layer.frame, CGRect(x: 0, y: 0, width: 80, height: 60))
         XCTAssertEqual(host.updates.last, CGSize(width: 80, height: 60))
         XCTAssertNotNil(host.space)
         XCTAssertTrue(host.view === view)
-        let parent = try XCTUnwrap(mediaLayer.superlayer)
-        let order = parent.sublayers ?? []
-        XCTAssertLessThan(try XCTUnwrap(order.firstIndex { $0 === mediaLayer }), try XCTUnwrap(order.firstIndex { $0 === overLayer }))
+        let order = try XCTUnwrap(mediaRoot.superlayer?.sublayers)
+        XCTAssertLessThan(try XCTUnwrap(order.firstIndex { $0 === mediaRoot }), try XCTUnwrap(order.firstIndex { $0 === overLayer }))
     }
 
     func testUnhandledMediaFallsBackAndSourceChangeReplacesTheHost() throws {
@@ -80,13 +80,11 @@ final class HostedLayerTests: XCTestCase {
         }
         defer { window.contentView = nil; window.close() }
         XCTAssertEqual(made.count, 1)
-        view.runtime.set("source", .string("host:b"))
-        view.updateNow()
+        view.setAndUpdate("source", .string("host:b"))
         XCTAssertEqual(made.count, 2)
         XCTAssertNil(made[0].layer.superlayer)
         XCTAssertNotNil(made[1].layer.superlayer)
-        view.runtime.set("source", .string("other:c"))
-        view.updateNow()
+        view.setAndUpdate("source", .string("other:c"))
         XCTAssertEqual(made.count, 2)
         XCTAssertNil(made[1].layer.superlayer)
     }
@@ -100,8 +98,7 @@ final class HostedLayerTests: XCTestCase {
             VStack(spacing: 0) { if on { Media("host:a").frame(width: 40, height: 40) }; Media("host:b").frame(width: 40, height: 40) }
             """) { _ in TestHost() }
             XCTAssertEqual(TestHost.live, 2)
-            view.runtime.set("on", .bool(false))
-            view.updateNow()
+            view.setAndUpdate("on", .bool(false))
             drain { TestHost.live == 1 }
             XCTAssertEqual(TestHost.live, 1)
             weakView = view
@@ -118,7 +115,7 @@ final class HostedLayerTests: XCTestCase {
         Rect().background("red").frame(width: 50, height: 50).id("card")
         """) { _ in nil }
         defer { window.contentView = nil; window.close() }
-        let layer = try XCTUnwrap(view.element(id: "card")?.renderObject as? CALayer)
+        let layer = try XCTUnwrap(view.attachmentLayer(id: "card"))
         let proxy = try XCTUnwrap(view.interactionView(id: "card"))
         XCTAssertFalse(layer.isHidden)
         proxy.layer?.opacity = 0

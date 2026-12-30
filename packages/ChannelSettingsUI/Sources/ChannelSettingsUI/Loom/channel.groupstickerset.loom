@@ -9,7 +9,9 @@ import groupPack from "./channel.grouppack.loom"
 import account
 import navigate
 import stickers
+import time
 import ui
+import "telegram:refusals"
 
 state peerId = ""
 state meUrlPrefix = nil from account.config("me_url_prefix")
@@ -23,6 +25,7 @@ state ready = false
 state canSave = false
 state bar = ["title": "Navigation.Done", "enabled": false, "loading": false]
 state installed = [] from stickers.packs("stickers")
+state unsaved = false from ui.unsaved(hasDraft())
 state initial = ["ready": false, "pack": nil] from stickers.groupPack(peerId)
 state resolution = nil from stickers.resolve(lookup)
 
@@ -33,7 +36,8 @@ func loaded() = picked ?? found()
 func failed() = lookup != "" && !resolving() && found() == nil
 func shownPack() = loaded() != nil ? loaded() : (!edited ? initial.pack : nil)
 func selectedId() = loaded() != nil ? loaded().id : (!edited && initial.pack != nil ? initial.pack.id : "")
-func savable() = !saving && (loaded() != nil || (edited && input == ""))
+func hasDraft() = edited && input != (initial.pack.shortName ?? "")
+func savable() = !saving && hasDraft() && (loaded() != nil || input == "")
 func doneBar() = ["title": "Navigation.Done", "enabled": canSave || saving, "loading": saving]
 func syncBar() { canSave = savable(); bar = doneBar() }
 func stickerLink(prefix) = prefix == nil ? "" : prefix + "addstickers/"
@@ -63,23 +67,20 @@ on input(id, text) {
     if id == "packLink" { emit("editLink", packShortName(text, stickerLink(groupPack.displayPrefix(urlPrefix())))) }
 }
 
-on editLink(name) {
-    input = name
-    edited = true
-    picked = nil
-    lookup = name
+func choosePack(name, pack) {
+    if saving { return }
+    edited = pack != nil ? pack.id != initial.pack.id : name != (initial.pack.shortName ?? "")
+    input = edited ? name : (initial.pack.shortName ?? "")
+    picked = edited ? pack : nil
+    lookup = edited && pack == nil ? name : ""
     syncBar()
 }
 
+on editLink(name) { choosePack(name, nil) }
+
 on open(id) {
     let match = first(installed, pack => pack.id == id && pack.stored > 0)
-    if match != nil {
-        picked = match
-        input = picked.shortName
-        edited = true
-        lookup = ""
-        syncBar()
-    }
+    if match != nil { choosePack(match.shortName, match) }
 }
 
 on link(url) { navigate.username("stickers") }
@@ -89,15 +90,17 @@ on done() {
         saving = true
         submitted = input
         syncBar()
+        var reply = nil
         try {
-            await stickers.setGroupPack(peerId, loaded() != nil ? loaded().id : "")
+            reply = await race(stickers.setGroupPack(peerId, loaded() != nil ? loaded().id : ""), time.sleep(saveReplyTimeout))
+        } catch err { reply = err }
+        let outcome = saveReplyOutcome(reply)
+        if outcome.saved {
             ui.done()
-        } catch err {
-            if err != "cancelled" {
-                saving = false
-                syncBar()
-                ui.info(l10n("UnknownError"))
-            }
+        } else if outcome.showError {
+            saving = false
+            syncBar()
+            ui.info(l10n("UnknownError"))
         }
     }
 }
@@ -108,17 +111,19 @@ FillScreen(bottom: 0) {
         let currentPack = shownPack()
         Card(trailing: 0) {
             ZStack(alignment: .bottomLeading) {
-                ZStack(alignment: .topTrailing) {
+                ZStack(alignment: .trailing) {
                     HStack(spacing: 0) {
                         PlainTextInput(text: $input).limit(utf16(stickerLink(urlPrefix())) + 64).prefix(stickerLink(urlPrefix())).id("packLink").fillWidth()
                             .accessibility(l10n("PeerInfo.SetGroupStickersSet"))
                             .onChange { emit("input", "packLink", newValue) }
                             .onTap { emit("submit", "packLink") }
                     }.padding(leading: 14, top: 12, bottom: 12, trailing: 40).fillWidth()
-                    ImageButton(image: "icon.recentDismiss", width: 24, height: 24).id("clearLink")
-                        .margin(top: 8, trailing: 14)
-                        .accessibility(l10n("VoiceOver.Common.Clear"), role: "button")
-                        .onTap { if input != "" { emit("editLink", "") } }
+                    if input != "" {
+                        ImageButton(image: "icon.recentDismiss", width: 24, height: 24).id("clearLink")
+                            .margin(trailing: 14)
+                            .accessibility(l10n("VoiceOver.Common.Clear"), role: "button")
+                            .onTap { emit("editLink", "") }
+                    }
                 }.fillWidth()
                 if resolving() || failed() || currentPack != nil { RowSeparator(inset: 2) }
             }.fillWidth()
@@ -132,25 +137,24 @@ FillScreen(bottom: 0) {
                 }
             }
         }
-        Label(text: mentionLinks(l10n("GroupStickers.CreateDescription")), role: .secondary)
-            .markdown("links").onLink { emit("link", url) }
-            .padding(leading: headerInset, top: 9, bottom: 2, trailing: infoInset)
+        Footer(text: mentionLinks(l10n("GroupStickers.CreateDescription")), bold: false)
     }
-    SectionGap()
-    groupPack.PackSection {
-        Label(text: l10n("GroupStickers.ChooseHeader"), role: .secondary).id("installedHeader")
-            .padding(leading: headerInset, top: 4, bottom: 7, trailing: infoInset)
-        let total = count(installed)
-        let selection = selectedId()
-        List(spacing: 0) {
-            for pack, i in installed key pack.id {
-                let roundTop = total <= 1 || i == 0
-                let roundBottom = total <= 1 || i == total - 1
-                GroupStickerPackRowFrame(grouped: true, roundTop: roundTop, roundBottom: roundBottom) {
-                    groupPack.PackRow(pack: pack, id: pack.id, checked: pack.id == selection, separator: !roundBottom)
+    if count(installed) > 0 {
+        SectionGap()
+        groupPack.PackSection {
+            Header(text: l10n("GroupStickers.ChooseHeader")).id("installedHeader")
+            let total = count(installed)
+            let selection = selectedId()
+            List(spacing: 0) {
+                for pack, i in installed key pack.id {
+                    let roundTop = total <= 1 || i == 0
+                    let roundBottom = total <= 1 || i == total - 1
+                    GroupStickerPackRowFrame(grouped: true, roundTop: roundTop, roundBottom: roundBottom) {
+                        groupPack.PackRow(pack: pack, id: pack.id, checked: pack.id == selection, separator: !roundBottom)
+                    }
                 }
-            }
-        }.frame(height: total * 50).padding(h: pageInset).fillWidth()
+            }.frame(height: total * 50).padding(h: pageInset).fillWidth()
+        }
     }
     Spacer().frame(height: sectionGap)
 }.busy(saving)

@@ -1,5 +1,5 @@
 import Foundation; import PlatformServices
-@_spi(LoomTools) import LoomUI
+import LoomUI
 import LoomCore
 import FoundationUtils; import Colors
 import SwiftSignalKit
@@ -17,12 +17,13 @@ public enum LoomPopovers {
 
     public static func closeAll(in window: PlatformWindow) {
         (window as? HandlerWindow)?.hideSheets()
-        open.filter { $0.window === window }.forEach { $0.close() }
+        open.filter { $0.window === window }.forEach { $0.close(givingBack: false) }
     }
 
     @discardableResult
     public static func show(_ controller: LoomScreenHost, in loom: LoomView, element id: String, edge: NSRectEdge? = nil, inset: NSPoint = .zero, hoverDelay: Double = 0, isStatic: Bool = false, animation: Animation = .classic, closeOnMouseExit: Bool = true) -> LoomPopoverHandle? {
-        show(controller, in: loom, rect: { [weak loom] in loom.flatMap { view in view.element(id: id).map { view.rect(of: $0) } } }, edge: edge, inset: inset, hoverDelay: hoverDelay, isStatic: isStatic, animation: animation, closeOnMouseExit: closeOnMouseExit)
+        guard let location = loom.popoverLocation(id) else { return nil }
+        return show(controller, in: loom, rect: location, edge: edge, inset: inset, hoverDelay: hoverDelay, isStatic: isStatic, animation: animation, closeOnMouseExit: closeOnMouseExit)
     }
 
     @discardableResult
@@ -33,8 +34,12 @@ public enum LoomPopovers {
     }
 
     @discardableResult
-    public static func show(_ controller: LoomScreenHost, for control: LoomPresentationHost, edge: NSRectEdge? = nil, inset: NSPoint = .zero, isStatic: Bool = false, animation: Animation = .classic) -> LoomPopoverHandle? {
-        present(controller, edge, inset, 0, isStatic, animation, control) { [weak control] in control.map { .init(view: $0, rect: $0.bounds) } }
+    public static func show(_ controller: LoomScreenHost, for control: LoomPresentationHost, edge: NSRectEdge? = nil, inset: NSPoint = .zero, isStatic: Bool = false, animation: Animation = .classic, tracking: (() -> CGRect?)? = nil) -> LoomPopoverHandle? {
+        present(controller, edge, inset, 0, isStatic, animation, control) { [weak control] in
+            guard let control else { return nil }
+            guard let tracking else { return .init(view: control, rect: control.bounds) }
+            return control.superview.flatMap { view in tracking().map { .init(view: view, rect: $0) } }
+        }
     }
 
     private static func present(_ controller: LoomScreenHost, _ edge: NSRectEdge?, _ inset: NSPoint, _ hoverDelay: Double, _ isStatic: Bool, _ animation: Animation, _ control: LoomPresentationHost?, anchor: @escaping () -> InteractionContentAnchor.Region?) -> LoomPopoverHandle? {
@@ -73,6 +78,7 @@ public final class LoomPopoverHandle {
     fileprivate let ready = MetaDisposable()
     fileprivate var place: () -> Void = {}
     private let anchor: () -> InteractionContentAnchor.Region?
+    private var restoreFocus: (() -> Bool)?
     private var observations: [PlatformObservation] = []
     private var exitCheck: DispatchWorkItem?, hoverOptions: LoomRecord?
     private var themeBinding: LoomChromeTheme?
@@ -81,10 +87,13 @@ public final class LoomPopoverHandle {
 
     fileprivate init(_ controller: LoomScreenHost, _ window: HandlerWindow, _ control: LoomPresentationHost?, _ anchor: @escaping () -> InteractionContentAnchor.Region?, _ region: InteractionContentAnchor.Region) {
         (self.controller, self.window, self.control, self.anchor) = (controller, window, control, anchor)
-        let events = [PlatformApplicationEvent.windowDidResize, .windowWillClose].map(Platform.current.application.notification)
         observations = [region.view.observeHostWindow { [weak self] current in
             if current !== self?.window { self?.close(animated: false) }
-        }, NotificationCenter.default.observe(events, object: window) { [weak self] in self?.close(animated: false) }]
+        }, NotificationCenter.default.observe([PlatformApplicationEvent.windowDidResize, .windowWillClose].map(Platform.current.application.notification), object: window) { [weak self] in self?.close(animated: false) }]
+        if let view = region.view as? LoomView {
+            let token = view.addScrollObserver(strips: true) { [weak self] _ in if self?.isShown == true { self?.place() } }
+            observations.append(PlatformBlockObservation { [weak view] in view?.removeScrollObserver(token) })
+        }
     }
 
     private var overAnchor: Bool {
@@ -115,7 +124,7 @@ public final class LoomPopoverHandle {
               !source.view.isHiddenOrHasHiddenAncestor, source.view.exposedBounds.intersects(source.rect), isShown || isStatic || (!hover && hoverOptions == nil) || overAnchor else { return close(animated: false) }
         var size = controller.frame.size
         if let screen = controller as? LoomScreenController, let slot = screen.popoverHeightSlot {
-            guard let height = screen.loomView?.runtime.value(of: slot)?.asDouble, height.isFinite, height > 0 else { return close(animated: false) }
+            guard let height = screen.loomView?.value(of: slot)?.asDouble, height.isFinite, height > 0 else { return close(animated: false) }
             if !isShown { maximumHeight = size.height }
             size.height = min(maximumHeight, CGFloat(height))
         }
@@ -125,25 +134,24 @@ public final class LoomPopoverHandle {
         let bottom = (parent.isFlipped ? parent.bounds.height - point.y : point.y) - (edge == .maxY || edge == .minX ? size.height : 0)
         let y = round(min(max(5, bottom + inset.y), parent.bounds.height - size.height - 17)) + 7
         point = NSPoint(x: round(min(max(5, point.x + inset.x), max(5, parent.bounds.width - size.width - 17))) + 7, y: parent.isFlipped ? parent.bounds.height - y - size.height : y)
-        let view = controller.view
         let frame = NSRect(origin: point, size: size)
         let corner = min(animation == .bottomRight ? 8 : 18, min(size.width, size.height) / 2)
         if isShown { surface?.move(to: frame, corner: corner); return }
         for other in LoomPopovers.open where other !== self && other.window === window && other.isShown && other.controller?.isAutoclosePopover == true { other.close(animated: false) }
-        let surface = Hosts.current.popover(view, in: container, frame: frame, corner: corner, background: controller.popoverBackgroundColor)
+        let surface = Hosts.current.popover(controller.view, in: container, frame: frame, corner: corner, background: controller.popoverBackgroundColor)
         self.surface = surface
         themeBinding = LoomChromeTheme { [weak controller, weak surface] theme in
             controller?.applyAppearance(theme)
             if let controller { surface?.tint(controller.popoverBackgroundColor) }
         }
         control?.setAccessibilitySelected(true)
-        isShown = true
+        (isShown, restoreFocus) = (true, window.focusRestorer())
         installHandlers(window, isStatic: isStatic)
         let responder = controller.becomeFirstResponder()
         let finish = { [weak self, weak controller, weak window] (_: Bool) in
             guard let self, self.isShown, let controller else { return }
             controller.viewDidAppear(true)
-            if let responder { _ = window?.makeFirstResponder(responder ? controller.firstResponder() : nil) }
+            if responder == true { _ = window?.makeFirstResponder(controller.firstResponder()) }
         }
         if Platform.current.accessibility.reduceMotion { finish(true) } else { surface.appear(animation, from: source.rect, of: source.view, completion: finish) }
     }
@@ -155,41 +163,37 @@ public final class LoomPopoverHandle {
             window.set(event, with: self, priority: .high) { [weak self] input in
                 guard let self else { return .invokeNext }
                 if !self.containsPointer() {
+                    defer { self.close() }
+#if !os(macOS) || LOOM_PORTABLE
                     if event == .mouseDown { self.swallowRestOfPress(input) }
-                    self.close()
-                    return event == .scroll ? .invokeNext : .invoked
+                    if event != .scroll { return .invoked }
+#endif
+                    return .invokeNext
                 }
-                if event == .mouseDown { return .rejected }
-                return .invokeNext
+                return event == .mouseDown ? .rejected : .invokeNext
             }
         }
         if !isStatic { window.set(.mouseMoved, with: self, priority: .high) { [weak self] _ in self?.checkExit(); return .invokeNext } }
     }
 
-    private static var swallowPress: LoomEventMonitor?
+#if !os(macOS) || LOOM_PORTABLE
+    private static var swallowPress: LoomEventMonitor? { didSet { oldValue?.cancel() } }
 
-    private static func clearSwallowPress() {
-        swallowPress?.cancel()
-        swallowPress = nil
-    }
-
-    //TODOLOOM(popover): keep in sync with LoomMenuMonitor.followPress and LoomMenuEventPolicy.outsideClickMonitor
     private func swallowRestOfPress(_ event: PlatformInputEvent) {
-        Self.clearSwallowPress()
+        Self.swallowPress = nil
         guard let began = event.loomEvent else { return }
         let kinds: [LoomEventKind: [LoomEventKind]] = [.primaryDown: [.primaryDown, .primaryDragged, .primaryUp], .secondaryDown: [.secondaryDown, .secondaryDragged, .secondaryUp],
                                                       .otherDown: [.otherDown, .otherDragged, .otherUp]]
         guard let own = kinds[began.eventKind] else { return }
-        Self.swallowPress = LoomView.input.monitor(Set(kinds.values.joined())) { next in
+        let monitor = LoomPortableInput.shared.monitor(Set(kinds.values.joined())) { next in
             let same = own.contains(next.eventKind)
             let drag = [.primaryDragged, .secondaryDragged, .otherDragged].contains(next.eventKind)
-            let up = [.primaryUp, .secondaryUp, .otherUp].contains(next.eventKind)
-            let swallows = same && (drag || up)
-            let ends = same && !drag
-            if ends { Self.clearSwallowPress() }
-            return swallows
+            if same && !drag { Self.swallowPress = nil }
+            return same && (drag || [.primaryUp, .secondaryUp, .otherUp].contains(next.eventKind))
         }
+        Self.swallowPress = monitor
     }
+#endif
 
     private func checkExit() {
         if containsPointer() { exitCheck?.cancel(); exitCheck = nil }
@@ -206,8 +210,9 @@ public final class LoomPopoverHandle {
         }
     }
 
-    public func close(animated: Bool = true) {
+    public func close(animated: Bool = true, givingBack: Bool = true) {
         guard let controller else { return }
+        let holds = givingBack && window.map { $0.hasFocus(in: controller.view) || $0.contentHost.map($0.hasFocus) != true } == true
         self.controller = nil
         let fade = animated && isShown && !Platform.current.accessibility.reduceMotion
         isShown = false
@@ -216,11 +221,11 @@ public final class LoomPopoverHandle {
         exitCheck?.cancel()
         observations = []
         window?.removeAllHandlers(for: self)
-        window?.remove(.All, nil, of: self)
         closing = controller
         control?.setAccessibilitySelected(false)
         controller.dismissPopover = nil
         controller.viewWillDisappear(fade)
+        if holds, let window, !(restoreFocus?() == true && window.contentHost.map(window.hasFocus) == true) { window.refocus() }
         if fade, let surface { surface.fade { [weak self] in self?.finishClose() } } else { finishClose(animated: false) }
     }
 

@@ -26,6 +26,27 @@ final class PreviewSenderAttachmentsTests: XCTestCase {
         for (from, to) in [(1, 1), (4, 0), (0, 4), (-1, 0), (0, -1)] { XCTAssertNil(moved(from, to), "\(from) \(to)") }
     }
 
+    func testAnEditedFileGoesUnderTheNameOfThePersonsFile() {
+        let original = URL(fileURLWithPath: "/home/u/Holiday.mov"), plan = URL(fileURLWithPath: "/home/u/Plan.jpg")
+        var list = PreviewSenderAttachments([original, plan], state: .init(mode: .file))
+        func edit(_ old: URL, _ new: String) -> URL {
+            let new = URL(fileURLWithPath: "/tmp/" + new)
+            XCTAssertTrue(list.edit(old, into: new, keepsPreview: false))
+            return new
+        }
+        let trimmed = edit(original, "edited_video_1.mp4")
+        XCTAssertEqual(list.names[trimmed.path], "Holiday.mp4")
+        let again = edit(trimmed, "edited_video_2.mp4")
+        XCTAssertEqual(list.names, [again.path: "Holiday.mp4"])
+        let drawn = edit(plan, "tg_image_1.jpeg")
+        XCTAssertEqual(list.names[drawn.path], "Plan.jpg")
+        XCTAssertEqual(list.request()?.names.count, 2)
+        XCTAssertTrue(list.edit(again, into: original, keepsPreview: false))
+        XCTAssertEqual(list.names[original.path], "Holiday.mov")
+        XCTAssertTrue(list.replace(original, with: URL(fileURLWithPath: "/home/u/other.mp4"), keepsPreview: false))
+        XCTAssertEqual(list.names.count, 1)
+    }
+
     func testAReplacedFileKeepsItsPlaceAndSpoiler() {
         var list = list(3)
         list.state.setSpoiler(true, for: files[1])
@@ -54,8 +75,7 @@ final class PreviewSenderAttachmentsTests: XCTestCase {
 
     func testACoverFollowsAnEditedVideoButNotAnotherFile() {
         var list = list(2)
-        XCTAssertTrue(list.setPreview("cover", for: files[0].path))
-        XCTAssertFalse(list.setPreview("cover", for: files[0].path))
+        for cover in ["cover", nil, "cover"] { XCTAssertEqual([list.setPreview(cover, for: files[0].path), list.setPreview(cover, for: files[0].path), list.hasChanges], [true, false, cover != nil]) }
         for keeps in [true, false] { XCTAssertFalse(list.replace(files[0], with: files[0], keepsPreview: keeps)) }
         XCTAssertEqual(list.previews, [files[0].path: "cover"])
         XCTAssertTrue(list.replace(files[0], with: files[2], keepsPreview: true))

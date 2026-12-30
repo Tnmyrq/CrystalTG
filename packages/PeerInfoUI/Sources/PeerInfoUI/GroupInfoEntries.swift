@@ -1,6 +1,5 @@
 import ChatCore; import ChatModeTypes
 import Foundation
-import Postbox
 import TelegramCore
 
 import SwiftSignalKit
@@ -12,30 +11,18 @@ import TelegramContext
 import TelegramScreenBackend
 import TelegramUtils
 
-extension AddGroupMemberError {
-    var channelError: AddChannelMemberError {
-        switch self {
-        case .generic, .groupFull: return .generic
-        case let .privacy(result): return .restricted(result?.forbiddenPeers.first)
-        case .notMutualContact: return .notMutualContact
-        case .tooManyChannels: return .tooMuchJoined
-        }
-    }
+public func selectForumMembers<Context: AccountContextProtocol>(context: Context, peerId: EnginePeer.Id) -> Disposable {
+    performForumAction(context: context, peerId: peerId, call: (nil, nil), action: "invite")
 }
 
-public func selectForumMembers<Context: AccountContextProtocol>(context: Context, peerId: PeerId) -> Disposable {
-    performForumAction(context: context, peerId: peerId, view: nil, action: "invite")
-}
-
-func performForumAction<Context: AccountContextProtocol>(context: Context, peerId: PeerId, view: PeerView?, action: String) -> Disposable {
+func performForumAction<Context: AccountContextProtocol>(context: Context, peerId: EnginePeer.Id, call: (activeCall: CachedChannelData.ActiveCall?, callJoinPeerId: EnginePeer.Id?), action: String) -> Disposable {
     let arguments = GroupInfoArguments(context: context, peerId: peerId, state: PeerInfoManagedState(), pushViewController: { LoomScreens.open($0, in: context.bindings.rootNavigation()) }, pullNavigation: { context.bindings.rootNavigation() }, mediaController: { nil })
     switch action {
     case "manage": PeerInfoSession.push(navigation: context.bindings.rootNavigation(), context: context, peerId: peerId, initialState: .Edit)
     case "invite": arguments.addMember(true)
     case "boost": arguments.showBoostModal()
     case "video":
-        let cached = view?.cachedData as? CachedChannelData
-        arguments.makeVoiceChat(cached?.activeCall, callJoinPeerId: cached?.callJoinPeerId)
+        arguments.makeVoiceChat(call.activeCall, callJoinPeerId: call.callJoinPeerId)
     case "report": arguments.report()
     case "leave": arguments.delete()
     case "join": ChatCore.joinChannel(context: context, peerId: peerId)
@@ -44,15 +31,16 @@ func performForumAction<Context: AccountContextProtocol>(context: Context, peerI
     return ActionDisposable { withExtendedLifetime(arguments) {} }
 }
 
-func peerInfoInvitesToChannel(_ peer: Peer) -> Bool {
-    peer is TelegramChannel
+func peerInfoInvitesToChannel(_ peer: EnginePeer) -> Bool {
+    if case .channel = peer { return true }
+    return false
 }
 
-private func loadOptionalPeer(_ peerId: PeerId?, context: any AccountContextProtocol) -> Signal<Peer?, NoError> {
+private func loadOptionalPeer(_ peerId: EnginePeer.Id?, context: any AccountContextProtocol) -> Signal<EngineRawPeer?, NoError> {
     peerId.map { context.engine.profileLoadedPeer($0) |> map(Optional.init) } ?? .single(nil)
 }
 
-private func prepareChatAndInfo<Context: AccountContextProtocol>(peer: Peer, context: Context, navigation: LoomNavigationHost, beforeLoading: () -> Void = {}, completion: @escaping (LoomNavigationHost?, LoomScreenHost, LoomScreenHost) -> Void) {
+private func prepareChatAndInfo<Context: AccountContextProtocol>(peer: EngineRawPeer, context: Context, navigation: LoomNavigationHost, beforeLoading: () -> Void = {}, completion: @escaping (LoomNavigationHost?, LoomScreenHost, LoomScreenHost) -> Void) {
     var chat: LoomScreenHost? = LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peer.id.toInt64()))]) as? LoomScreenController
     beforeLoading()
     chat!.navigationController = navigation
@@ -70,14 +58,13 @@ private func prepareChatAndInfo<Context: AccountContextProtocol>(peer: Peer, con
 
 final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManagedArguments<Context> {
     private let addMemberDisposable = MetaDisposable()
-    private let reportPeerDisposable = MetaDisposable()
 
     func visibilitySetup() {
         manageStep?(.changeType)
         guard let page = LoomScreens.controller("channel.visibility", context: context, state: ["peerId": .string(String(peerId.toInt64())), "isChannel": false, "canOpenLink": .bool(linksManager.raw != nil)]) as? LoomScreenController else { return }
         page.onResult = { [weak self, weak page] result in
             guard let self else { return }
-            self.visibilitySetupDisposable.set((loadOptionalPeer(Int64(result.text).map(PeerId.init), context: self.context) |> deliverOnMainQueue).start(next: { [weak self, weak page] peer in
+            self.visibilitySetupDisposable.set((loadOptionalPeer(Int64(result.text).map(EnginePeer.Id.init), context: self.context) |> deliverOnMainQueue).start(next: { [weak self, weak page] peer in
                 if let peer { self?.changeControllers(peer) }
                 page?.navigationController?.back()
             }))
@@ -101,9 +88,8 @@ final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManaged
         }
     }
 
-    private func changeControllers(_ peer: Peer?) {
+    private func changeControllers(_ peer: EngineRawPeer) {
         guard let navigation = pullNavigation() else { return }
-        guard let peer else { navigation.back(); return }
         prepareChatAndInfo(peer: peer, context: context, navigation: navigation, beforeLoading: { navigation.removeAll() }) { nav, chat, info in
             guard let nav else { return }
             nav.stackInsert(nav.empty, at: 0)
@@ -114,40 +100,12 @@ final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManaged
         }
     }
 
-    func report() {
-        let context = self.context
-        let peerId = self.peerId
-        let pendingWork = PeerInfoWork.current
-        let report = PeerInfoUIHooks.selectReportReason(context) |> map { value -> (LoomScreenHost?, ReportReasonValue) in
-            if case .fake = value.reason { return (nil, value) }
-            return (LoomScreens.controller("chat.screen", context: context, state: ["peerId": .int(Int(peerId.toInt64()))], native: ["action": ChatInitialAction.selectToReport(reason: value) as Any]) as? LoomScreenController, value)
-        } |> deliverOnMainQueue
-        reportPeerDisposable.set(report.start(next: { [weak self] controller, value in
-            if let controller {
-                self?.pushViewController(controller)
-            } else {
-                let notice = self?.notice
-                LoomScreens.open("report.details", context: context, state: ["comment": .string(value.comment)], presentation: .modal) { result in
-                    guard let comment = result.asString else { return }
-                    _ = peerInfoWork(context.engine.peers.reportPeer(peerId: peerId, reason: value.reason, message: comment), work: pendingWork, window: context.window).start(completed: {
-                        notice?("channelReported", [])
-                    })
-                }
-            }
-        }))
-    }
-
     func preHistorySetup() {
         manageStep?(.toggleHistoryVisible)
-        let context = self.context
-        var complete: ((PeerId?) -> Void)? = { [weak self] resultPeerId in
-            _ = (loadOptionalPeer(resultPeerId, context: context) |> deliverOnMainQueue).start(next: { [weak self] in self?.changeControllers($0) })
+        pushLoomScreen("peerinfo.prehistory", state: ["group": .bool(peerId.namespace == Namespaces.Peer.CloudGroup)], native: ["peerId": peerId]) { [weak self] result in
+            guard let self, let upgraded = EnginePeer.Id(loomArgument: result) else { return }
+            _ = (context.engine.profileLoadedPeer(upgraded) |> deliverOnMainQueue).start(next: { [weak self] in self?.changeControllers($0) })
         }
-        pushLoomScreen("peerinfo.prehistory", state: ["group": .bool(peerId.namespace == Namespaces.Peer.CloudGroup)], native: ["peerId": peerId]) { result in
-            let finish = complete
-            complete = nil
-            finish?(PeerId(loomArgument: result))
-        }?.onDeinit = { complete?(nil) }
     }
 
     func openForumSettings() {
@@ -155,14 +113,14 @@ final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManaged
         let upgrade = upgradeToSupergroup()
         weak var settings: LoomScreenHost?
         guard let navigation = pullNavigation() else { return }
-        let upgraded: (PeerId) -> Void = { [weak navigation] peerId in
+        let upgraded: (EnginePeer.Id) -> Void = { [weak navigation] peerId in
             guard let navigation, let settings, navigation.controller === settings else { return }
             upgrade(peerId) { [weak navigation] in
                 if let navigation { LoomScreens.open(settings, in: navigation, animated: false, style: ViewControllerStyle.none) }
             }
         }
         settings = LoomScreens.open("forum.settings", context: context, state: ["peerId": .string(String(peerId.toInt64()))], presentation: .push, navigation: navigation, onResult: { value in
-            if let id = Int64(value.text) { upgraded(PeerId(id)) }
+            if let id = Int64(value.text) { upgraded(EnginePeer.Id(id)) }
         }) as? LoomScreenHost
     }
 
@@ -179,7 +137,7 @@ final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManaged
         }
     }
 
-    private func upgradeToSupergroup() -> (PeerId, @escaping () -> Void) -> Void {
+    private func upgradeToSupergroup() -> (EnginePeer.Id, @escaping () -> Void) -> Void {
         return { [weak self] upgradedPeerId, f in
             guard let self, let navigation = self.pullNavigation() else { return }
             let context = self.context
@@ -201,7 +159,7 @@ final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManaged
         let peerId = self.peerId
         let refreshRows: () -> Void = { [weak self] in self?.updateState { _ in } }
 
-        func confirm(_ memberIds: [PeerId]) -> Signal<Bool, NoError> {
+        func confirm(_ memberIds: [EnginePeer.Id]) -> Signal<Bool, NoError> {
             func ask(_ text: String) -> Signal<Bool, NoError> {
                 LoomAppUI.confirmed(text, ok: L.peerInfo.confirmAdd, for: context.window)
             }
@@ -211,12 +169,12 @@ final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManaged
             return ask(L.peerInfo.confirmAddMembers1(memberIds.count))
         }
 
-        typealias Failures = [(PeerId, AddChannelMemberError)]
-        func add(_ memberIds: [PeerId]) -> Signal<Failures, NoError> {
-            context.account.postbox.multiplePeersView(memberIds + [peerId]) |> take(1) |> deliverOnMainQueue |> mapToSignal { view -> Signal<Failures, NoError> in
+        typealias Failures = [(EnginePeer.Id, AddChannelMemberError)]
+        func add(_ memberIds: [EnginePeer.Id]) -> Signal<Failures, NoError> {
+            context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)) |> deliverOnMainQueue |> mapToSignal { peer -> Signal<Failures, NoError> in
                 refreshRows()
-                guard let peer = view.peers[peerId] else { return .complete() }
-                if peer.isGroup, let memberId = memberIds.first {
+                guard let peer else { return .complete() }
+                if case .legacyGroup = peer, let memberId = memberIds.first {
                     let result: Signal<Failures, AddGroupMemberError> = context.engine.peers.addGroupMember(peerId: peerId, memberId: memberId) |> deliverOnMainQueue |> map { _ in [] }
                     return result |> `catch` { .single([(memberId, $0.channelError)]) }
                 }
@@ -227,7 +185,7 @@ final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManaged
             }
         }
 
-        let selectedMembers = getCachedDataView(peerId: peerId, postbox: context.account.postbox) |> take(1) |> deliverOnMainQueue |> mapToSignal { [self] cachedData -> Signal<[PeerId], NoError> in
+        let selectedMembers = getCachedDataView(peerId: peerId, postbox: context.account.postbox) |> take(1) |> deliverOnMainQueue |> mapToSignal { [self] cachedData -> Signal<[EnginePeer.Id], NoError> in
             let excluded = (cachedData as? CachedChannelData).map { Array($0.peerIds) } ?? (cachedData as? CachedGroupData).map { Array($0.peerIds) } ?? []
             let openInviteLinks: ((Int) -> Void)? = canInviteByLink ? { [weak self] _ in self?.showInviteLinks() } : nil
             return LoomPeerPicker.present(window: context.window, context: context, title: L.peerInfo.addMember, source: .contacts(settings: [.contacts, .remote], excludePeerIds: excluded, linkInvation: openInviteLinks), limit: peerId.namespace == Namespaces.Peer.CloudGroup ? 1 : 100, confirmation: confirm)
@@ -236,8 +194,8 @@ final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManaged
         addMemberDisposable.set((selectedMembers |> deliverOnMainQueue |> mapToSignal(add)).start(next: { errors in
             refreshRows()
             guard let memberId = context.openPrivacyLimited(peerId, errors) else { return }
-            _ = (context.account.postbox.transaction { $0.getPeer(peerId) } |> deliverOnMainQueue).start(next: { peer in
-                guard let peer = peer as? TelegramChannel else { notice("errorAlert", []); return }
+            _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)) |> deliverOnMainQueue).start(next: { peer in
+                guard case let .channel(peer) = peer else { notice("errorAlert", []); return }
                 guard peer.hasPermission(.addAdmins) else { notice("addBotNoRights", []); return }
                 LoomAppUI.ask(L.channel.addBotErrorHaveRights, ok: L.channel.addBotAsAdmin, for: context.window) { answer in
                     guard answer.ok else { return }
@@ -254,15 +212,15 @@ final class GroupInfoArguments<Context: AccountContextProtocol>: PeerInfoManaged
         pushLoomScreen("channel.groupstickerset", state: ["peerId": .string(String(peerId.toInt64()))])
     }
 
-    deinit { [addMemberDisposable, reportPeerDisposable].forEach { $0.dispose() } }
+    deinit { [addMemberDisposable].forEach { $0.dispose() } }
 }
 
 func groupInfoEntries<Context: AccountContextProtocol>(
-    view: PeerView, arguments: PeerInfoArguments<Context>, mediaTabsData: PeerMediaTabsData, inviteLinksCount: Int32,
+    view: EngineRawPeerView, arguments: PeerInfoArguments<Context>, mediaTabsData: PeerMediaTabsData, inviteLinksCount: Int32,
     joinRequestsCount: Int32, availableReactions: AvailableReactions?, revenueState: StarsRevenueStatsContextState?,
-    mutedByDefault: Bool, resolveMainPeer: (PeerView, any AccountContextProtocol) -> Peer? = { peerInfoMainPeer($0, context: $1) }
+    mutedByDefault: Bool, resolveMainPeer: (EngineRawPeer?, any AccountContextProtocol) -> EngineRawPeer? = { peerInfoMainPeer($0, context: $1) }
 ) -> [PeerInfoEntry] {
-    guard let group = resolveMainPeer(view, arguments.context), let arguments = arguments as? GroupInfoArguments<Context>,
+    guard let group = resolveMainPeer(peerViewMainPeer(view), arguments.context), let arguments = arguments as? GroupInfoArguments<Context>,
           let state = arguments.state as? PeerInfoManagedState else { return [] }
     let basic = group as? TelegramGroup
     let channel = group as? TelegramChannel

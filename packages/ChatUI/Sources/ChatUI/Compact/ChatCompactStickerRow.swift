@@ -2,9 +2,8 @@ import LoomUI
 import Foundation
 import ChatCore
 import ChatHistoryModel
-import InlineStickerLayer
+import InlineText
 import InputTextView
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -24,11 +23,11 @@ enum ChatServiceClockIcons {
     }
 }
 
-class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
+class ChatCompactStickerLocationRow: ChatHistoryMessageItem, ChatCompactMediaChromeRow {
     var listChrome: ChatCompactChrome.List? { nil }
 
     struct Entry {
-        let message: Message
+        let message: EngineRawMessage
         let read: Bool
         let render: ChatItemRenderType
         let type: ChatItemType
@@ -58,13 +57,9 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
         }
     }
 
-    let chatInteraction: ChatInteraction
-    let entry: ChatHistoryEntry
-    let parent: Message
-    let presentation: TelegramPresentationTheme
+    let parent: EngineRawMessage
     let renderType: ChatItemRenderType
     let itemType: ChatItemType
-    let isIncoming: Bool
     let hasBubble: Bool
     let isRead: Bool
     let showsAvatar: Bool
@@ -89,7 +84,7 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
     let headerForwardSource: ChatCompactForward.Source?
     private(set) var headerForward: ChatCompactForward.Header?
     var forwardHeader: ChatCompactForward.Header? { headerForward }
-    let peer: Peer?
+    let peer: EngineRawPeer?
     private let visibilityTitle: String?
     private(set) var visibilityBadge: ChatCompactVisibilityBadge.Layout?
     var geometry = ChatCompactStickerGeometry()
@@ -97,10 +92,7 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
 
     init?(_ size: CGSize, entry: ChatHistoryEntry, data: Entry, interaction: ChatInteraction,
          presentation: TelegramPresentationTheme, hasBubble: Bool, overlay: Bool, interactiveMedia: Bool, forwardsHeader: Bool = false) {
-        self.entry = entry
-        self.chatInteraction = interaction
         self.parent = data.message
-        self.presentation = presentation
         self.renderType = data.render
         self.itemType = data.type
         self.hasBubble = hasBubble
@@ -110,8 +102,7 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
         let context = interaction.interactionContext
         let bubbled = data.render == .bubble
         let incoming = data.message.isIncoming(context.account, bubbled)
-        self.isIncoming = incoming
-        self.visibilityTitle = ChatCompactVisibilityBadge.title(data.message, incoming: incoming)
+        self.visibilityTitle = ChatCompactVisibilityBadge.title(EngineMessage(data.message), incoming: incoming)
         if bubbled {
             guard var chrome = ChatCompactChrome.layout(data.message, itemType: data.type, interaction: interaction, presentation: presentation,
                                                         isIncoming: incoming, showsAuthor: hasBubble && !interactiveMedia,
@@ -172,20 +163,19 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
         self.isFailed = state.failed
         let marked = !(incoming || interaction.isLogInteraction || state.sending || state.failed)
         if let dice = data.message.media.first as? TelegramMediaDice, let amount = dice.tonAmount, amount > 0 {
-            self.stake = TelegramTextLayout(LoomCoreTextBackend.Label(String(format: "%.2f", Double(amount) / 1_000_000_000), font: look.font, color: look.ink.cgColor), lineLimit: 1)
+            self.stake = TelegramTextLayout(LoomCoreTextBackend.Label(String(format: "%.2f", locale: SystemLanguage.formats, Double(amount) / 1_000_000_000), font: look.font, color: look.ink.cgColor), lineLimit: 1)
         } else {
             self.stake = nil
         }
-        let hasEffect = entry.additionalData.messageEffect != nil
-        marks = .init([data.message], channel: mediaChrome?.channel ?? listChannel, interaction: interaction, look: look, pins: false, overlay: overlay, effect: hasEffect)
+        marks = .init([data.message], entry: entry, channel: mediaChrome?.channel ?? listChannel, interaction: interaction, look: look, pins: false, overlay: overlay)
         mediaChrome?.marks = marks
         let hidesDate = ChatCompactChrome.hidesTimestamp(data.message, mode: interaction.mode, isIncoming: incoming, isList: !bubbled)
         self.stampParts = ChatCompactStickerStamp(date: hidesDate ? nil : date.layoutSize, state: marked ? look.icon("stateIcon") : nil, read: marked && data.read ? look.icon("readIcon") : nil,
                                                   stateIsEnd: bubbled && !incoming, overlay: overlay,
-                                                  hasEffect: hasEffect, rightLead: marks.lead,
+                                                  rightLead: marks.lead,
                                                   stake: stake.flatMap { stake in look.icon("stakeIcon").map { ($0, stake.layoutSize) } },
                                                   sending: state.sending, failed: state.failed ? look.icon("failedIcon")?.backingSize : nil)
-        super.init(size, stableId: entry.stableId)
+        super.init(size, entry: entry, interaction: interaction, presentation: presentation, incoming: incoming)
     }
 
     var historyEffectContentSize: CGSize { geometry.content.size }
@@ -193,10 +183,9 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
     var chromeContent: CGRect { geometry.content }
     var chromeStamp: CGRect { stamp }
     override var isSelectable: Bool { chatInteraction.chatLocation.threadMsgId != parent.id && !Namespaces.Message.allEphemeral.contains(parent.id.namespace) }
-    override var backdorColor: PlatformColor { .clear }
     override var height: CGFloat { geometry.height + bubbleGapDelta }
     var fullDate: String {
-        ChatMessageFullDate(parent, timeDifference: context.timeDifference, untilOnline: .replacesText,
+        ChatMessageFullDate(EngineMessage(parent), timeDifference: context.timeDifference, untilOnline: .replacesText,
                             signature: mediaChrome?.channel?.signatureName, editDate: marks.edit?.date, includesForward: false).text
     }
 
@@ -241,10 +230,6 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
 
     func drawnBubbleFrame(rowWidth: CGFloat) -> CGRect { geometry.bubble }
 
-    override func resizeAnchor(previous: HostedRowItem) -> HostedRowResizeAnchor? {
-        historyResizeAnchor(previous: previous)
-    }
-
     func activateMedia() -> Bool { false }
 
     var historyRowActions: ChatHistoryRowActions {
@@ -262,30 +247,22 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
     override func menuItems(in location: CGPoint) -> Signal<[ContextMenuItem], NoError> {
         ChatUI.chatMenuItems(for: parent, entry: entry, textLayout: (menuText, nil), chatInteraction: chatInteraction)
     }
-    override var menuAdditionView: Signal<PlatformWindow?, NoError> { historyRowActions.menuAdditionView() }
-    override var menuSideView: Signal<PlatformWindow?, NoError> { historyRowActions.menuSideView() }
 
     func openInfo() {
         guard let peer else { return }
         chatInteraction.openInfo(peer.id, false, nil, nil)
     }
 
-    private var accessibility: ChatMessageAccessibility {
-        let selected = chatInteraction.presentation.selectionState.map { $0.selectedIds.contains(parent.id) }
-        return .init(kind: ChatMessageAccessibility.kind(for: parent), isIncoming: isIncoming, authorName: peer?.displayTitle,
-                     announceAuthor: author != nil || mediaChrome?.header != nil, caption: nil, timestamp: parent.timestamp,
-                     untilOnline: parent.timestamp == scheduleWhenOnlineTimestamp,
-                     status: isIncoming ? .none : isFailed ? .failed : sending ? .sending : .sent(read: isRead, played: nil),
-                     forward: headerForwardSource == nil ? nil : ChatCompactForward.accessibility(parent, accountPeerId: context.peerId), isSelected: selected)
+    override var spokenRow: ChatMessageAccessibility? {
+        spokenMessage(parent, author: peer, announceAuthor: author != nil || mediaChrome?.header != nil, forwarded: headerForwardSource != nil,
+                      untilOnline: parent.timestamp == scheduleWhenOnlineTimestamp, delivery: (isFailed, sending, isRead))
     }
 
-    override var accessibilityLabel: String? { accessibility.spoken.label }
     override var accessibilityValue: String? {
-        ([accessibility.spoken.value] + [visibilityTitle].compactMap { $0 }).joined(separator: "\n")
+        ([super.accessibilityValue, visibilityTitle].compactMap { $0 }).joined(separator: "\n")
     }
-    override var accessibilityIsSelected: Bool { isSelectedMessage }
     override func accessibilityPerformPress() -> Bool {
         chatInteraction.presentation.selectionState != nil ? performSelectionPress() : activateMedia()
     }
-    override var accessibilityCustomActions: [PlatformAccessibilityAction]? { menuAndReplyActions }
+    override var accessibilityCustomActions: [PlatformAccessibilityAction]? { menuAndReplyActions() }
 }

@@ -14,8 +14,10 @@ meta ready = "data"
 import "./feature.shared.loom"
 import actions from "./sidebar.folder.actions.loom"
 import ui
+import scroll
 import folderEditor
 import navigate
+import time
 
 state data = [
     "ready": false,
@@ -44,6 +46,7 @@ state data = [
 ] from folderEditor.state()
 state doneBar = ["title": "Navigation.Done", "enabled": true, "loading": false]
 state saving = false
+state saved = false
 state submitted = nil
 state unsaved = false from ui.unsaved(hasDraft())
 state title = ""
@@ -84,6 +87,8 @@ func defaultTitle(names, chats) {
         : ""
 }
 
+func fittingTitle(name) = utf16(name) <= folderTitleLimit ? name : ""
+
 func hasPeerRules(c) = data.includePeerCount > 0 || count(data.excludePeerIds) > 0 || c.excludeMuted != nil || c.excludeRead != nil
 func isEmptyFolder() = !data.isAllChats && count(usedIncludeCategories(data.categoryPeers)) == 0 && data.includePeerCount == 0
 func matchesAllChats(c) = data.isAllChats || (count(usedIncludeCategories(c)) == count(includeCategories) && !hasPeerRules(c) && c.excludeArchived != nil)
@@ -96,7 +101,7 @@ func linkSlug(url) {
     return startsWith(url, prefix) ? substring(url, count(prefix)) : url
 }
 
-func hasDraft() = !saving && data.changed
+func hasDraft() = !saved && data.changed
 func validTitle() = trim(title) != "" && utf16(title) <= folderTitleLimit
 func folderBar() = ["title": data.isNew ? "ChatList.Filter.Done" : leadingFolderIcon() ? "Modal.Save" : "Navigation.Done", "enabled": true, "loading": saving]
 
@@ -109,7 +114,7 @@ on syncData() {
         title = data.isAllChats ? l10n("ChatList.Filter.AllChats") : data.title
         titleEntities = data.titleEntities
     }
-    let name = renamed || data.isAllChats ? "" : defaultTitle(usedCategories(data.categoryPeers), data.includePeerCount)
+    let name = renamed || data.isAllChats ? "" : fittingTitle(defaultTitle(usedCategories(data.categoryPeers), data.includePeerCount))
     let outdated = name == "" && !renamed && suggestedTitle != ""
     suggestedTitle = name
     if outdated || (name != "" && name != data.title) {
@@ -157,6 +162,7 @@ on done() {
     if !saving {
         if !validTitle() {
             ui.shake("name")
+            scroll.to("name")
         } else if matchesAllChats(data.categoryPeers) {
             ui.toast(l10n("ChatList.Filter.Error.LikeChats"))
         } else if isEmptyFolder() {
@@ -166,15 +172,18 @@ on done() {
             submitted = ["title": title, "entities": titleEntities]
             saving = true
             doneBar = folderBar()
+            var reply = nil
             try {
-                await folderEditor.save()
+                if data.isNew { await folderEditor.save() }
+                else { reply = await race(folderEditor.save(), time.sleep(30000)) }
+            } catch err { reply = err }
+            if reply == nil {
+                saved = true
                 ui.done()
-            } catch e {
-                if e != "cancelled" {
-                    saving = false
-                    doneBar = folderBar()
-                    ui.info(l10n("UnknownError"))
-                }
+            } else if reply != "cancelled" {
+                saving = false
+                doneBar = folderBar()
+                ui.info(l10n("UnknownError"))
             }
         }
     }
@@ -231,6 +240,7 @@ on shareInvite() {
         let excluded = excludedIds(data.categoryPeers)
         if !validTitle() {
             ui.shake("name")
+            scroll.to("name")
         } else if count(included) > 0 {
             emit("shakeRows", "inc.", included)
             ui.toast(l10n("ChatList.Filter.InviteLink.IncludeExcludeError"))

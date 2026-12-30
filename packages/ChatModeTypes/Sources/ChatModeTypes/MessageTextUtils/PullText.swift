@@ -1,28 +1,24 @@
 import Foundation
 import FoundationUtils
 import TelegramCore
-import Postbox
-import SwiftSignalKit
-import TelegramTheme
 import TelegramUtils
-import TelegramMediaImages
 
 public enum MessageTextMediaViewType {
     case emoji
     case text
 }
 
-public func pullText(from message:Message, mediaViewType: MessageTextMediaViewType = .emoji, album: [Message] = [], notifications: Bool = false, innerSubject: EngineMessageReplyInnerSubject? = nil, showsSpoilers: Bool = false) -> (string: NSString, justSpoiled: String) {
+public func pullText(from message:EngineRawMessage, mediaViewType: MessageTextMediaViewType = .emoji, album: [EngineRawMessage] = [], notifications: Bool = false, innerSubject: EngineMessageReplyInnerSubject? = nil, showsSpoilers: Bool = false) -> (string: NSString, justSpoiled: String) {
     let pulled = pullTextComponents(from: message, mediaViewType: mediaViewType, album: album, notifications: notifications, innerSubject: innerSubject, showsSpoilers: showsSpoilers)
     return (string: pulled.text.nsstring, justSpoiled: pulled.justSpoiled)
 }
 
-private func albumLabel(_ album: [Message], same: (Int) -> String) -> String {
+private func albumLabel(_ album: [EngineRawMessage], same: (Int) -> String) -> String {
     let photos = album.filter { $0.media.first is TelegramMediaImage }.count
     return photos > 0 && photos < album.count ? L.sharedMedia.mediaCount(album.count) : same(max(1, album.count))
 }
 
-func listPreview(_ media: Media?, innerSubject: EngineMessageReplyInnerSubject?) -> (label: String, text: String, entities: [MessageTextEntity])? {
+func listPreview(_ media: EngineRawMedia?, innerSubject: EngineMessageReplyInnerSubject?) -> (label: String, text: String, entities: [MessageTextEntity])? {
     if let poll = media as? TelegramMediaPoll {
         if case let .pollOption(id) = innerSubject, let option = poll.options.first(where: { $0.opaqueIdentifier == id }) {
             return ("📊 ", option.text, option.entities)
@@ -36,7 +32,7 @@ func listPreview(_ media: Media?, innerSubject: EngineMessageReplyInnerSubject?)
     return ("☑️ ", todo.text, todo.textEntities)
 }
 
-func pullTextComponents(from message: Message, mediaViewType: MessageTextMediaViewType = .emoji, album: [Message] = [], notifications: Bool = false, innerSubject: EngineMessageReplyInnerSubject? = nil, showsSpoilers: Bool = false) -> (text: String, justSpoiled: String) {
+func pullTextComponents(from message: EngineRawMessage, mediaViewType: MessageTextMediaViewType = .emoji, album: [EngineRawMessage] = [], notifications: Bool = false, innerSubject: EngineMessageReplyInnerSubject? = nil, showsSpoilers: Bool = false) -> (text: String, justSpoiled: String) {
     let shown = message.shownText
     var messageText = shown.text
     if messageText.isEmpty {
@@ -48,14 +44,12 @@ func pullTextComponents(from message: Message, mediaViewType: MessageTextMediaVi
         }
     }
 
-    for entity in shown.entities where !showsSpoilers && entity.type == .Spoiler {
-        messageText = messageText.spoiler(NSRange(entity.range))
+    if !showsSpoilers {
+        messageText = messageText.concealingSpoilers(shown.entities.compactMap { $0.type == .Spoiler ? $0.range : nil })
     }
-    
+
     if !showsSpoilers, message.id.peerId == servicePeerId || message.id.peerId == verifyCodePeerId, message.id.namespace == Namespaces.Message.Cloud {
-        for range in loginCodeRanges(in: messageText) {
-            messageText = messageText.spoiler(range)
-        }
+        messageText = messageText.concealingSpoilers(loginCodeRanges(in: messageText).map { $0.location ..< NSMaxRange($0) })
     }
     
     let vanishing = message.vanishingMediaText

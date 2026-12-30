@@ -1,14 +1,13 @@
 import Foundation; import PlatformServices
 import FoundationUtils
 import LoomCore
-import Postbox
 import TelegramCore
 import SwiftSignalKit
 import TelegramContext
 import TelegramUtils
 import LoomUI
 import ChatModeTypes
-import InlineStickerLayer
+import InlineText
 final class PersonalChannelRowItem: PeerInfoButtonRowItem {
     let subscribers: Int32?
     let preview: ChatListPreviewText

@@ -1,15 +1,12 @@
 import TelegramMedia
-import TelegramMediaImages
 import TelegramContext
 import TelegramEngineBackend
 import TelegramUtils
-import ChatHistoryModel
 import ChatModeTypes
 import InputDataUI
 import LoomCore
 import LoomTelegramAPI
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 
@@ -18,34 +15,23 @@ extension TelegramEngine {
         recentDownloadItems(postbox: account.postbox)
     }
 
-    func downloadMessages(_ ids: Set<MessageId>) -> Signal<[MessageId: Message], NoError> {
+    func downloadMessages(_ ids: Set<EngineMessage.Id>) -> Signal<[EngineMessage.Id: EngineMessage], NoError> {
         guard !ids.isEmpty else { return .single([:]) }
-        let key: PostboxViewKey = .messages(ids)
-        return account.postbox.combinedView(keys: [key]) |> map { ($0.views[key] as? MessagesView)?.messages ?? [:] }
+        return data.subscribe(EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Messages.Message.init(id:)))) |> map { $0.compactMapValues { $0 } }
     }
 
-    func downloadResourceStatus(_ resource: MediaResource) -> Signal<MediaResourceStatus, NoError> {
-        account.postbox.mediaBox.resourceStatus(resource)
+    func recentDownloadMessages() -> Signal<[EngineRawMessage], NoError> {
+        recentDownloadSnapshot() |> map { $0.compactMap { $0.message.selectDownloadMedia(resourceId: EngineRawMediaResourceId($0.resourceId)) } }
     }
 
-    func recentDownloadMessages() -> Signal<[Message], NoError> {
-        recentDownloadSnapshot() |> map { items in
-            items.compactMap { item in
-                item.message.selectDownloadMedia(resourceId: MediaResourceId(item.resourceId))
-            }
-        }
-    }
-
-    func activeDownloadMessages(_ entries: [FetchManagerEntrySummary]) -> Signal<[Message], NoError> {
-        let messageEntries: [(id: MessageId, resourceId: MediaResourceId)] = entries.compactMap { entry in
+    func activeDownloadMessages(_ entries: [FetchManagerEntrySummary]) -> Signal<[EngineRawMessage], NoError> {
+        let messageEntries: [(id: EngineMessage.Id, resourceId: EngineRawMediaResourceId)] = entries.compactMap { entry in
             guard case let .messageId(id) = entry.id.locationKey else { return nil }
             return (id, entry.resourceReference.resource.id)
         }
         guard !messageEntries.isEmpty else { return .single([]) }
-        return account.postbox.transaction { transaction in
-            messageEntries.compactMap { id, resourceId in
-                transaction.getMessage(id)?.selectDownloadMedia(resourceId: resourceId)
-            }
+        return data.get(EngineDataMap(messageEntries.map { TelegramEngine.EngineData.Item.Messages.Message(id: $0.id) })) |> map { messages in
+            messageEntries.compactMap { (messages[$0.id] ?? nil)?._asMessage().selectDownloadMedia(resourceId: $0.resourceId) }
         }
     }
 
@@ -57,37 +43,26 @@ extension TelegramEngine {
         clearRecentDownloadList(postbox: account.postbox)
     }
 
-    func removeDownloadedFile(messageId: MessageId) -> Signal<Float, NoError> {
-        let postbox = account.postbox
-        return postbox.transaction { $0.getMessage(messageId) }
-        |> mapToSignal { message in
-            let resources = message?.file.map { [$0.resource.id] } ?? []
-            return postbox.mediaBox.removeCachedResources(resources, force: true, notify: true)
-        }
+    func removeDownloadedFile(_ file: TelegramMediaFile) -> Signal<Float, NoError> {
+        resources.removeCachedResources(ids: [EngineMediaResource.Id(file.resource.id)], force: true, notify: true)
     }
 }
 
-private extension Message {
-    func selectDownloadMedia(resourceId: MediaResourceId) -> Message? {
-        let media = effectiveMedia
-        guard let selected = media.first(where: { ($0 as? TelegramMediaFile)?.resource.id == resourceId }) ?? media.first else {
-            return nil
-        }
-        if let file = selected as? TelegramMediaFile, file.resource.id != resourceId,
-           let alternative = file.alternativeRepresentations.first(where: { $0.resource.id == resourceId }) {
-            return withUpdatedMedia([alternative])
-        }
-        return withUpdatedMedia([selected])
+private extension EngineRawMessage {
+    func selectDownloadMedia(resourceId: EngineRawMediaResourceId) -> EngineRawMessage? {
+        let files = effectiveMedia.compactMap { $0 as? TelegramMediaFile }
+        let selected = (files + files.flatMap(\.alternativeRepresentations)).first { $0.resource.id == resourceId } ?? effectiveMedia.first
+        return selected.map { withUpdatedMedia([$0]) }
     }
 }
 
 public final class DownloadResources: LoomBoundLibrary, LoomPageBackend, MessagePermissionSource {
     public let permissionContext: any AccountContextProtocol
     public let permissionMode: ChatMode = .history
-    public let permissionCachedData: CachedPeerData? = nil
+    public let permissionCachedData: EngineCachedPeerData? = nil
     public let query: Signal<String, NoError>
     private let images: LoomMediaImages
-    private var messages: [String: Message] = [:]
+    private var messages: [String: EngineRawMessage] = [:]
     private var fetches: [String: Disposable] = [:]
     private var interaction: InteractionContentViewProtocol?
 
@@ -113,10 +88,10 @@ public final class DownloadResources: LoomBoundLibrary, LoomPageBackend, Message
     public func observe(_ request: LoomReadRequest, _ call: LoomCall, _ backend: LoomAppDataAccountBackend, _ emit: @escaping (LoomAppDataUpdate) -> Void) -> (() -> Void)? {
         guard request.operation == .downloadItems else { return nil }
         let entries = combineLatest(queue: .mainQueue(), downloadEntries, backend.visibility) |> mapToSignal { [self] lists, visibility -> Signal<([Value], [Value]), NoError> in
-            var messages: [String: Message] = [:], rows: [Signal<Value, NoError>] = []
-            func append(_ message: Message, active: Bool) {
-                guard visibility.isVisible(message), let file = message.file else { return }
-                let key = LoomMediaImages.key(message.id), id = (active ? "d" : "r") + key
+            var messages: [String: EngineRawMessage] = [:], rows: [Signal<Value, NoError>] = []
+            func append(_ message: EngineRawMessage, active: Bool) {
+                guard visibility.isVisible(message.id.peerId), let file = message.file else { return }
+                let key = LoomMediaImages.key(message.id), id = "\(active ? "d" : "r")\(key)_\(file.fileId.id)"
                 messages[id] = message
                 let fields: [String: Value] = [
                     "id": .string(id), "fileName": file.fileName.map(Value.string) ?? .null, "size": .int(Int(file.size ?? 0)),
@@ -124,7 +99,7 @@ public final class DownloadResources: LoomBoundLibrary, LoomPageBackend, Message
                     "previewCount": .int(file.previewRepresentations.count), "copyProtected": .bool(message.isCopyProtected()),
                     "canForward": .bool(canForwardMessage(message, chatInteraction: self)), "canResume": .bool(lockdownFileRule(file) == .allow)
                 ]
-                let statuses = Signal<MediaResourceStatus?, NoError>.single(nil) |> then(chatMessageFileStatus(context: permissionContext, message: message, file: file) |> map(Optional.some))
+                let statuses = Signal<EngineMediaResourceStatus?, NoError>.single(nil) |> then(chatMessageFileStatus(context: permissionContext, messageId: message.id, file: file) |> map(Optional.some))
                 rows.append(statuses |> map { status -> Value in
                     let (name, progress): (String, Value) = switch status {
                     case .Local?: ("local", 0)
@@ -153,7 +128,9 @@ public final class DownloadResources: LoomBoundLibrary, LoomPageBackend, Message
         case .clearDownloads:
             _ = context.engine.clearRecentDownloads().start()
         case .deleteDownload(let id):
-            if let message = messages[id] { _ = context.engine.removeDownloadedFile(messageId: message.id).start() }
+            guard let message = messages[id], let file = message.file else { return true }
+            messageMediaFileCancelInteractiveFetch(context: context, messageId: message.id, file: file)
+            _ = context.engine.removeDownloadedFile(file).start()
         case .controlDownload(let id, let command):
             guard let message = messages[id], let file = message.file else { return true }
             switch command {
@@ -171,7 +148,7 @@ public final class DownloadResources: LoomBoundLibrary, LoomPageBackend, Message
         return true
     }
 
-    private var downloadEntries: Signal<([Message], [Message]), NoError> {
+    private var downloadEntries: Signal<([EngineRawMessage], [EngineRawMessage]), NoError> {
         let engine = permissionContext.engine
         guard let manager = accountFetchManager(for: permissionContext) as? FetchManagerImpl else { return .single(([], [])) }
         return combineLatest(manager.entriesSummary |> mapToSignal(engine.activeDownloadMessages), engine.recentDownloadMessages())
@@ -180,7 +157,7 @@ public final class DownloadResources: LoomBoundLibrary, LoomPageBackend, Message
             }
     }
 
-    private func bind(_ messages: [String: Message]) {
+    private func bind(_ messages: [String: EngineRawMessage]) {
         self.messages = messages
         var thumbs: [String: LoomMediaImages.Item] = [:]
         for message in messages.values {
@@ -201,9 +178,12 @@ public final class DownloadResources: LoomBoundLibrary, LoomPageBackend, Message
         case "forward":
             LoomScreens.present("share.modal", context: context, native: ["forward": [message]])
         case "goto":
-            let navigation = context.bindings.rootNavigation()
+            if let peer = message.peers[message.id.peerId], peer.isForumOrMonoForum, let threadId = message.threadId {
+                _ = (ForumUI.openTopic(threadId, peerId: message.id.peerId, context: context, messageId: message.id, animated: true, isMonoforum: peer.isMonoForum) |> take(1)).start()
+                return
+            }
             let target = ChatFocusTarget(messageId: message.id, string: nil)
-            if AppActions.perform(.chatFocusMessage, context, (message.id.peerId, target, false, true)) != true {
+            if AppActions.perform(.chatFocusMessage, context, (message.id.peerId, target, true, true)) != true {
                 context.openChat(.peer(message.id.peerId), focus: target)
             }
         case "open":

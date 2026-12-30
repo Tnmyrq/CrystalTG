@@ -7,7 +7,6 @@ import ColorPalette
 import SwiftSignalKit
 import LottiePlayer
 import TelegramCore
-import Postbox
 import InAppSettings
 import TelegramUtils
 import TelegramContext
@@ -89,6 +88,16 @@ public final class TextView_Interactions {
         setPresentation(f(presentation))
     }
 
+    func applyLink(_ url: String?, text: String, in range: Range<Int>, original: Updated_ChatTextInputState) {
+        update { current in
+            if let url {
+                return chatTextInputAddLinkAttribute(current, selectionRange: range, url: url, text: text, inheritedAnalyticsExclusion: original.hasExcludedAnalytics)
+            }
+            if original.string.utf8.elementsEqual(text.utf8) { return current.removing(.url, in: range) }
+            return chatTextInputReplaceSelectedText(current, selectionRange: range, text: .init(string: text), inheritedAnalyticsExclusion: original.hasExcludedAnalytics)
+        }
+    }
+
     fileprivate func setPresentation(_ presentation: Updated_ChatTextInputState) {
         let oldValue = self.presentation
         self.presentation = presentation
@@ -128,7 +137,7 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
     private func makeLoomSurface(nativeControl: (any LoomNativeControl)?, document: Document?, frame: NSRect, masksToBounds: Bool, images: LoomImageSource?) -> LoomView? {
         guard let document = document ?? Self.loomSurfaceDocument else { return nil }
         let editor = scrollView
-        let control = nativeControl ?? LoomPlatformInput(editor)
+        let control = nativeControl ?? LoomHostedControl(editor)
         var surfaceTheme = LoomTheme.light
         if images != nil { surfaceTheme.imageScale = System.backingScale }
         let surface = LoomView(document: document, theme: surfaceTheme, initialState: [
@@ -181,24 +190,6 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
     public func inputViewProcessPastepoard(_ pboard: PlatformPasteboard) -> Bool { interactions.processPaste?(pboard) ?? richInputControl?.pasteReaction(pboard) ?? false }
     public func inputViewCopyAttributedString(_ attributedString: NSAttributedString) -> Bool { interactions.processAttriburedCopy(attributedString) }
     public func inputViewResponderDidUpdate() { interactions.responderDidUpdate() }
-
-    public func applyInputTheme(_ palette: LoomTheme, fontSize: CGFloat? = nil) {
-        let base = theme.inputTheme
-        func resolve(_ token: String, _ fallback: PlatformColor) -> PlatformColor {
-            palette.colorOrNil(.token(token)).map { PlatformColor($0) } ?? fallback
-        }
-        let next = InputViewTheme(
-            quote: base.quote,
-            indicatorColor: resolve("fieldCaret", base.indicatorColor),
-            backgroundColor: resolve("fieldSurface", base.backgroundColor),
-            selectingColor: resolve("fieldSelection", base.selectingColor),
-            textColor: resolve("fieldText", base.textColor),
-            accentColor: resolve("fieldLink", base.accentColor),
-            grayTextColor: resolve("fieldPlaceholder", base.grayTextColor),
-            fontSize: fontSize ?? base.fontSize
-        )
-        if !inputTheme.isValueEqual(to: next) { inputTheme = next }
-    }
 
     public var inputTheme: InputViewTheme = theme.inputTheme {
         didSet {
@@ -254,7 +245,6 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
 
     private func refreshInputView() {
         refreshTextInputAttributes(self.view.textView, theme: inputTheme, spoilersRevealed: revealSpoilers)
-       // refreshChatTextInputTypingAttributes(self.view.textView, theme: inputTheme)
     }
     
     public func chatInputTextViewDidChangeSelection(dueToEditing: Bool) {
@@ -265,8 +255,6 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
 
     }
     
-    public func chatInputTextViewDidBeginEditing() {}
-    public func chatInputTextViewDidFinishEditing() {}
     public func chatInputTextView(shouldChangeTextIn _: NSRange, replacementText text: String) -> Bool { allowsInput(text) }
     public func inputTextCanTransform() -> Bool { interactions.canTransform }
     public func inputTextSimpleTransform() -> Bool { interactions.simpleTransform }
@@ -298,33 +286,10 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
             guard !item.isSeparator else { return ContextMenuItem.separator() }
             let row = ContextMenuItem(item.title, handler: item.action.map { action in { [weak self] in self?.view.performEditorAction(action) } }, state: item.isChecked == true ? .on : nil)
             row.templateImage = item.icon as? LoomImage
-            guard !item.children.isEmpty else { return row }
-            let menu = LoomMenuHost()
-            menu.items = item.children.map(row(_:))
-            row.documentSubmenu = menu
+            if !item.children.isEmpty { row.documentSubmenu = LoomMenuHost.menu(item.children.map(row(_:))) }
             return row
         }
-        func title(_ kind: PlatformTextCommand.Kind) -> String {
-            switch kind {
-            case let .correction(word): return word
-            case .ignoreSpelling: return L.richTextEditor.menuIgnoreSpelling
-            case .learnSpelling: return L.richTextEditor.menuLearnSpelling
-            case .cut: return L.richTextEditor.menuCut
-            case .copy: return L.richTextEditor.menuCopy
-            case .paste: return L.richTextEditor.menuPaste
-            case .selectAll: return L.richTextEditor.menuSelectAll
-            case .checkSpelling: return L.generalSettings.spellingCheckWhileTyping
-            }
-        }
-        let edits = commands.flatMap { command -> [ContextMenuItem] in
-            let row = ContextMenuItem(title(command.kind), handler: command.perform, state: command.kind == .checkSpelling(isOn: true) ? .on : nil)
-            switch command.kind {
-            case .ignoreSpelling, .checkSpelling: return [ContextMenuItem.separator(), row]
-            case .learnSpelling: return [row, ContextMenuItem.separator()]
-            default: return [row]
-            }
-        }
-        editor.showMenu(edits + items.flatMap { [ContextMenuItem.separator(), row($0)] }, event: event)
+        editor.showMenu(LoomMenuHost.editingItems(commands) + items.flatMap { [ContextMenuItem.separator(), row($0)] }, event: event)
         return true
     }
 
@@ -340,16 +305,11 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
         }
 
         let range = self.interactions.presentation.selectionRange
-        let textRange = NSMakeRange(range.lowerBound, range.upperBound - range.lowerBound)
-        guard textRange.length > 0 else { return }
+        guard !range.isEmpty else { return }
 
-        let selected = self.interactions.presentation.fragment(in: range)
-        let selectedText = selected.string
-        let selectedDraft = selected.textInputState()
-
+        let selectedDraft = self.interactions.presentation.fragment(in: range).textInputState()
         let inheritedAnalyticsExclusion = selectedDraft.hasExcludedAnalytics
-
-        let language = Translate.detectLanguage(for: selectedText)
+        let language = Translate.detectLanguage(for: selectedDraft.inputText)
 
         InputTextViewAppActions.showTranslateObserved(context, window, language, selectedDraft, analyticsContext: analyticsContext, onUse: { [weak self] translated in
             guard let self else { return }
@@ -358,7 +318,7 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
             defer { presentation.end() }
             let excludeResult = inheritedAnalyticsExclusion || currentOrigin.isExcluded || currentOrigin.scope?.isValid != true
             self.interactions.update { current in
-                return chatTextInputReplaceSelectedText(current, selectionRange: textRange.min..<textRange.max, text: translated.textInputState(), inheritedAnalyticsExclusion: excludeResult)
+                return chatTextInputReplaceSelectedText(current, selectionRange: range, text: translated.textInputState(), inheritedAnalyticsExclusion: excludeResult)
             }
         })
     }
@@ -369,20 +329,18 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
             return
         }
         publishInput()
+        let range = interactions.presentation.selectionRange
         switch reason {
         case let .attribute(attribute):
             self.interactions.update({ current in
                 return chatTextInputAddFormattingAttribute(current, style: attribute)
             })
         case .url:
-            let range = self.interactions.presentation.selectionRange
-            let textRange = NSMakeRange(range.lowerBound, range.upperBound - range.lowerBound)
-            guard textRange.min != textRange.max, let window = inputWindow else {
+            guard !range.isEmpty, let window = inputWindow else {
                 return
             }
-            
+
             let text = self.interactions.presentation.fragment(in: range)
-            let inheritedAnalyticsExclusion = text.hasExcludedAnalytics
             let link = text.attributes.compactMap { attribute -> (Int, String)? in
                 if case let .url(range, url) = attribute { return (range.lowerBound, url) }
                 return nil
@@ -400,24 +358,13 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
                       ],
                       onResult: { [weak self] result in
                           guard case let .record(fields) = result, let formattedText = fields["text"]?.asString else { return }
-                          let formattedUrl = fields["url"]?.asString
-                          self?.interactions.update { current in
-                              var current = current
-                              if let url = formattedUrl {
-                                  current = chatTextInputAddLinkAttribute(current, selectionRange: textRange.min ..< textRange.max, url: url, text: formattedText, inheritedAnalyticsExclusion: inheritedAnalyticsExclusion)
-                              } else {
-                                  current = chatTextInputClearFormattingAttributes(current, style: .url)
-                              }
-                              return current
-                          }
+                          self?.interactions.applyLink(fields["url"]?.asString, text: formattedText, in: range, original: text)
                       }
                   ) as? ModalPresentable else { return }
             LoomScreens.present(modal, for: window)
             
         case .date:
-            let range = self.interactions.presentation.selectionRange
-            let textRange = NSMakeRange(range.lowerBound, range.upperBound - range.lowerBound)
-            guard textRange.min != textRange.max, let window = inputWindow, let context = self.context else {
+            guard !range.isEmpty, let window = inputWindow, let context = self.context else {
                 return
             }
 
@@ -426,15 +373,11 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
                 return nil
             }.max { $0.0 < $1.0 }?.1
 
-            let defaultDate: Date
-            if let existingDate = existingDate {
-                defaultDate = Date(timeIntervalSince1970: TimeInterval(existingDate))
-            } else {
-                defaultDate = Date(timeIntervalSince1970: Date().timeIntervalSince1970 + 60 * 60)
-            }
+            let defaultDate = existingDate.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                ?? Date(timeIntervalSinceNow: 3600)
             presentDateSelector(context: context, window: window, defaultDate: defaultDate, request: .date(title: L.edit.postSuggestionDateTitle, doneTitle: L.modal.done), selectedAt: { [weak self] date, _ in
                 self?.interactions.update { current in
-                    return chatTextInputAddDateAttribute(current, selectionRange: textRange.min ..< textRange.max, date: Int32(date.timeIntervalSince1970))
+                    return chatTextInputAddDateAttribute(current, selectionRange: range, date: Int32(date.timeIntervalSince1970))
                 }
             })
         case .clear:
@@ -475,7 +418,7 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
     public let view: ChatInputTextView
     
     private var passNext: Bool = false
-    
+    private var correction: ChatTextInputState?
     private let presentationDisposable = MetaDisposable()
 
     public var interactions: TextView_Interactions {
@@ -496,8 +439,12 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
             guard let self, current != previous else { return }
             previous = current
             self.passNext = true
-            defer { self.passNext = false }
             self.updateInput(current: current, reason: .presentation)
+            self.passNext = false
+            if let next = self.correction.take(), !self.hasMarkedText {
+                let caret = max(0, next.inputText.utf16.count - self.view.attributedText.length + NSMaxRange(self.view.selectedRange))
+                self.set(ChatTextInputState(inputText: next.inputText, selectionRange: caret ..< caret, attributes: next.attributes))
+            }
         }))
     }
     
@@ -546,14 +493,15 @@ public final class InputEditingSession: ChatInputTextViewDelegate {
     }
     
     
-    public func set(_ input: ChatTextInputState) {
+    public func set(_ input: ChatTextInputState, correcting: Bool = false, startsHistory: Bool = false) {
         if passNext {
+            if correcting { correction = input }
             return
         }
-        let inputState = input.textInputState()
-        if self.interactions.presentation != inputState {
-            self.interactions.setPresentation(inputState)
-        }
+        let input = input.textInputState()
+        guard interactions.presentation != input else { return }
+        interactions.setPresentation(input)
+        if startsHistory, !inputView.isApplyingHistory { view.removeAllUndoActions() }
     }
     
     private enum InputUpdateReason {

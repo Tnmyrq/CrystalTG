@@ -8,7 +8,6 @@ import PlatformServices
 import HostedRows
 import InputTextView
 import LoomUI
-import Postbox
 import LoomCore; import Colors
 import TelegramContext
 import TelegramCore
@@ -78,6 +77,7 @@ final class ChatLoomDrawnSelectRow {
     }
 
     func toggleSelected(_ select: Bool, in point: NSPoint) {
+        if let message = target.item.message, !chatHistoryDragTakes(message, selecting: select) { return }
         if let album = target.item as? ChatCompactMediaItem, album.messages.count > 1 {
             album.select(at: local(windowPoint: point), selected: select)
         } else if let files = target.item as? ChatCompactGroupedAudioItem, files.messages.count > 1 {
@@ -96,27 +96,6 @@ extension ChatLoomDrawnTextSelection {
         layout.selectedRange.anchor = start.x > end.x ? range.max : range.min
         manager.add(range: range, layout: layout, copyHeader: header, stableId: stableId, index: index)
         changed()
-    }
-}
-
-extension ChatLoomHistoryListHost {
-    func selectionMessageIds(at row: Int) -> [MessageId] {
-        (model.optionalItem(at: row) as? ChatHistoryMessageRow)?.messages.map(\.id) ?? []
-    }
-
-    func selectionChatRow(at row: Int) -> ChatLoomDrawnSelectRow? {
-        guard let item = model.optionalItem(at: row), list.interaction.native != nil, let root = list.loomView,
-              let target = list.drawnTarget(for: item) else { return nil }
-        return ChatLoomDrawnSelectRow(target: target, root: root)
-    }
-
-    func selectionDrawnText(at row: Int) -> (sources: ChatTextSelectionSources, header: ChatSelectionCopyHeader?)? {
-        guard let item = model.optionalItem(at: row) else { return nil }
-        return list.selectionDrawnText(for: item)
-    }
-
-    func selectionHandle(_ event: PlatformInputEvent) -> Bool {
-        list.handleNative(event)
     }
 }
 

@@ -27,28 +27,6 @@ extension LoomEventKind {
     static let rightMouseUp = LoomEventKind.secondaryUp
 }
 
-final class HostEvent: LoomInputEvent {
-    let eventKind: LoomEventKind
-    let eventWindow: LoomHostWindow?
-    let eventPhase: LoomEventPhase = [], eventMomentum: LoomEventPhase = []
-    let eventModifiers: LoomModifierFlags
-    let rawScrollDelta: (x: Double, y: Double, count: Int) = (0, 0, 0)
-    let timestamp = 0.0
-    let locationInWindow: CGPoint
-    let eventNumber: Int, clickCount = 1
-    let deltaX: CGFloat = 0, deltaY: CGFloat = 0, scrollingDeltaX: CGFloat = 0, scrollingDeltaY: CGFloat = 0
-    let hasPreciseScrollingDeltas = false, isDirectionInvertedFromDevice = false, isARepeat = false
-    let magnification: CGFloat = 0, rotation: Float = 0
-    let keyCode: UInt16
-    let characters: String?
-    var charactersIgnoringModifiers: String? { characters }
-
-    init(_ kind: LoomEventKind, in window: TestWindow, at point: CGPoint = .zero, number: Int = 0, key: UInt16 = 0, characters: String? = nil, modifiers: LoomModifierFlags = []) {
-        (eventKind, eventWindow, locationInWindow, eventNumber) = (kind, window, point, number)
-        (keyCode, self.characters, eventModifiers) = (key, characters, modifiers)
-    }
-}
-
 extension LoomCompilation {
     static func useInProcessCompiler() { useCompiler { _ in nil } }
 }
@@ -78,39 +56,10 @@ func mountTestView(_ view: LoomView, windows: inout [TestWindow]) -> LoomView {
     return view
 }
 
-func makeButtonTestView(_ source: String, windows: inout [TestWindow], size: CGSize = CGSize(width: 240, height: 120),
-                        theme: LoomTheme = .light, prelude: String? = LoomPrelude.telegram) throws -> LoomView {
-    let document = try LoomCompiler.compile(source, prelude: prelude)
-    let view = LoomView(document: try Document(data: document.encoded()), theme: theme, frame: CGRect(origin: .zero, size: size))
-    return mountTestView(view, windows: &windows)
-}
-
 func sendClick(_ view: LoomView, _ point: CGPoint) { view.click(at: point) }
 
-class WindowTestCase: XCTestCase {
-    var windows: [TestWindow] = []
-
+extension WindowTestCase {
     func mountWindow(_ view: LoomView) { windows.append(makeTestWindow(showing: view)) }
-
-    func closeLastTestWindow() { closeTestWindow(windows.removeLast()) }
-
-    func closeTestWindows(detach: Bool = false) {
-        windows.forEach { closeTestWindow($0, detach: detach) }
-        windows = []
-    }
-
-    override func tearDown() {
-        closeTestWindows()
-        super.tearDown()
-    }
-}
-
-extension XCTestCase {
-    func element(_ view: LoomView, _ match: (Element) -> Bool) -> Element? {
-        var found: Element?
-        view.runtime.root.forEachDescendant { if found == nil, match($0) { found = $0 } }
-        return found
-    }
 }
 
 extension MenuPresenterTests {

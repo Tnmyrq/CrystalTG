@@ -205,11 +205,8 @@ public final class SVideoController {
 
     public func play(_ startTime: TimeInterval? = nil) {
         activateMediaControls()
-        if let startTime, startTime > 0 {
-            view.mediaPlayer.seek(startTime, play: true)
-        } else {
-            view.mediaPlayer.play()
-        }
+        if let startTime, startTime > 0 { view.mediaPlayer.seek(startTime, play: true) }
+        else { view.mediaPlayer.play() }
         isPaused = false
         frameStepTimestamp = nil
         view.hideFrameStepOverlay()
@@ -318,17 +315,12 @@ public final class SVideoController {
         }, with: self, for: .T, priority: .supreme, modifierFlags: [.command])
         #endif
 
-        SVideoController.setPlaybackKeyHandlers(on: window, with: self) { [weak self] forward in
-            self?.stepFrame(forward: forward)
-        }
-    }
-
-    static func setPlaybackKeyHandlers(on window: HandlerWindow, with owner: AnyObject, stepFrame: @escaping (Bool) -> Void) {
         for (key, forward) in [(KeyboardKey.Comma, false), (.Period, true)] {
-            window.setGalleryKeyHandler({ _ in
-                stepFrame(forward)
-                return .invoked
-            }, with: owner, for: key, priority: .modal)
+            window.setGalleryKeyHandler({ [weak self] _ in self?.stepFrame(forward: forward); return .invoked }, with: self, for: key, priority: .modal)
+        }
+        guard !isControlsLimited else { return }
+        for (key, step) in [(KeyboardKey.Minus, -1), (.Equal, 1)] {
+            window.setGalleryKeyHandler({ [weak self] _ in self?.sendControls("stepRate", .int(step)); return .invoked }, with: self, for: key, priority: .modal, modifierFlags: [.command, .option])
         }
     }
 
@@ -355,18 +347,16 @@ public final class SVideoController {
         let context = self.context
         var advance: ((Message) -> Void)?
         let arguments = SVideoAdsArguments(removeAd: { [weak self] current, all, intime in
-            guard let window = self?.window else { return }
             guard intime else { advance?(current); return }
+            guard let window = self?.window else { return }
             if context.isPremium {
-                if all {
-                    _ = context.engine.accountData.updateAdMessagesEnabled(enabled: false).startStandalone()
-                    self?.view.set(adMessage: nil, arguments: nil)
-                }
-                LoomAppUI.toast(L.chat.disableAdTooltip, for: window)
+                let request = all ? context.engine.accountData.updateAdMessagesEnabled(enabled: false) : .complete()
+                _ = (request |> deliverOnMainQueue).startStandalone(error: { _ in LoomAppUI.info(L.unscoped.unknownError, for: window) }, completed: { LoomAppUI.toast(L.chat.disableAdTooltip, for: window) })
+                if all { self?.view.set(adMessage: nil, arguments: nil) }
             } else {
                 context.showPremium(.no_ads, features: true, in: window)
             }
-        }, maybeNext: { advance?($0) }, markAsSeen: { [weak self] current in
+        }, markAsSeen: { [weak self] current in
             if let adAttribute = current.adAttribute { self?.adContext?.markAsSeen(opaqueId: adAttribute.opaqueId) }
         }, invoke: { [weak self] current in
             if let adAttribute = current.adAttribute {
@@ -416,21 +406,14 @@ public final class SVideoController {
         view.isControlsLimited = isControlsLimited
         view.isStreamable = reference.media.isStreamable
 
-        let statusValue = Atomic<MediaPlayerStatus?>(value: nil)
         let duration = Double(reference.media.duration ?? 0)
         statusDisposable.set((playerStatus.get() |> deliverOnMainQueue).start(next: { [weak self] status in
-            let status = status.withUpdatedDuration(status.duration != 0 ? status.duration : duration)
-            switch status.status {
-            case .playing, .buffering(_, true):
-                self?.displayAwake.hold(true)
-            case .paused, .buffering(_, false):
-                self?.displayAwake.hold(false)
-            }
-            _ = statusValue.swap(status)
-            self?.view.status = status
-            if self?.mediaControlsActive == true {
-                self?.mediaControls.setupNowPlaying(videoTitle: L.chat.listVideo, status: status)
-            }
+            guard let self else { return }
+            var status = status
+            if status.duration == 0 { status.duration = duration }
+            displayAwake.hold(status.isPlayRequested)
+            view.status = status
+            if mediaControlsActive { mediaControls.setupNowPlaying(videoTitle: L.chat.listVideo, status: status) }
         }))
 
         bufferingDisposable.set((playerBufferingStatus.get() |> deliverOnMainQueue).start(next: { [weak self] in
@@ -441,14 +424,13 @@ public final class SVideoController {
             guard let self else { return }
             let live = (Platform.current.input.pressedMouseButtons & (1 << 0)) != 0 && self.view.mouseDownIncontrols
             if let result {
-                self.view.showScrubblerPreviewIfNeeded(live: live)
                 self.view.setCurrentScrubblingState(result, live: live)
             } else {
                 self.view.hideScrubblerPreviewIfNeeded(live: live)
             }
         })
 
-        var paused: Bool? = nil
+        var paused = false
         view.interactions = SVideoInteractions(playOrPause: { [weak self] in
             self?.playOrPause()
         }, rewind: { [weak self] timestamp in
@@ -473,21 +455,18 @@ public final class SVideoController {
         }, volume: { [weak self] value in
             self?.mediaPlayer.setVolume(value)
             FastSettings.setVolumeRate(value)
-            self?.view.status = statusValue.modify { $0?.withUpdatedVolume(value) }
+            self?.view.status?.volume = value
         }, toggleFullScreen: { [weak self] in self?.toggleFullScreen() },
            togglePictureInPicture: { [weak self] in self?.togglePictureInPicture() },
-           closePictureInPicture: { closePipVideo() },
            setBaseRate: { [weak self] in self?.setBaseRate($0) },
            pause: { [weak self] in
-               if self?.isPaused == false {
-                   self?.pause()
-                   paused = true
-               }
+               guard self?.isPaused == false else { return }
+               self?.pause()
+               paused = true
            }, play: { [weak self] in
-               if paused == true {
-                   self?.play()
-                   paused = nil
-               }
+               guard paused else { return }
+               self?.play()
+               paused = false
            }, controlsIdle: { [weak self] in
                if let self { self.view.send("controlsIdle", self.pointerFacts()) }
            }, hideCursor: { [weak self] in self?.hideCursorIfAllowed() })
@@ -499,12 +478,9 @@ public final class SVideoController {
             mediaPlaybackStateDisposable.set(throttled.startStrict(next: { status in
                 let state: MediaPlaybackStoredState?
                 switch galleryPlaybackStoredPosition(timestamp: status.timestamp, duration: status.duration, isPlaying: status.status == .playing) {
-                case .keep:
-                    return
-                case .clear:
-                    state = nil
-                case let .save(timestamp):
-                    state = MediaPlaybackStoredState(timestamp: timestamp)
+                case .keep: return
+                case .clear: state = nil
+                case let .save(timestamp): state = MediaPlaybackStoredState(timestamp: timestamp)
                 }
                 _ = updateMediaPlaybackStoredStateInteractively(engine: TelegramEngine(account: account), messageId: message.id, state: state).startStandalone()
             }))
@@ -513,7 +489,7 @@ public final class SVideoController {
 
     public func togglePictureInPicture() {
         guard let function = togglePictureInPictureImpl else { return }
-        let panel = pictureInPicture ? nil : Platform.current.application.makeAuxiliaryWindow(.media, contentRect: .zero, title: "")
+        let panel = pictureInPicture ? nil : Platform.current.application.makeAuxiliaryWindow(.media, contentRect: .zero, title: localizedString("VoiceOver.Common.PictureInPicture"))
         guard pictureInPicture || panel != nil else { return }
         if fullScreenRestoreState != nil { toggleFullScreen() }
         pictureInPicture.toggle()

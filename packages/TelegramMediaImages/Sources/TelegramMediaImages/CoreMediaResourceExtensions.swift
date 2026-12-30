@@ -1,6 +1,5 @@
 import Foundation
 import TelegramCore
-import Postbox
 import TelegramTheme
 import TelegramMediaResources
 
@@ -16,39 +15,13 @@ public extension TelegramMediaFile {
     }
 }
 
-public func mediaResource(from media:Media?) -> TelegramMediaResource? {
+public func mediaResource(from media:EngineRawMedia?) -> TelegramMediaResource? {
     if let media = media as? TelegramMediaFile {
         return media.resource
     } else if let media = media as? TelegramMediaImage {
         return largestImageRepresentation(media.representations)?.resource
     }
     return nil
-}
-
-public func mediaResourceMIMEType(from media:Media?) -> String? {
-    if let media = media as? TelegramMediaFile {
-        return media.mimeType
-    } else if media is TelegramMediaImage {
-        return "image/jpeg"
-    }
-    return nil
-}
-
-private let mediaResourceNameDateFormatterLock = NSLock()
-private let mediaResourceNameDateFormatter = fileNameDateFormatter("yyyy-MM-dd HH:mm:ss")
-
-public func mediaResourceName(from media:Media?, ext:String?) -> String {
-    if let media = media as? TelegramMediaFile, let fileName = media.fileName {
-        return fileName
-    }
-    mediaResourceNameDateFormatterLock.lock()
-    let timestamp = mediaResourceNameDateFormatter.string(from: Date())
-    mediaResourceNameDateFormatterLock.unlock()
-    let resolvedExt = ext ?? "file"
-    if media is TelegramMediaImage {
-        return "IMAGE " + timestamp + "." + resolvedExt
-    }
-    return "FILE " + timestamp + "." + resolvedExt
 }
 
 public protocol LocalMediaBoxResource: TelegramMediaResource {}

@@ -1,7 +1,6 @@
 import Foundation
 import PlatformServices
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import InAppSettings
 import Strings
@@ -23,7 +22,7 @@ private func customEmojiAltText(_ file: TelegramMediaFile) -> String? {
     return nil
 }
 
-final class LoomAnimatedClueLayer: LoomLayerProvider {
+final class LoomAnimatedClueLayer: LoomSlotLayer {
     private let content = SimpleLayer()
     var nativeContent: LoomHostLayer { content }
     private let account: Account
@@ -47,7 +46,7 @@ final class LoomAnimatedClueLayer: LoomLayerProvider {
         sticker?.isPlayable = playable && !isLite(.emoji)
     }
 
-    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
+    func updateSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {
         guard self.size != size, size.width > 0, size.height > 0 else { return }
         self.size = size
         sticker?.removeFromSuperlayer()
@@ -133,7 +132,7 @@ public final class InputSwapSuggestionsPanel {
         }
         guard let screen, draftIsCurrent() else { return }
 
-        let runtime = LoomRuntime(document: screen.view.runtime.document, lazy: true, trust: screen.trust)
+        let runtime = LoomRule(document: screen.view.pageDocument, trust: screen.trust)
         guard runtime.handle("beginReplacement", [.int(query.location), .int(query.length), .bool(allowed)]) else { return }
         while case let .record(step)? = runtime.value(of: "replacementRun") {
             if case let .int(location)? = step["next"] {
@@ -210,7 +209,7 @@ public final class InputSwapSuggestionsPanel {
         let anchor = anchorView.rect(rect, toHost: relativeView)
         let visible = NSPointInRect(NSPoint(x: rect.midX, y: rect.midY), inputView.view.shownRect)
         screen.view.frame = relativeView.bounds
-        screen.view.runtime.handle("place", [
+        screen.view.dispatch("place", [
             .double(Double(anchor.midX)), .double(Double(anchor.minY)), .double(Double(relativeView.frame.width)),
             .bool(visible), .bool(animated), .bool(first), nextRows,
         ])
@@ -230,29 +229,25 @@ public final class InputSwapSuggestionsPanel {
 private let emojiSwapQueue = Queue(name: "EmojiSwapSuggestions", qos: .utility)
 
 private extension TelegramEngine {
-    func emojiSwapCandidates(_ query: String) -> Signal<([StickerPackItem], [StickerPackItem], RecentUsedEmoji), NoError> {
-        let installed = account.postbox.transaction { transaction in
-            transaction.searchItemCollection(namespace: Namespaces.ItemCollection.CloudEmojiPacks, query: .exact(ValueBoxKey(query)))
-                .compactMap { $0 as? StickerPackItem }
-        }
+    func emojiSwapCandidates(_ installed: Signal<[StickerPackItem], NoError>) -> Signal<([StickerPackItem], [StickerPackItem], RecentUsedEmoji), NoError> {
         let featured = account.viewTracker.featuredEmojiPacks() |> map { $0.flatMap(\.topItems) }
         return combineLatest(queue: emojiSwapQueue, installed, featured, recentUsedEmoji(postbox: account.postbox))
     }
 }
 
-private func swapIdentity(_ id: MediaId) -> Value {
+private func swapIdentity(_ id: EngineMedia.Id) -> Value {
     .string("\(id.namespace):\(id.id)")
 }
 
-public func InputSwapSuggestionsPanelItems(_ query: String, peerId: PeerId, context: any AccountContextProtocol, ignorePremium: Bool = false) -> Signal<[TelegramMediaFile], NoError> {
+public func InputSwapSuggestionsPanelItems(_ query: String, peerId: EnginePeer.Id, context: any AccountContextProtocol, installedEmoji: (String) -> Signal<[StickerPackItem], NoError>, ignorePremium: Bool = false) -> Signal<[TelegramMediaFile], NoError> {
     guard let source = LoomScreenRegistry.entry("input.swap.suggestions")?.source,
           let document = try? source.bundledDocument() else { return .single([]) }
-    let runtime = LoomRuntime(document: document, lazy: true, trust: .app)
-    runtime.handle("eligibility", [.bool(ignorePremium), .bool(peerId == context.peerId), .bool(context.isPremium), .bool(FastSettings.suggestSwapEmoji)])
-    guard runtime.value(of: "permitted")?.isTruthy == true else { return .single([]) }
+    let runtime = LoomRule(document: document, trust: .app)
+    let eligibility: [Value] = [.bool(ignorePremium), .bool(peerId == context.peerId), .bool(context.isPremium), .bool(FastSettings.suggestSwapEmoji)]
+    guard runtime.run("eligibility", eligibility, reading: "permitted")?.isTruthy == true else { return .single([]) }
 
     let query = query.emojiUnmodified
-    return context.engine.emojiSwapCandidates(query) |> map { installed, featured, recent in
+    return context.engine.emojiSwapCandidates(installedEmoji(query)) |> map { installed, featured, recent in
         let local = installed.map { swapIdentity($0.file.fileId) }
         let other: [Value] = featured.map { item in
             .record([
@@ -260,8 +255,8 @@ public func InputSwapSuggestionsPanelItems(_ query: String, peerId: PeerId, cont
                 "alt": customEmojiAltText(item.file._parse()).map(Value.string) ?? .null,
             ])
         }
-        runtime.handle("rank", [.list(local), .list(other), .list(recent.animated.map(swapIdentity)), .string(query)])
-        guard case let .list(indices)? = runtime.value(of: "ranked") else { return [] }
+        let candidates: [Value] = [.list(local), .list(other), .list(recent.animated.map(swapIdentity)), .string(query)]
+        guard case let .list(indices)? = runtime.run("rank", candidates, reading: "ranked") else { return [] }
         let items = installed + featured
         return indices.compactMap { position in
             guard case let .int(index) = position, items.indices.contains(index) else { return nil }

@@ -3,7 +3,6 @@ import InlineStickerLayer
 import InputDataUI
 import LoomCore
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -13,7 +12,7 @@ import TelegramTheme
 import TelegramUtils
 import PlatformServices; import FoundationUtils; import Colors
 
-final class QuickPreviewImageLayer: LoomHostedArtwork {
+final class QuickPreviewImageLayer: LoomSlotArtwork {
     private let image = LoomImageLoad()
     private var load: (LoomImageLoad, CGSize, CGFloat) -> Void
     private var renderedSize: CGSize?
@@ -33,7 +32,7 @@ final class QuickPreviewImageLayer: LoomHostedArtwork {
         image.didDisplay = { [weak host = host] image in if let host { LoomScopedImageCache.noteDisplayed(image, in: host) } }
     }
 
-    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
+    override func arrangeSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, theme: LoomTheme) {
         guard size.width > 0, size.height > 0, size != renderedSize || scale != renderedScale else { return }
         renderedSize = size
         renderedScale = scale
@@ -41,7 +40,7 @@ final class QuickPreviewImageLayer: LoomHostedArtwork {
     }
 }
 
-final class QuickPreviewVideoLayer: LoomHostedArtwork {
+final class QuickPreviewVideoLayer: LoomSlotArtwork {
     private let surface = MediaPlayerSurface()
     private let player: MediaPlayer
 
@@ -53,7 +52,7 @@ final class QuickPreviewVideoLayer: LoomHostedArtwork {
         player.play()
     }
 
-    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
+    override func arrangeSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, theme: LoomTheme) {
         surface.bounds = CGRect(origin: .zero, size: size)
     }
 }
@@ -268,15 +267,15 @@ public enum QuickPreviewPlayback {
 
     private static func animationSource(_ reference: FileMediaReference, context: any AccountContextProtocol) -> QuickPreviewAnimationLayer.Load {
         let file = reference.media
-        let data: Signal<MediaResourceData, NoError>
+        let data: Signal<EngineMediaResource.ResourceData, NoError>
         if let resource = file.resource as? LocalBundleResource {
-            data = LocalBundleResources.data(name: resource.name, ext: resource.ext)
+            data = LocalBundleResources.data(name: resource.name, ext: resource.ext) |> map { EngineMediaResource.ResourceData($0) }
         } else {
-            data = context.account.postbox.mediaBox.resourceData(file.resource, attemptSynchronously: true)
+            data = context.engine.resources.data(resource: EngineMediaResource(file.resource), attemptSynchronously: true)
         }
         return { size, scale, textColor in
             data |> map { resourceData -> LottieAnimation? in
-                guard resourceData.complete, let bytes = resourceData.read() else { return nil }
+                guard resourceData.isComplete, let bytes = resourceData.read() else { return nil }
                 let format: LottieAnimationType = file.isWebm ? .webm : file.mimeType == "image/webp" ? .webp : .lottie
                 guard let source = file.isWebm ? resourceData.storagePath.data(using: .utf8) : bytes else { return nil }
                 let colors: [LottieColor] = file.isCustomTemplateEmoji ? [.init(keyPath: "", color: textColor)] : []
@@ -287,7 +286,7 @@ public enum QuickPreviewPlayback {
 
     static func effectSource(_ file: TelegramMediaFile, context: any AccountContextProtocol) -> QuickPreviewAnimationLayer.Load? {
         guard let effect = file.premiumEffect else { return nil }
-        let data = context.account.postbox.mediaBox.resourceData(effect.resource) |> filter { $0.complete } |> take(1)
+        let data = context.engine.resources.data(resource: EngineMediaResource(effect.resource)) |> filter { $0.isComplete } |> take(1)
         return { size, scale, _ in
             let key = LottieAnimationEntryKey(key: .bundle("_premium_\(file.fileId)"), size: size, backingScale: scale)
             return data |> map { resource in
@@ -297,7 +296,7 @@ public enum QuickPreviewPlayback {
     }
 }
 
-final class QuickPreviewAnimationLayer: LoomHostedArtwork {
+final class QuickPreviewAnimationLayer: LoomSlotArtwork {
     typealias Load = (CGSize, Int, PlatformColor) -> Signal<LottieAnimation?, NoError>
 
     private let subscription = MetaDisposable()
@@ -319,7 +318,7 @@ final class QuickPreviewAnimationLayer: LoomHostedArtwork {
         size = .zero
     }
 
-    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
+    override func arrangeSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, theme: LoomTheme) {
         let scale = scale.animationScale
         let tint = PlatformColor(theme.color(nil, default: "text"))
         guard size.width > 0, size.height > 0, size != self.size || scale != self.scale || tint != self.textColor else { return }

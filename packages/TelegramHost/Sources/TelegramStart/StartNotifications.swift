@@ -4,7 +4,6 @@ import InputDataUI
 import Localization
 import NotificationsCore
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -24,12 +23,12 @@ final class StartNotifications {
                                     requestsAttention: { requestsAttention.with { $0 } }, open: { [weak window, unowned shared] userInfo in
             showWindow()
             guard let (id, action) = NotificationOpening.launch(userInfo), accounts.state?.accounts.contains(where: { $0.0 == id }) == true else { return }
+            NotificationNavigation.uncoverChats()
             if let window, let context = StartContext.current, context.account.id == id {
                 LoomModals.dismissAll(in: window)
                 NotificationNavigation.perform(action, in: context)
             } else {
-                LoomModals.closeAll(in: window)
-                shared.switchToAccount(id: id, action: action)
+                LoomModals.closeAll(in: window) { shared.switchToAccount(id: id, action: action) }
             }
         })
         host.isLocked = { [lock = shared.lock] in lock.refusesChanges }

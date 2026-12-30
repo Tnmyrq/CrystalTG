@@ -3,14 +3,8 @@ import Foundation
 import LoomCore; import LoomUI; import PlatformServices; import LoomSignalBridge; import Colors
 @testable import ChatUI
 
-final class ChatMessageAccessibilityTests: XCTestCase {
+final class ChatMessageAccessibilityTests: ChatEnglishUITestCase {
     private let timestamp: Int32 = 1_791_626_400
-
-    override func setUp() {
-        super.setUp()
-        UITestBootstrap.install()
-        applyMacEnglishStrings()
-    }
 
     private var date: String {
         let formatter = DateFormatter()
@@ -18,20 +12,6 @@ final class ChatMessageAccessibilityTests: XCTestCase {
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
         return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
-    }
-
-    private var minuteAndFiveSeconds: String {
-        #if canImport(AppKit)
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = SystemLanguage.formats
-        let formatter = DateComponentsFormatter()
-        formatter.calendar = calendar
-        formatter.allowedUnits = [.minute, .second]
-        formatter.unitsStyle = .full
-        return formatter.string(from: 65) ?? ""
-        #else
-        return Duration.seconds(65).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide).locale(SystemLanguage.formats))
-        #endif
     }
 
     private func make(_ kind: ChatMessageAccessibility.Kind, incoming: Bool = true, author: String? = "Bob", group: Bool = false, caption: String? = nil, status: ChatMessageAccessibility.Status = .none, reply: ChatMessageAccessibility.Reply? = nil, forward: ChatMessageAccessibility.Forward? = nil, selected: Bool? = nil) -> ChatMessageAccessibility.Spoken {
@@ -43,6 +23,7 @@ final class ChatMessageAccessibilityTests: XCTestCase {
         XCTAssertEqual(message.label, "Bob")
         XCTAssertEqual(message.value, "Hello\n\(date)")
         XCTAssertNil(message.help)
+        XCTAssertEqual(make(.text("Winner: \u{FFFC}")).value, "Winner: Spoiler\n\(date)")
     }
 
     func testOutgoingStatusAndScheduledDate() {
@@ -55,7 +36,7 @@ final class ChatMessageAccessibilityTests: XCTestCase {
     func testVoiceMessageReadsDurationPlayStateAndHint() {
         let message = make(.voice(duration: 65), incoming: false, status: .sent(read: true, played: false))
         XCTAssertEqual(message.label, "Your voice message")
-        XCTAssertEqual(message.value, "Duration: \(minuteAndFiveSeconds)\n\(date)\nSeen by recipient, Not played by recipient")
+        XCTAssertEqual(message.value, "Duration: 1 minute, 5 seconds\n\(date)\nSeen by recipient, Not played by recipient")
         XCTAssertEqual(message.help, "Press to play")
     }
 

@@ -1,8 +1,12 @@
 import TelegramCore
 import SwiftSignalKit
-import Postbox
 import Foundation
 import InAppSettings
+
+public enum ReactionHooks {
+    public typealias Collections = (items: () -> [EngineItemCollectionId: [StickerPackItem]], packs: [StickerPackCollectionInfo], lists: [(Int32, [EngineCodableEntry])])
+    public static var collections: (TelegramEngine, [Int32], Int) -> Signal<Collections, NoError> = { _, _, _ in .single(({ [:] }, [], [])) }
+}
 
 public final class Reactions {
 
@@ -12,7 +16,7 @@ public final class Reactions {
     private let state: Promise<AvailableReactions?> = Promise()
     private let messageEffectsState: Promise<AvailableMessageEffects?> = Promise()
     private let messageEffectsDisposable = MetaDisposable()
-    private let reactable = DisposableDict<MessageId>()
+    private let reactable = DisposableDict<EngineMessage.Id>()
     
     public struct Interactive {
         fileprivate let createdAt: TimeInterval
@@ -24,12 +28,12 @@ public final class Reactions {
         public let rect: NSRect?
     }
     
-    public var checkStarsAmount:((Int, PeerId)->Signal<(Bool, Bool), NoError>)?
-    public var failStarsAmount:((Int, MessageId)->Void)?
+    public var checkStarsAmount:((Int, EnginePeer.Id)->Signal<(Bool, Bool), NoError>)?
+    public var failStarsAmount:((Int, EngineMessage.Id)->Void)?
     public var successStarsAmount:((StarsAmount)->Void)?
     public var starsDisabled:(()->Void)?
     
-    public var sentStarReactions: ((MessageId, Int)->Void)? = nil
+    public var sentStarReactions: ((EngineMessage.Id, Int)->Void)? = nil
     
     public var forceSendStarReactions: (()->Void)? = nil
 
@@ -46,16 +50,15 @@ public final class Reactions {
     }
 
     private var _availableMessageEffects: AvailableMessageEffects?
-    public func emojiCollections(count: Int) -> Signal<ItemCollectionsView, NoError> {
-        collections([Namespaces.OrderedItemList.CloudRecentReactions, Namespaces.OrderedItemList.CloudTopReactions, Namespaces.OrderedItemList.CloudDefaultTagReactions], count: count)
+    public func emojiCollections(count: Int, status: Bool = false) -> Signal<ReactionHooks.Collections, NoError> {
+        let lists = status
+            ? [Namespaces.OrderedItemList.CloudFeaturedStatusEmoji, Namespaces.OrderedItemList.CloudRecentStatusEmoji, Namespaces.OrderedItemList.CloudUniqueStarGifts]
+            : [Namespaces.OrderedItemList.CloudRecentReactions, Namespaces.OrderedItemList.CloudTopReactions, Namespaces.OrderedItemList.CloudDefaultTagReactions]
+        return ReactionHooks.collections(engine, lists, count)
     }
 
-    public func statusCollections(count: Int) -> Signal<ItemCollectionsView, NoError> {
-        collections([Namespaces.OrderedItemList.CloudFeaturedStatusEmoji, Namespaces.OrderedItemList.CloudRecentStatusEmoji, Namespaces.OrderedItemList.CloudUniqueStarGifts], count: count)
-    }
-
-    private func collections(_ lists: [Int32], count: Int) -> Signal<ItemCollectionsView, NoError> {
-        engine.account.postbox.itemCollectionsView(orderedItemListCollectionIds: lists, namespaces: [Namespaces.ItemCollection.CloudEmojiPacks], aroundIndex: nil, count: count)
+    public static func recentItems(_ list: (Int32, [EngineCodableEntry])?) -> [RecentReactionItem] {
+        list?.1.compactMap { $0.get(RecentReactionItem.self) } ?? []
     }
 
     public var availableMessageEffects: AvailableMessageEffects? {
@@ -69,14 +72,14 @@ public final class Reactions {
     }
 
     private struct InteractiveKey: Hashable {
-        let messageId: MessageId
+        let messageId: EngineMessage.Id
         let reaction: MessageReaction.Reaction
     }
 
     private let pendingInteractive = Atomic<[InteractiveKey: Interactive]>(value: [:])
     private let interactiveLifetime: TimeInterval = 30
 
-    private func recordInteractive(_ messageId: MessageId, reaction: MessageReaction.Reaction, fromRect: NSRect?, isLarge: Bool) {
+    private func recordInteractive(_ messageId: EngineMessage.Id, reaction: MessageReaction.Reaction, fromRect: NSRect?, isLarge: Bool) {
         let key = InteractiveKey(messageId: messageId, reaction: reaction)
         let now = ProcessInfo.processInfo.systemUptime
         _ = pendingInteractive.modify { pending in
@@ -86,7 +89,7 @@ public final class Reactions {
         }
     }
 
-    public func takeInteractive(_ messageId: MessageId, reaction: MessageReaction.Reaction) -> Interactive? {
+    public func takeInteractive(_ messageId: EngineMessage.Id, reaction: MessageReaction.Reaction) -> Interactive? {
         let key = InteractiveKey(messageId: messageId, reaction: reaction)
         var interactive: Interactive?
         _ = pendingInteractive.modify { pending in
@@ -150,7 +153,7 @@ public final class Reactions {
         messageEffectsState.set(((engine.stickers.availableMessageEffects() |> then(.complete() |> suspendAwareDelay(1 * 60 * 60, queue: .concurrentDefaultQueue()))) |> restart) |> distinctUntilChanged)
     }
     
-    public func react(_ messageId: MessageId, reaction: MessageReaction.Reaction, values: [UpdateMessageReaction], fromRect: NSRect? = nil, storeAsRecentlyUsed: Bool = false, isLarge: Bool = false) {
+    public func react(_ messageId: EngineMessage.Id, reaction: MessageReaction.Reaction, values: [UpdateMessageReaction], fromRect: NSRect? = nil, storeAsRecentlyUsed: Bool = false, isLarge: Bool = false) {
         if values.contains(where: { $0.reaction == reaction }) {
             recordInteractive(messageId, reaction: reaction, fromRect: fromRect, isLarge: isLarge)
         } else {
@@ -159,7 +162,7 @@ public final class Reactions {
         reactable.set(updateMessageReactionsInteractively(account: self.engine.account, messageIds: [messageId], reactions: values, isLarge: isLarge, storeAsRecentlyUsed: storeAsRecentlyUsed).start(), forKey: messageId)
     }
     
-    public func sendStarsReaction(_ messageId: MessageId, count: Int, privacy: TelegramPaidReactionPrivacy = .default, fromRect: NSRect? = nil) {
+    public func sendStarsReaction(_ messageId: EngineMessage.Id, count: Int, privacy: TelegramPaidReactionPrivacy = .default, fromRect: NSRect? = nil) {
         if let signal = checkStarsAmount?(count, messageId.peerId) {
             _ = signal.start(next: { [weak self] value, starsAllowed in
                 if value && starsAllowed {
@@ -182,20 +185,20 @@ public final class Reactions {
         _ = self.engine.stickers.updateQuickReaction(reaction: value).start()
     }
     
-    public func setStatus(_ file: TelegramMediaFile, peer: Peer, timestamp: Int32, timeout: Int32?, fromRect: NSRect?, handleInteractive: Bool = true, starGift: StarGift.UniqueGift? = nil) {
+    public func setStatus(_ file: TelegramMediaFile, peer: EngineRawPeer, timestamp: Int32, timeout: Int32?, fromRect: NSRect?, handleInteractive: Bool = true, starGift: StarGift.UniqueGift? = nil) -> Signal<Never, Void> {
         let emojiStatus: PeerEmojiStatus?
         if let channel = peer as? TelegramChannel {
             emojiStatus = channel.emojiStatus
         } else if let user = peer as? TelegramUser, user.id == self.engine.account.peerId {
             emojiStatus = user.emojiStatus
         } else {
-            return
+            return .complete()
         }
 
         let expiryDate: Int32?
         if let timeout, timeout != 0 {
             guard timeout > 0, let date = Int32(exactly: Int64(timestamp) + Int64(timeout)) else {
-                return
+                return .complete()
             }
             expiryDate = date
         } else {
@@ -218,14 +221,10 @@ public final class Reactions {
         let shouldClear = isClearItem || isSameStatus
 
         if let channel = peer as? TelegramChannel {
-            if shouldClear {
-                _ = engine.peers.updatePeerEmojiStatus(peerId: channel.id, fileId: nil, expirationDate: nil).start()
-            } else if let starGift {
-                _ = engine.peers.updatePeerStarGiftStatus(peerId: channel.id, starGift: starGift, expirationDate: expiryDate).start()
-            } else {
-                _ = engine.peers.updatePeerEmojiStatus(peerId: channel.id, fileId: file.fileId.id, expirationDate: expiryDate).start()
+            if let starGift, !shouldClear {
+                return engine.peers.updatePeerStarGiftStatus(peerId: channel.id, starGift: starGift, expirationDate: expiryDate) |> mapError { _ in }
             }
-            return
+            return engine.peers.updatePeerEmojiStatus(peerId: channel.id, fileId: shouldClear ? nil : file.fileId.id, expirationDate: shouldClear ? nil : expiryDate) |> mapError { _ in }
         }
 
         if handleInteractive {
@@ -239,19 +238,15 @@ public final class Reactions {
                 _ = _interactiveStatus.swap(.init(fileId: file.fileId.id, rect: fromRect))
             }
         }
-        if shouldClear {
-            _ = engine.accountData.setEmojiStatus(file: nil, expirationDate: nil).start()
-        } else if let starGift {
-            _ = engine.accountData.setStarGiftStatus(starGift: starGift, expirationDate: expiryDate).start()
-        } else {
-            _ = engine.accountData.setEmojiStatus(file: file, expirationDate: expiryDate).start()
-        }
         _ = updateSomeSettingsInteractively(postbox: self.engine.account.postbox, { current in
             var current = current
             current.focusIntentStatusFallback = nil
             current.focusIntentStatusEnabled = false
             return current
         }).startStandalone()
+        let request = starGift.flatMap { shouldClear ? nil : engine.accountData.setStarGiftStatusWithResult(starGift: $0, expirationDate: expiryDate) }
+            ?? engine.accountData.setEmojiStatusWithResult(file: shouldClear ? nil : file, expirationDate: shouldClear ? nil : expiryDate)
+        return request |> mapError { [_interactiveStatus] _ in _ = _interactiveStatus.swap(nil) }
     }
 
     deinit {

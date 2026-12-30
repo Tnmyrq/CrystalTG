@@ -6,7 +6,6 @@ import LoomCore
 import LoomSignalBridge
 import LoomTelegram
 import LoomUI
-import Postbox
 import PlatformServices
 import SwiftSignalKit
 import TelegramCore
@@ -52,6 +51,10 @@ enum LoomAlertsBackend {
         open?.controller = controller
     }
 
+    static func closeAsk(owner: AnyObject) {
+        OpenAsk.open.last(where: { $0.host.owner === owner })?.controller?.closeDirectly()
+    }
+
     static func updateAsk(owner: AnyObject, spec: Value) {
         guard let open = OpenAsk.open.last(where: { $0.host.owner === owner }), let update = open.update else { return }
         update(LoomAsk.data(spec, appName: open.appName, images: open.images, host: open.host))
@@ -60,9 +63,9 @@ enum LoomAlertsBackend {
     static func anchorAsk(id: String, owner: AnyObject) -> (view: LoomView, rect: CGRect)? {
         guard !id.isEmpty, let modal = OpenAsk.open.last(where: { $0.host.owner === owner })?.controller, let root = modal.screen.loomView else { return nil }
         func find(_ view: LoomView) -> (view: LoomView, rect: CGRect)? {
-            if let el = view.element(id: id) { return (view, view.rect(of: el)) }
+            if let rect = view.frame(ofElement: id) { return (view, rect) }
             var found: (view: LoomView, rect: CGRect)?
-            view.runtime.root.forEachDescendant { el in guard found == nil, let nested = view.nativeView(for: el) as? LoomView else { return }; found = find(nested) }
+            view.forEachDescendant { el in guard found == nil, let nested = view.nativeView(for: el) as? LoomView else { return }; found = find(nested) }
             return found
         }
         return find(root)
@@ -118,12 +121,13 @@ enum LoomAlertsBackend {
         controller.loadViewIfNeeded(CGRect(origin: .zero, size: maxSize))
         guard let view = controller.loomView else { request.closed?(); return nil }
         controller.viewDidResized(maxSize); view.updateNow()
-        let bounds = view.element(id: "toast").map { view.rect(of: $0) } ?? .zero
-        let measured = bounds.isEmpty ? view.layoutEngine.size(view.runtime.root, maxSize) : bounds.size
+        let bounds = view.pageRect(id: "toast") ?? .zero
+        let measured = bounds.isEmpty ? view.measurePage(in: maxSize) : bounds.size
         let size = CGSize(width: ceil(measured.width), height: ceil(measured.height))
         controller.view.setFrameSize(size)
         let notice = NoticeModal(controller, size: size, clickable: request.button != nil || request.callback != nil); modal = notice
         LoomScreens.present(notice, for: window, style: (LoomSkinHost.toast(screen: "alerts.toast").fadeIn > 0 ? LoomModalStyle.fade : .alert).overlaid)
+        Platform.current.accessibility.announce([request.title, LoomMarkdown.parse(request.text).string, request.button].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "))
         return { [weak notice] in notice?.close() }
     }
 
@@ -154,21 +158,21 @@ enum LoomAlertsBackend {
             return .record(["title": .string(row.title), "titleLines": .int(row.titleLineLimit ?? 0), "value": .string(row.value), "color": row.valueColor.map { .string($0.loomValue) } ?? .null, "link": row.link.map(Value.string) ?? .null, "valueLines": .int(row.valueLineLimit ?? 0), "badge": row.badge.map { .string($0.text) } ?? .null, "badgeColor": row.badge?.color.map { .string(ModalAlertData.TableColor.fixed($0).loomValue) } ?? .null, "icon": .string(iconName), "iconLabel": .string(row.icon?.accessibilityLabel ?? "")])
         }
         let source = LoomScreenSource.bundled(id: "alerts.table_footer", bundle: .module)
-        let runtime = (try? source.bundledDocument()).map { LoomRuntime(document: $0, libraries: .standard, trust: .app) }
-        runtime?.handle("prepare", [.list(records), titleColor.map { .string($0.loomValue) } ?? .null])
-        return ModalAlertData.LoomRegion(source: source, state: ["table": runtime?.value(of: "table") ?? .null], height: { proposed in
-            runtime?.handle("measure", [.double(Double(proposed))]); return CGFloat(runtime?.value(of: "measuredHeight")?.asDouble ?? 0)
+        let runtime = (try? source.bundledDocument()).map { LoomRule(document: $0, libraries: .standard, trust: .app) }
+        let table = runtime?.run("prepare", [.list(records), titleColor.map { .string($0.loomValue) } ?? .null], reading: "table")
+        return ModalAlertData.LoomRegion(source: source, state: ["table": table ?? .null], height: { proposed in
+            CGFloat(runtime?.run("measure", [.double(Double(proposed))], reading: "measuredHeight")?.asDouble ?? 0)
         }, images: icons.isEmpty ? nil : FixedImages(icons), onEvent: onEvent)
     }
 
-    static func presentProgress(_ window: HandlerWindow, cancellable: Bool, cancel: @escaping () -> Void) -> (() -> Void)? {
+    static func presentProgress(_ window: HandlerWindow, cancellable: Bool, cancelOnDismiss: Bool, cancel: @escaping () -> Void) -> (() -> Void)? {
         var disposed = false, closed = false
         func cancelOnce() { guard cancellable, !disposed else { return }; disposed = true; cancel() }
         var closeModal: () -> Void = {}
         let data: Value = .record(["mode": .string("pending"), "cancellable": .bool(cancellable), "hairline": .double(Double(System.pixel))])
         guard let env = InputDataUIHooks.loomEnvironment(theme),
               let controller = LoomScreens.controller("alerts.progress_modal", environment: env, state: ["data": data], onResult: { r in if r == .string("cancel") { cancelOnce() }; closed = true; closeModal() }) as? LoomScreenController else { return nil }
-        controller.onClose = { if !closed { closed = true; cancelOnce() } }
+        controller.onClose = { if cancelOnDismiss && !closed { closed = true; cancelOnce() } }
         guard let notice = presentNotice(controller, size: CGSize(width: 44, height: 44), for: window, closable: false) else { return nil }
         closeModal = notice
         return { [weak controller] in closed = true; if let controller, controller.handle("dismiss") { return }; notice() }
@@ -225,13 +229,11 @@ enum ModalAlertHostBackend {
             guard case let .ownershipTransfer(peers)? = header else { account = nil; avatars = nil; return .null }
             let id = ObjectIdentifier(peers.context.account)
             if id != account { account = id; avatars = LoomPeerAvatars.make(account: peers.context.account, placeholderFont: { _ in .avatar(15) }) }
-            avatars?.replacePeers([peers.from, peers.to])
+            avatars?.replacePeers([peers.from, peers.to].map { $0._asPeer() })
             return .record(["from": peerRecord(peers.from), "to": peerRecord(peers.to)])
         }
-        private func peerRecord(_ peer: Peer) -> Value {
-            var fields = LoomPeerRecord.name(peer) ?? LoomRecord(); fields["image"] = .string(LoomPeerAvatars.name(peer.id))
-            if let f = peer as? TelegramFilterCategory { fields["title"] = f.displayTitle.map(Value.string) }
-            else if let r = peer as? TelegramStoryRepostPeerObject { fields["title"] = r.displayTitle.map(Value.string); fields["repost"] = .bool(true) }
+        private func peerRecord(_ peer: EnginePeer) -> Value {
+            var fields = LoomPeerRecord.name(peer); fields["image"] = .string(LoomPeerAvatars.name(peer.id))
             return .record(fields)
         }
         func handles(_ name: String) -> Bool { avatars?.handles(name) ?? false }
@@ -253,8 +255,8 @@ enum ModalAlertHostBackend {
             appliedState = region.state; hadMedia = region.media != nil; hadMediaMeasure = region.mediaMeasure != nil; hadLayers = region.layers != nil
         }
         func fittingHeight(width: CGFloat) -> CGFloat {
-            let v = screen.view; if let slot = screen.document.meta["widthState"]?.asString { v.runtime.set(slot, .int(Int(width))) }
-            _ = v.runtime.flush(); return v.layoutEngine.size(v.runtime.root, CGSize(width: width, height: .infinity)).height
+            let v = screen.view; if let slot = screen.document.meta["widthState"]?.asString { v.set(slot, .int(Int(width))) }
+            v.flushState(); return v.measurePage(in: CGSize(width: width, height: .infinity)).height
         }
         func apply(_ region: ModalAlertData.LoomRegion) {
             var dirty = false; let ctx = region.account as? LoomUIContextProviding, imgs = region.images ?? ctx?.loomImages
@@ -263,8 +265,8 @@ enum ModalAlertHostBackend {
             else if hadMedia { screen.view.media = ctx?.loomMedia; hadMedia = false; dirty = true }
             if region.mediaMeasure != nil || hadMediaMeasure { screen.view.mediaMeasure = region.mediaMeasure; hadMediaMeasure = region.mediaMeasure != nil; dirty = true }
             if region.layers != nil || hadLayers { screen.view.hostedLayers = region.layers; hadLayers = region.layers != nil; dirty = true }
-            for k in appliedState.keys where region.state[k] == nil { screen.view.runtime.set(k, .null); dirty = true }
-            for (k, v) in region.state where appliedState[k] != v { screen.view.runtime.set(k, v); dirty = true }
+            for k in appliedState.keys where region.state[k] == nil { screen.view.set(k, .null); dirty = true }
+            for (k, v) in region.state where appliedState[k] != v { screen.view.set(k, v); dirty = true }
             appliedState = region.state; screen.onEvent = region.onEvent; if dirty { screen.view.updateNow() }
         }
     }
@@ -400,7 +402,7 @@ enum ModalAlertHostBackend {
                 "options": .list(opts), "description": desc, "disclaimer": data.disclaimer.map(Value.string) ?? .null,
                 "headerKey": .string(rowKey(for: .header)), "headerId": .string(data.header?.id.base as? String ?? ""), "ownershipTransfer": ownershipTransfer.record(data.header?.content),
                 "footerKey": .string(rowKey(for: .footer)),
-                "footerBottomInset": .double(Double(data.footerBottomInset)), "ok": .string(data.ok), "title": data.title.map(Value.string) ?? .null,
+                "footerBottomInset": .double(Double(data.footerBottomInset)), "ok": .string(data.ok), "title": data.title.map(Value.string) ?? .null, "appTitle": .bool(data.title == appName),
                 "hasClose": .bool(data.hasClose), "fixedWidth": data.width.map { .double(Double($0)) } ?? .null, "fieldRevision": .int(fieldRevision),
                 "stacksButtons": .bool(data.stacksButtons), "exactWidePrimaryActionWidth": .bool(data.usesExactWidePrimaryActionWidth)
             ]

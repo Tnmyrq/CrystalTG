@@ -1,7 +1,6 @@
 import Foundation; import PlatformServices
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import TelegramContext
 import SceneEffects
 import TelegramTheme
@@ -64,7 +63,7 @@ public final class WalletHomeLoomSession: LoomBoundLibrary {
             self?.openCollectible(collectible, action: action)
         })
         let loomUI = (context as? LoomUIContextProviding)?.loomUI
-        flights.scene = { [weak context] (element: Element) -> PremiumScene? in
+        flights.scene = { [weak context] (element: any LoomMediaSlot) -> PremiumScene? in
             guard let context, let loomUI else { return nil }
             return PremiumScene("diamond", document: "diamond", element: element, environment: loomUI, account: context)
         }
@@ -136,7 +135,7 @@ public final class WalletHomeLoomSession: LoomBoundLibrary {
     }
 
     private func publish() {
-        avatars.update(peers)
+        updateAvatars()
         media.grid.update(state.walletState?.collectibles.items ?? [])
         publisher.send(.null)
         collectables.update(state: state.walletState ?? walletContext.stateValue)
@@ -268,7 +267,7 @@ public final class WalletHomeLoomSession: LoomBoundLibrary {
             let transaction = walletState.transactions.items.first { $0.presentationId == id }
             let record = transaction.map { ["history": .bool($0.isVisibleInWalletHistory), "status": LoomAppDataAccountBackend.walletStatus($0)] as Value } ?? .null
             guard let screen = self.screen, screen.handle("askTransferFlies", [record, .bool(source.map { $0.window == nil } ?? false)]),
-                  screen.loomView?.runtime.value(of: "transferFliesAnswer")?.isTruthy == true else { return false }
+                  screen.loomView?.value(of: "transferFliesAnswer")?.isTruthy == true else { return false }
             if self.state.walletState != walletState { self.receive(walletState) }
             let now = PlatformClock.now
             let launched = source.map { self.flights.launch(id, $0, at: now) } == true
@@ -404,14 +403,13 @@ public final class WalletHomeLoomSession: LoomBoundLibrary {
         return transactions.first { $0.presentationId == presentationId }
     }
 
-    private var peers: [Peer] {
-        (state.walletState?.transactions.items ?? []).compactMap { transaction in
+    private func updateAvatars() {
+        avatars.update((state.walletState?.transactions.items ?? []).compactMap { transaction in
             switch walletTransactionHidingPeer(transaction, visibility: state.hiddenChats).peer {
-            case let .user(peer, _, _): return peer._asPeer()
-            case let .channel(peer, _, _): return peer._asPeer()
+            case let .user(peer, _, _), let .channel(peer, _, _): return peer._asPeer()
             default: return nil
             }
-        }
+        })
     }
 
     func morphSource(_ id: String, call: LoomCall) -> LoomModalSource? {

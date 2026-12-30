@@ -844,6 +844,15 @@ test "provider details wrap and action values keep their trailing space" {
     expect(element("value:b").frame.x + element("value:b").frame.width <= element("next:b").frame.x)
 }
 
+test "The badge of a personal channel clears the date and its placeholder" {
+    set(data: ["width": 280, "icon": "", "rows": [
+        ["id": "c", "kind": "personalChannel", "height": 98, "name": "WWWWWWWWWWWWWWWWWWWW", "status": ["peerId": "42", "width": 20, "height": 20], "timestamp": "12:00"],
+        ["id": "p", "kind": "personalChannel", "height": 98, "name": "WWWWWWWWWWWWWWWWWWWW", "isLoading": true]
+    ]])
+    expect(element("status:c").frame.x + 20 < element("date:c").frame.x)
+    expect(element("title:p").frame.x + element("title:p").frame.width < element("loadingDate:p").frame.x)
+}
+
 test "Raw profile labels reserve room for a date, subscriber count, community arrow and map" {
     set(data: ["width": 260, "icon": "", "fill": "card", "rows": [
         ["id": "c", "index": 0, "kind": "personalChannel", "height": 98,
@@ -1022,4 +1031,47 @@ test "rows say their role and value to VoiceOver" {
     expect(actionAccessibilityRole(["check": ["on": true]]) == "radioButton" && actionAccessibilityValue(["check": ["on": true]]) == true)
     expect(actionAccessibilityRole(["permissionSwitch": ["on": false]]) == "checkBox" && actionAccessibilityValue(["permissionSwitch": ["on": false]]) == false)
     expect(locationAccessibilityLabel(["title": ["text": " location "]]) == "location" && locationAccessibilityValue(["address": ["text": "  Boston, MA  "]]) == "Boston, MA")
+}
+
+test "Weekdays and opening times are measured in the font of the look, and the label stands where the other fields have it" {
+    set(data: ["fill": "card", "icon": "", "resizeDuration": 0, "separator": "border", "width": 392, "rows": [
+        ["id": "u", "index": 0, "info": true, "profileStyle": true, "field": "username", "label": "Username", "text": "@lab"],
+        ["id": "h", "index": 1, "kind": "hours", "border": false, "pressColor": "", "revealed": true, "rightEdge": 373,
+            "daysX": 25, "daysY": 47, "daysWidth": 326, "daysHeight": 24, "height": 81,
+            "title": ["id": 0, "text": "business hours", "spans": [["text": "business hours", "size": 13]], "x": 25, "y": 10, "width": 20, "height": 16],
+            "status": ["id": 0, "text": "Open", "spans": [["text": "Open", "size": 14]], "x": 25, "y": 30, "width": 20, "height": 17],
+            "today": ["id": 0, "text": "open 24 hours", "spans": [["text": "open 24 hours", "size": 13]], "x": 331, "y": 30, "width": 20, "height": 16],
+            "days": [["id": 0, "y": 0, "height": 24, "name": ["id": 0, "text": "Wednesday", "spans": [["text": "Wednesday", "size": 13]], "x": 0, "y": 8, "width": 20, "height": 16], "lines": [["id": 0, "text": "open 24 hours", "spans": [["text": "open 24 hours", "size": 13]], "x": 306, "y": 8, "width": 20, "height": 16]]]]],
+        ["id": "l", "index": 2, "kind": "location", "map": "", "border": false, "name": "location", "detail": "175 Albany Street, Boston"]
+    ]])
+    expect(element("weekday:h:0").frame.width > 50)
+    expect(element("interval:h:0:0").frame.width > 60)
+    expect(element("interval:h:0:0").frame.x + element("interval:h:0:0").frame.width == element("today:h").frame.x + element("today:h").frame.width)
+    expect((element("title:h").frame.y > element("status:h").frame.y) == call("stackedField", [data.rows[0]]))
+    expect(element("title:h").text == (call("stackedField", [data.rows[0]]) ? "Business hours" : "business hours"))
+    expect((element("title:l").frame.y > element("address:l").frame.y) == call("stackedField", [data.rows[0]]))
+    expect(element("title:l").text == (call("stackedField", [data.rows[0]]) ? "Location" : "location"))
+}
+
+test "An address without a place on the map has no pin" {
+    set(data: ["fill": "card", "icon": "", "resizeDuration": 0, "separator": "border", "width": 392, "rows": [
+        ["id": "a", "index": 0, "kind": "location", "map": "", "border": false, "name": "location", "detail": "175 Albany Street, Boston"],
+        ["id": "b", "index": 1, "kind": "location", "map": "peerRows:locationMap:test", "border": false, "name": "location", "detail": "175 Albany Street, Boston"]
+    ]])
+    expect(element("address:a").exists && !element("pin:a").exists)
+    expect(element("address:b").exists && element("pin:b").exists)
+}
+
+test "labels of a profile keep the capitals of German nouns" {
+    expect(rowLabel(["label": "Benutzername", "profileStyle": true, "language": "de"]) == "Benutzername")
+    expect(rowLabel(["label": "Mobile", "profileStyle": true, "language": "en"]) == "mobile")
+    set(data: ["fill": "background", "icon": "", "width": 380, "resizeDuration": 0, "rows": [
+        ["id": "b", "index": 0, "info": true, "profileStyle": true, "field": "phone", "label": "Telefon", "spans": [["text": "+123"]], "plain": "+123", "desc": ""]
+    ]], appLocale: ["language": "de", "baseLanguage": "", "decimalSeparator": ",", "groupingSeparator": "."])
+    expect(element("field-label:b").text == "Telefon")
+}
+
+test "the number of subscribers in a row of a channel has its thousands separator" {
+    expect(call("actionContext", [["contextCount": 12345]]) == formatNumber(12345) && count(formatNumber(12345)) > 5)
+    expect(call("actionContext", [["contextCount": 42]]) == "42")
 }

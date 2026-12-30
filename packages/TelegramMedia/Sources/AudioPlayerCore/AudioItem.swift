@@ -2,7 +2,6 @@ import Strings
 import Foundation
 import LoomUI
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import FoundationUtils
 import TelegramUtils
@@ -13,7 +12,7 @@ import TelegramMediaResources
 import MessageTypes
 
 public enum APEntryId: Hashable {
-    case message(Message)
+    case message(EngineRawMessage)
     case id(AnyHashable)
 
     public func hash(into hasher: inout Hasher) {
@@ -32,13 +31,13 @@ public enum APEntryId: Hashable {
     }
 }
 
-public func audioMessageFile(_ message: Message) -> TelegramMediaFile? {
+public func audioMessageFile(_ message: EngineRawMessage) -> TelegramMediaFile? {
     let media = message.anyMedia
     if let webpage = media as? TelegramMediaWebpage, case let .Loaded(content) = webpage.content { return content.file }
     return media as? TelegramMediaFile
 }
 
-public func expandSharedMusicMessages(_ messages: [Message]) -> [Message] {
+public func expandSharedMusicMessages(_ messages: [EngineRawMessage]) -> [EngineRawMessage] {
     expandSharedMediaMessages(messages, where: sharedMediaPredicate(for: .music))
 }
 
@@ -69,11 +68,6 @@ public enum APState: Equatable {
     case fetching(Float)
 }
 
-struct APResource {
-    let complete: Bool
-    let progress: Float
-}
-
 func apItemProgress(timestamp: Double, duration: Double) -> TimeInterval {
     guard duration.isFinite, duration > 0, timestamp.isFinite, (timestamp / duration).isFinite else { return 0 }
     return min(1, max(0, timestamp / duration))
@@ -90,11 +84,14 @@ extension MediaPlayerStatus {
     }
 }
 
-public class APItem: ValueEquatable {
+public class APItem {
     public internal(set) var status = MediaPlayerStatus(generationTimestamp: PlatformClock.now, duration: 0, dimensions: .zero, timestamp: 0, baseRate: 1, volume: 1, seekId: 0, status: .paused)
-    public internal(set) var state: APState = .waiting {
-        didSet { changes.set(.single(state)) }
+    private var phase: APState = .waiting { didSet { tick() } }
+    public internal(set) var state: APState {
+        get { if case .playing = phase { status.advanced(to: PlatformClock.now).audioState } else { phase } }
+        set { phase = newValue }
     }
+    func tick() { changes.set(.single(state)) }
     private let changes = Promise<APState>()
     public var stateValue: Signal<APState, NoError> { changes.get() }
     public internal(set) var entry: APEntry
@@ -105,8 +102,6 @@ public class APItem: ValueEquatable {
         self.entry = entry
         self.account = account
     }
-
-    public func isValueEqual(to rhs: APItem) -> Bool { stableId == rhs.stableId }
 
     public func setProgress(_ progress: TimeInterval) {
         guard progress.isFinite, status.duration.isFinite, status.duration > 0 else { return }
@@ -198,39 +193,26 @@ public final class APSongItem: APItem {
         return .other
     }
 
-    func pullResource() -> Signal<APResource, NoError> {
-        let mediaBox = self.account.postbox.mediaBox
-        let resource = self.resource
-        let reference = self.reference
-        let userLocation = self.userLocation
+    func pullResource() -> Signal<APPlayback.Event, NoError> {
+        let resources = TelegramEngine(account: account).resources, resource = EngineMediaResource(resource)
+        let request = resources.fetch(reference: reference, userLocation: userLocation, userContentType: .audio)
         return Signal { subscriber in
             let disposables = DisposableSet()
-            disposables.add(fetchedMediaResource(mediaBox: mediaBox, userLocation: userLocation, userContentType: .audio, reference: reference).start())
-            let status = mediaBox.resourceStatus(resource)
-            |> deliverOnMainQueue
-            |> mapToSignal { status -> Signal<APResource, NoError> in
+            disposables.add(request.start())
+            disposables.add((resources.status(resource: resource) |> deliverOnMainQueue |> mapToSignal { status -> Signal<APPlayback.Event, NoError> in
                 switch status {
-                case .Local:
-                    return mediaBox.resourceData(resource)
-                    |> filter { $0.complete }
-                    |> map { data -> APResource in
-                        return APResource(complete: data.complete, progress: 1)
-                    }
-                case .Remote:
-                    return .complete()
-                case let .Fetching(_, progress), let .Paused(progress):
-                    return .single(APResource(complete: false, progress: progress))
+                case .Local: return resources.data(resource: resource) |> filter { $0.isComplete } |> map { _ in .fetched }
+                case .Remote: return .complete()
+                case let .Fetching(_, progress), let .Paused(progress): return .single(.fetching(progress))
                 }
-            }
-            disposables.add((status |> deliverOnMainQueue).start(next: subscriber.putNext, completed: subscriber.putCompletion))
+            } |> deliverOnMainQueue).start(next: subscriber.putNext, completed: subscriber.putCompletion))
             return disposables
         }
     }
-
 }
 
 public enum APEntry: ValueComparable, ValueEquatable {
-    case song(Message)
+    case song(EngineRawMessage)
     case single(APSingleWrapper)
     case savedMusic(FileMediaReference, Int32)
 
@@ -250,21 +232,21 @@ public enum APEntry: ValueComparable, ValueEquatable {
         }
     }
 
-    public var index: MessageIndex {
+    public var index: EngineMessage.Index {
         switch self {
-        case let .song(message): return MessageIndex(message)
-        case let .savedMusic(_, index): return MessageIndex(id: MessageId(peerId: PeerId(0), namespace: 0, id: index), timestamp: 0)
+        case let .song(message): return EngineMessage.Index(message)
+        case let .savedMusic(_, index): return EngineMessage.Index(id: EngineMessage.Id(peerId: EnginePeer.Id(0), namespace: 0, id: index), timestamp: 0)
         case .single: return .absoluteLowerBound()
         }
     }
 
     public func isEqual(to wrapper: APSingleWrapper) -> Bool { stableId == (wrapper.id.base as? APEntryId ?? .id(wrapper.id)) }
-    public func isEqual(to message: Message) -> Bool { stableId == .message(message) }
+    public func isEqual(to message: EngineRawMessage) -> Bool { stableId == .message(message) }
     public func isEqual(to file: TelegramMediaFile) -> Bool {
         if case .single = self { return false }
         return self.file?.fileId.id == file.fileId.id
     }
-    public func isEqual(to id: MessageId) -> Bool {
+    public func isEqual(to id: EngineMessage.Id) -> Bool {
         switch self {
         case let .song(message): return message.id == id
         case let .savedMusic(reference, _): return mapInt64ToInt32(reference.media.fileId.id) == id.id

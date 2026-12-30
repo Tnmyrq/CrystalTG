@@ -2,10 +2,10 @@ import ChatHistoryModel
 import ChatModeTypes
 import ImageDecodeXPC
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import TelegramMediaImages
+import TelegramMediaResources
 import TelegramTheme
 import XCTest
 
@@ -17,15 +17,17 @@ extension ChatHistoryMediaModeTests {
         addTeardownBlock { setMimeTypesFileURL(nil) }
     }
 
-    private func sent(_ name: String, isFile: Bool = false, isCollage: Bool = false) throws -> Media {
+    private func sent(_ name: String, isFile: Bool = false, isCollage: Bool = false, mayGo: Bool = true, make: (String) -> Void = { _ in }) throws -> EngineRawMedia {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let path = folder.appendingPathComponent(name).path
         try Data("film".utf8).write(to: URL(fileURLWithPath: path))
-        var sent: Media?
+        make(path)
+        var sent: EngineRawMedia?
         let finished = expectation(description: name), account = try sharedCardAccount().account
-        let sending = Sender.generateMedia(for: MediaSenderContainer(path: path, isFile: isFile), account: account, isSecretRelated: false, isCollage: isCollage).start(next: { sent = $0.0 }, completed: {
+        let sending = Sender.generateMedia(for: MediaSenderContainer(path: path, isFile: isFile), account: account, isSecretRelated: false,
+                                           isCollage: isCollage, isUniquelyReferencedTemporaryFile: mayGo).start(next: { sent = $0.0 }, completed: {
             if name == "a.webp" { XCTAssertEqual(takeSenderOptions(for: [URL(fileURLWithPath: path)]), [.media]) }
             finished.fulfill()
         })
@@ -42,6 +44,21 @@ extension ChatHistoryMediaModeTests {
             XCTAssertEqual(file.fileName, name)
         }
         XCTAssertEqual((try sent("clip.mp4") as? TelegramMediaFile)?.mimeType, "video/mp4")
+    }
+
+    func testOnlyAFilmThatTheAppMadeIsItsOwn() throws {
+        useBundledMimeTypes()
+        let info = PendingVideoRenderInfo(duration: 1, dimensions: CGSize(width: 16, height: 16), hasAudio: true, frame: { nil })
+        let trimmed = { (path: String) in PendingVideoRenders.shared.add(path: path, info: info, rendering: .single(.completed(true))) }
+        let photo = { (path: String) in EditedPhotoVideos.shared.add(path: path) }, person = { (_: String) in }
+        let cases = [(make: trimmed, isFile: false, mayGo: true, isOwn: true), (trimmed, true, true, true), (photo, false, true, true),
+                     (person, false, true, false), (trimmed, false, false, false), (trimmed, true, false, false)]
+        for (make, isFile, mayGo, isOwn) in cases {
+            let file = try sent("clip.mp4", isFile: isFile, mayGo: mayGo, make: make) as? TelegramMediaFile
+            let film = try XCTUnwrap(file?.resource as? LocalFileVideoMediaResource)
+            XCTAssertEqual(film.isUniquelyReferencedTemporaryFile, isOwn)
+            PendingVideoRenders.shared.cancel(path: film.path)
+        }
     }
 
     func testAWebPPictureIsAPhotoAndAloneAsAFileASticker() throws {
@@ -68,7 +85,7 @@ extension ChatHistoryMediaModeTests {
 
     func testAReceivedQuickTimeOrAviFileIsAFilm() {
         for type in ["video/quicktime", "video/x-msvideo", "video/m4v", "video/mp4"] {
-            let file = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.CloudFile, id: 1), partialReference: nil, resource: LocalFileMediaResource(fileId: 1),
+            let file = TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.CloudFile, id: 1), partialReference: nil, resource: LocalFileMediaResource(fileId: 1),
                                          previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: type, size: nil, attributes: [], alternativeRepresentations: [])
             XCTAssertTrue(file.isVideoFile, type)
         }

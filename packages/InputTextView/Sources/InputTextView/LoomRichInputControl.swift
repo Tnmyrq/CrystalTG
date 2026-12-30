@@ -1,6 +1,6 @@
 import Foundation
 import PlatformServices; import FoundationUtils; import Colors; import InAppSettings
-import Postbox; import TelegramCore
+import TelegramCore
 import InputView
 import TelegramContext
 import TelegramTheme
@@ -41,8 +41,8 @@ private final class LoomRichInputCounter {
             content = .list([])
         }
         view.performPresentationUpdate {
-            view.runtime.set("counterSpans", content)
-            view.runtime.set("counterVisibleText", .string(text.string))
+            view.set("counterSpans", content)
+            view.set("counterVisibleText", .string(text.string))
             view.frame = frame
             view.updateNow()
         }
@@ -54,28 +54,19 @@ private final class LoomRichInputCounter {
         view.setFrameOrigin(frame.origin)
     }
 
-    private var frame: CGRect {
-        CGRect(origin: origin, size: size).insetBy(dx: -ink.width, dy: -ink.height)
-    }
+    private var frame: CGRect { CGRect(origin: origin, size: size).insetBy(dx: -ink.width, dy: -ink.height) }
 }
 
-public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, LoomFocusProvider {
+public final class LoomRichInputControl: LoomSecretInput, LoomInputProvider, LoomFocusProvider {
     private static let presentationDocument = try? LoomScreenSource.bundled(id: "input.rich.presentation", bundle: .module).bundledDocument()
-    private static let presentationRuntime = presentationDocument.map { LoomRuntime(document: $0, trust: .app) }
-    private static let presentationLock = NSLock()
-    private static var lastField: (arguments: [Value], output: LoomRecord)?
+    private static let evaluator = LoomDocumentEvaluator(id: "input.rich.presentation", document: presentationDocument, trust: .app, memoizePureResults: 4)
 
     private static func presentation(_ handler: String, _ args: [Value], result: String) -> LoomRecord? {
-        presentationLock.lock()
-        defer { presentationLock.unlock() }
-        if handler == "configure", let lastField, lastField.arguments == args { return lastField.output }
-        guard let runtime = presentationRuntime, runtime.handle(handler, args),
-              case let .record(fields)? = runtime.value(of: result) else { return nil }
-        if handler == "configure" { lastField = (args, fields) }
+        guard case let .record(fields)? = evaluator.value(handler, args, slot: result) else { return nil }
         return fields
     }
 
-    private static func field(_ style: ElementStyle, options: LoomRecord) -> LoomRecord? {
+    private static func field(_ style: any LoomInputAttributes, options: LoomRecord) -> LoomRecord? {
         let width = options["measurementWidth"]
         let measurement: Value = width?.asString == "available" ? .string("available") : width?.asFiniteDouble.map(Value.double) ?? .null
         let keys = ["plainGrowing", "reactions", "fullTransforms", "emoji", "appearance", "play", "digits",
@@ -95,6 +86,11 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
         }
         surface.onFrameSizeChange = { [weak self] _, _ in self?.layoutSubviews() }
         surface.onWindowChange = { [weak self] _ in self?.attachContext() }
+        surface.onHostPrimaryPointer = { [weak self] event, point in
+            guard event.eventKind == .primaryDown, let self else { return false }
+            let frame = textView.scrollView.frame
+            return point.y >= frame.maxY && (surfaceEmoji == nil || point.x < frame.maxX) && textView.focus()
+        }
         surface.onEmit = { [weak self, weak surface] name, arguments in
             guard name == "rich-input-emoji", let surface else { return }
             self?.showEmojiPicker(in: surface, delay: arguments.first?.asFiniteDouble ?? 0)
@@ -153,14 +149,14 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
     public var focusTarget: LoomFocusTarget? { textView.responder }
 
     func pasteReaction(_ pasteboard: PlatformPasteboard) -> Bool {
-        guard reactions, let data = pasteboard.data(forType: PlatformPasteboardType("TelegramTextPboardType")), let decoded = try? AdaptedPostboxDecoder().decode(ChatTextInputState.self, from: data) else { return false }
+        guard reactions, let data = pasteboard.data(forType: PlatformPasteboardType("TelegramTextPboardType")), let decoded = try? EngineAdaptedPostboxDecoder().decode(ChatTextInputState.self, from: data) else { return false }
         guard textView.allowsInput(decoded.inputText) else { return true }
         textView.insertText(decoded.unique(isPremium: true).textInputState())
         return true
     }
 
-    public static func isRich(_ element: Element) -> Bool {
-        if case .record = element.style.rich { return true }
+    public static func isRich(_ element: any LoomInputSlot) -> Bool {
+        if case .record = element.input.rich { return true }
         return false
     }
 
@@ -197,7 +193,7 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
         return .fixed(CGFloat(width))
     }
 
-    public init(_ _: Element, changed: @escaping (Value) -> Void) {
+    public init(_ _: any LoomInputSlot, changed: @escaping (Value) -> Void) {
         self.changed = changed
         textView = InputEditingSession(size: NSMakeSize(100, 20))
         textView.richInputControl = self
@@ -227,9 +223,9 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
         }
     }
 
-    public static func measure(_ element: Element, maxWidth: CGFloat) -> CGSize? {
+    public static func measure(_ element: any LoomInputSlot, maxWidth: CGFloat) -> CGSize? {
         guard maxWidth.isFinite else { return nil }
-        let style = element.style
+        let style = element.input
         if case let .record(options) = style.rich, let field = field(style, options: options) {
             if let heightHint = field["heightHint"]?.asDouble {
                 return CGSize(width: maxWidth, height: CGFloat(heightHint))
@@ -312,12 +308,12 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
         let editor = textView.scrollView
         let previousFrame = editor.frame
         surface.performPresentationUpdate {
-            surface.runtime.set("editorSize", [.double(Double(size.width)), .double(Double(size.height))])
-            if surface.runtime.value(of: "emoji") != asset {
-                surface.runtime.handle("configureEmoji", [asset])
+            surface.set("editorSize", [.double(Double(size.width)), .double(Double(size.height))])
+            if surface.value(of: "emoji") != asset {
+                surface.dispatch("configureEmoji", [asset])
             }
             if surfaceEmoji != nil, let x = geometry?["emojiX"], let y = geometry?["emojiY"] {
-                surface.runtime.set("emojiOrigin", [x, y])
+                surface.set("emojiOrigin", [x, y])
             }
             surface.usesAppKitAccessibility = surfaceEmoji == nil
             surface.updateNow()
@@ -367,10 +363,7 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
     }
 
     private func updateEmoji(_ enabled: Bool, paletteChanged: Bool, tint: PlatformColor) {
-        guard enabled else {
-            surfaceEmoji = nil
-            return
-        }
+        guard enabled else { return surfaceEmoji = nil }
         if surfaceEmoji == nil || paletteChanged {
             let image = themeImage(.iconCustomEmojiSmall).precomposed(tint.cgColor)
             surfaceEmoji = (image, image.backingSize)
@@ -380,8 +373,7 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
 
     private func showEmojiPicker(in surface: LoomView, delay: Double) {
         let anchor: () -> NSRect? = { [weak surface] in
-            guard let surface, let button = surface.element(id: "rich-input-emoji") else { return nil }
-            let rect = surface.rect(of: button)
+            guard let surface, let rect = surface.pageRect(id: "rich-input-emoji") else { return nil }
             return rect.isEmpty ? nil : rect
         }
         guard anchor() != nil, textView.interactions.canMutateContent, let context = textView.context,
@@ -427,8 +419,8 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
         }
     }
 
-    public func update(_ element: Element, theme loomTheme: LoomTheme, animated: Bool) {
-        let style = element.style
+    public func updateInput(_ element: any LoomInputSlot, theme loomTheme: LoomTheme, animated: Bool) {
+        let style = element.input
         var options = LoomRecord()
         if case let .record(fields) = style.rich { options = fields }
         guard let field = Self.field(style, options: options) else { return }
@@ -437,14 +429,14 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
         let measurementWidth = Self.measurementWidth(field)
         let measurementWidthChanged = self.measurementWidth != measurementWidth
         self.measurementWidth = measurementWidth
-        let isDark = field["appearance"]?.asString == "dark"
+        let isDark = field["appearance"]?.asString == "dark" || (loomTheme.isDark && !theme.colors.isDark)
         let appearanceChanged = self.isDark != isDark
         if appearanceChanged {
             self.isDark = isDark
             textView.inputView.appearance = isDark ? darkAppearance.colors.appearance : nil
         }
         if plainGrowing {
-            textView.allowsContentMutation = { [weak element] in element?.style.disabled == false }
+            textView.allowsContentMutation = { [weak element] in element?.input.disabled == false }
         } else if plainGrowingChanged {
             textView.allowsContentMutation = nil
         }
@@ -559,7 +551,7 @@ public final class LoomRichInputControl: LoomSecretInput, LoomHostProvider, Loom
             if !matchesText(reported?.text, style.text) || (changedByScreen && reported?.entities != entities) {
                 applying = true
                 textView.interactions.inputDidUpdate = { _ in }
-                textView.set(ChatTextRecords.state(style.text, entities))
+                textView.set(ChatTextRecords.state(style.text, entities), correcting: true, startsHistory: textView.string().isEmpty)
                 reported = (style.text, entities)
                 applying = false
             }

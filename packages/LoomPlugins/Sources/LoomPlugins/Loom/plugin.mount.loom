@@ -14,9 +14,10 @@ state transient = false
 state height = 0
 state tabInset = 0
 state controlsInset = nil
+state fullHeightTab = false
 state active = false
 
-func paneHeight() = max(0, height - (kind == "tab" ? tabInset : 0))
+func paneHeight() = max(0, height - (kind == "tab" && !fullHeightTab ? tabInset : 0))
 func leading() = kind == "tab" ? controlsInset ?? 70 : 0
 
 on appear() {
@@ -41,7 +42,6 @@ on ended() {
 }
 
 func route() {
-    if kind == "emptyChat" { emit("clearPeer") }
     if kind == "page" || kind == "emptyChat" { emit("route") }
 }
 

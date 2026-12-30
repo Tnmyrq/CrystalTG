@@ -615,6 +615,33 @@ test "auction notice respects start time ranking and the last three gifts" {
     expect(decision.auctionStatusValue == "You've been outbid in 3 of them")
 }
 
+test "the place in an auction has the right English ending" {
+    handle("auctionNotice", args: [[["perRound": 200, "place": 1]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (1st place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 2]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (2nd place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 3]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (3rd place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 4]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (4th place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 10]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (10th place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 11]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (11th place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 12]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (12th place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 13]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (13th place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 21]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (21st place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 22]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (22nd place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 103]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (103rd place).")
+    handle("auctionNotice", args: [[["perRound": 200, "place": 112]], 100, 360])
+    expect(decision.auctionStatusValue == "You're winning (112th place).")
+}
+
 
 test "only the narrow forum keeps a leading pane" {
     handle("navigationOptions", args: ["forum", false, false])
@@ -789,4 +816,26 @@ test "a mention or transfer replaces a single unread count but not a larger one"
     expect(state("decision") == "2")
     handle("unreadBadge", args: [2147483647, true, false, false])
     expect(state("decision") == "2147483647")
+}
+
+test "a folding column gives up the header's height in its second half and keeps the width of the narrowest open column" {
+    handle("configure", args: [["mode": "plain", "folders": true, "single": true]])
+    handle("measureViewport", args: [240, 700, 0, 0])
+    expect(state("viewport").navigation == 120)
+    handle("measureViewport", args: [165, 700, 0, 0])
+    expect(state("viewport").navigation == 120)
+    handle("measureViewport", args: [127.5, 700, 0, 0])
+    expect(state("viewport").navigation == 82)
+    handle("measureViewport", args: [90, 700, 0, 0])
+    expect(state("viewport").navigation == 44)
+    handle("arrange", args: [165, 70, 0, 0, 0, 2])
+    expect(state("frames").width == 240)
+    handle("configure", args: [["mode": "plain", "folders": true, "single": true, "mini": true]])
+    handle("measureViewport", args: [90, 700, 0, 0])
+    expect(state("viewport").navigation == 44)
+}
+
+test "the reminder about missing Stars writes their number with a thousands separator" {
+    expect(contains(balanceCaption(1500, ["Design Club"]).title, "1,500 Stars"))
+    expect(contains(balanceCaption(12500, ["Design Club", "News"]).title, "12,500 Stars"))
 }

@@ -1,19 +1,18 @@
 import Colors
 import Foundation
-import InlineStickerLayer
+import InlineText
 import InputTextView
 import InputView
 import LoomCore; import LoomUI
 import SwiftSignalKit
 import XCTest
 
-final class ChatTextLinkHoverTests: XCTestCase {
+final class ChatTextLinkHoverTests: ChatUITestCase {
     private var started: [String] = []
     private var disposed = 0
 
     override func setUp() {
         super.setUp()
-        UITestBootstrap.install()
         started = []
         disposed = 0
     }

@@ -5,17 +5,17 @@ import XCTest
 import LoomTelegram
 
 final class RightToLeftCutoutTests: XCTestCase {
-    private func root(_ source: String, rightToLeft: Bool) throws -> LoomRuntime {
+    private func root(_ source: String, rightToLeft: Bool) throws -> LoomRustSession {
         let document = try LoomCompiler.compile("ZStack(alignment: .topLeading) { \(source) }", prelude: LoomPrelude.telegram)
-        let runtime = LoomRuntime(document: document)
+        let runtime = LoomRustSession(document: document)
         _ = runtime.flush()
-        let engine = LayoutEngine(measurer: FixedMeasurer())
+        let engine = FixedMeasurer()
         engine.rightToLeft = rightToLeft
-        engine.layout(runtime.root, in: CGSize(width: 200, height: 100))
+        engine.layout(runtime, in: CGSize(width: 200, height: 100))
         return runtime
     }
 
-    private func cutouts(_ runtime: LoomRuntime) -> [Element] {
+    private func cutouts(_ runtime: LoomRustSession) -> [Element] {
         var found: [Element] = []
         runtime.root.forEachDescendant { if case let .record(mask) = $0.style.mask, mask["path"]?.asString != nil { found.append($0) } }
         return found

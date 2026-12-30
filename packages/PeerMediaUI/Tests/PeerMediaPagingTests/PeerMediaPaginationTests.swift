@@ -1,12 +1,11 @@
 import Foundation
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import XCTest
 @testable import PeerMediaPaging
 
 final class PeerMediaPaginationTests: XCTestCase {
-    private let botId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(77))
+    private let botId = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(77))
 
     private func makeResult(_ id: String) -> ChatContextResult {
         .externalReference(.init(
@@ -170,7 +169,7 @@ final class PeerMediaPaginationTests: XCTestCase {
         let loadMore = ValuePipe<Void>()
         var requestCount = 0
         var receivedNilStateCount = 0
-        var emissions: [[Message]?] = []
+        var emissions: [[EngineRawMessage]?] = []
         var subscribers: [Subscriber<(SearchMessagesResult, SearchMessagesState), NoError>] = []
         var disposedFlags: [Bool] = []
 

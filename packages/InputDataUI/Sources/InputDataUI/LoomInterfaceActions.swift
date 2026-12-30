@@ -42,6 +42,11 @@ public extension LoomCall {
 public enum LoomInterfaceActions {
     private static var presses = 0
 
+    static func leavesRecorder(_ event: PlatformInputEvent, in window: HandlerWindow, view: LoomView) -> Bool {
+        if event.kind == .keyDown { return window.isEditingText && !window.hasFocus(in: view) }
+        return window.host(at: event.locationInWindow)?.isWithin(view) != true
+    }
+
     private static func slider(_ call: LoomCall) -> (LoomMenuItem, Double, Bool) -> Void {
         { item, value, final in
             guard let event = item.sliderEvent else { return }
@@ -120,12 +125,12 @@ public enum LoomInterfaceActions {
             LoomAsk.update(owner: LoomScreenController.owner(of: view) ?? view, spec: args[0])
         }
         viewAction("ui.tooltip", count: 2) { view, args, call in
-            let options = args.count > 2 ? args[2] : .null
-            if let anchor = view.popoverAnchor(id: args[0].text) {
-                LoomTooltipCall.show(at: .init(view: anchor, rect: anchor.bounds), text: args[1].text, options: options, call: call)
-            } else if let asked = LoomAsk.anchor(args[0].text, owner: LoomScreenController.owner(of: view) ?? view) {
+            let id = args[0].text, options = args.count > 2 ? args[2] : .null
+            func show(_ anchor: LoomPresentationHost) { LoomTooltipCall.show(at: .init(view: anchor, rect: anchor.bounds), text: args[1].text, options: options, call: call) }
+            if let anchor = view.popoverAnchor(id: id) { show(anchor) }
+            else if let asked = LoomAsk.anchor(id, owner: LoomScreenController.owner(of: view) ?? view) {
                 LoomTooltipCall.show(at: .init(view: asked.view, rect: asked.rect), text: args[1].text, options: options, call: call)
-            }
+            } else { DispatchQueue.main.async { [weak view] in if let anchor = view?.popoverAnchor(id: id) { show(anchor) } } }
         }
         libraries.implementAction("ui.confirmOption") { args, call in
             guard let window = host.window(call), args.count >= 4 else { return }
@@ -237,13 +242,15 @@ public enum LoomInterfaceActions {
         }
         libraries.implementSource("ui.recordKeys") { args, call, update in
             guard args.first?.isTruthy == true else { return {} }
-            let monitor = Platform.current.input.monitorLocal([.keyDown]) { [weak view = call.origin as? LoomView] event in
-                guard LoomModals.recordsKey(event, for: view) else { return event }
-                if !event.isARepeat {
+            let monitor = Platform.current.input.monitorLocal([.keyDown, .mouseDown, .rightMouseDown, .otherMouseDown]) { [weak view = call.origin as? LoomView] event in
+                guard let view, let window = view.window as? HandlerWindow, LoomModals.recordsKey(event, for: view) else { return event }
+                let cancel = leavesRecorder(event, in: window, view: view)
+                guard cancel || event.kind == .keyDown else { return event }
+                if cancel || !event.isARepeat {
                     presses += 1
-                    update(.record(["key": .string(KeyboardShortcut(event: event)?.text ?? ""), "press": .int(presses)]))
+                    update(.record(["key": .string(cancel ? "Escape" : KeyboardShortcut(event: event)?.text ?? ""), "press": .int(presses)]))
                 }
-                return nil
+                return cancel ? event : nil
             }
             return { monitor?.cancel() }
         }
@@ -290,18 +297,7 @@ public enum LoomInterfaceActions {
         libraries.implementAsync("ui.menu") { args, call in
             guard let items = args.first, let view = call.origin as? LoomView else { call.reply(.null); return }
             call.waiveTimeout()
-            var replied = false
-            let reply: (Value) -> Void = { value in
-                guard !replied else { return }
-                replied = true
-                call.reply(value)
-            }
-            guard let presenter = host.show(LoomMenuItem.parse(items), in: view, call, slide: slider(call), send: reply) else { return reply(.null) }
-            let closed = presenter.onClose
-            presenter.onClose = {
-                closed?()
-                reply(.null)
-            }
+            if host.show(LoomMenuItem.parse(items), in: view, call, slide: slider(call), close: { call.reply() }, send: call.reply) == nil { call.reply() }
         }
         libraries.implementAction("ui.pass") { _, call in (call.origin as? LoomView)?.passEvent() }
     }

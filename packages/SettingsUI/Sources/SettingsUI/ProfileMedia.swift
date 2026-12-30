@@ -5,7 +5,6 @@ import ImageDecodeXPC
 import InputDataUI
 import LoomCore
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import Foundation; import PlatformServices
 import TelegramContext
@@ -141,7 +140,7 @@ public final class ProfileMedia: LoomBoundLibrary, LoomPageBackend {
             self.birthday = cache?.birthday
             if updateColors || self.nameColors == nil || self.nameColorIsDark != appearance.presentation.colors.isDark {
                 self.nameColorIsDark = appearance.presentation.colors.isDark
-                self.nameColors = settingsPeerColorFacts(peer: peer, context: self.context, isDark: self.nameColorIsDark)
+                self.nameColors = settingsPeerColorFacts(peer: .user(peer), context: self.context, isDark: self.nameColorIsDark)
             }
             if self.uploadImage !== upload?.image {
                 if let name = self.uploadName { self.picked.remove(name) }
@@ -327,7 +326,9 @@ public final class ProfileMedia: LoomBoundLibrary, LoomPageBackend {
                     self.setUpload(Upload(progress: CGFloat(progress), image: self.currentUpload?.image, stage: self.currentUpload?.stage ?? "photo"))
                 }
             }, error: { [weak self] _ in
-                if isCurrent() { self?.setUpload(nil) }
+                guard isCurrent(), let self else { return }
+                self.setUpload(nil)
+                LoomAppUI.toast(L.unscoped.unknownError, for: self.context.window)
             }, completed: { [weak self] in
                 if isCurrent() { self?.setUpload(nil) }
             })

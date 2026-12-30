@@ -11,6 +11,28 @@ import requirements
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("pkg-config"), "requires Linux and pkg-config")
 class LinuxRequirementsTests(unittest.TestCase):
+    def test_preflight_requires_nm_only_on_linux_with_prebuilt_libraries(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"PATH": folder}):
+            for system in ("Linux", "Windows", "Darwin"):
+                with self.subTest(system=system):
+                    with self.assertRaises(SystemExit) as error:
+                        requirements.check(Path(folder), system, None, (), ())
+                    missing = [line for line in str(error.exception).splitlines() if line.startswith("- missing programs:")]
+                    self.assertEqual(missing, ["- missing programs: cc, nm"] if system == "Linux" else [])
+
+    def test_linux_nasm_requirement_depends_on_architecture(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"PATH": folder}):
+            for machine, expects_nasm in (("x86_64", True), ("aarch64", False)):
+                for calls, ffmpeg in (((Path(folder, "calls"),), ()), ((), (Path(folder, "ffmpeg"),))):
+                    with self.subTest(machine=machine, calls=bool(calls)), patch.object(
+                        requirements.platform, "machine", return_value=machine
+                    ):
+                        with self.assertRaises(SystemExit) as error:
+                            requirements.check(Path(folder), "Linux", None, calls, ffmpeg)
+                        missing = next(line for line in str(error.exception).splitlines()
+                                       if line.startswith("- missing programs:"))
+                        self.assertEqual("nasm" in missing.partition(": ")[2].split(", "), expects_nasm)
+
     def test_pkg_config_checks_available_libraries_together(self):
         libraries = {"a": ("liba", "a"), "b": ("libb", "b")}
         with patch.object(requirements.shutil, "which", return_value="/bin/tool"), \
@@ -41,15 +63,16 @@ class LinuxRequirementsTests(unittest.TestCase):
 
 class CheckoutTests(unittest.TestCase):
     paths = ("packages/Loom/Devkit/gpui/Cargo.toml", "third-party/widget-sandbox/Package.swift",
-             "submodules/tlottie/Cargo.toml", "submodules/tinyasr/Cargo.toml",
-             "submodules/tg_owt/CMakeLists.txt", "submodules/tgcalls/tgcalls",
+             "submodules/tlottie/Cargo.toml", "submodules/tinyasr/Cargo.toml", "submodules/libprisma/libprisma/grammars.dat",
+             "submodules/tg_owt/CMakeLists.txt", "submodules/tg_owt/src/api/audio_codecs/audio_decoder_factory.h", "submodules/tgcalls/tgcalls",
+             "submodules/telegram-ios/third-party/mtproto-engine/rust-toolchain.toml",
              "submodules/telegram-ios/submodules/.keep", "submodules/telegram-ios/third-party/td/td/CMakeLists.txt")
 
     def check(self, system, absent=(), calls=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name in self.paths:
-                if not any(name.startswith(prefix + "/") for prefix in absent):
+                if not any(name == prefix or name.startswith(prefix + "/") for prefix in absent):
                     path = root / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
@@ -64,14 +87,48 @@ class CheckoutTests(unittest.TestCase):
                 with self.subTest(system=system, absent=absent):
                     self.assertEqual(self.check(system, absent), self.expected(absent if system != "Darwin" else ()))
 
+    def test_staged_engine_still_needs_the_native_helpers_toolchain(self):
+        missing = ("submodules/telegram-ios/third-party/mtproto-engine",)
+        for system in ("Linux", "Windows"):
+            with self.subTest(system=system):
+                problems = self.check(system, missing)
+                self.assertEqual(len(problems), 1)
+                self.assertIn("git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine", problems[0])
+                self.assertTrue(any(requirements.TELEGRAM_IOS in p for p in self.check(system, ("submodules/telegram-ios",))))
+        self.assertEqual(self.check("Darwin", missing), [])
+
     def test_existing_checkout_diagnostics(self):
         absent = ("packages/Loom", "third-party/widget-sandbox")
         self.assertEqual(self.check("Windows", absent), self.expected(absent))
+
+    def test_webrtc_checkout_for_call_audio(self):
+        webrtc = "submodules/tg_owt"
+        header = webrtc + "/src/api/audio_codecs/audio_decoder_factory.h"
+        cmake = webrtc + "/CMakeLists.txt"
+        expected = self.expected((webrtc,))
+        self.assertEqual(self.check("Darwin", (cmake,)), [])
+        for system in ("Darwin", "Linux", "Windows"):
+            for missing in (webrtc, header):
+                with self.subTest(system=system, missing=missing):
+                    self.assertEqual(self.check(system, (missing,), calls=system != "Darwin"), expected)
+        for system in ("Linux", "Windows"):
+            with self.subTest(system=system):
+                self.assertEqual(self.check(system, (cmake,), calls=True), expected)
+                self.assertEqual(self.check(system, (webrtc,)), [])
 
     def test_call_engine_checkout_diagnostics(self):
         absent = ("submodules/tg_owt", "submodules/tgcalls")
         self.assertEqual(self.check("Windows", absent, calls=True), self.expected(absent))
         self.assertEqual(self.check("Linux", calls=True), [])
+
+    def test_mac_always_compiles_the_calls(self):
+        self.assertEqual(self.check("Darwin"), [])
+        self.assertEqual(self.check("Darwin", ("submodules/tgcalls",)), self.expected(("submodules/tgcalls",)))
+        self.assertEqual(self.check("Darwin", ("submodules/telegram-ios/third-party/td",)), [
+            "not checked out in telegram-ios: third-party/td/td: git -C submodules/telegram-ios submodule update --init -- third-party/td/td"])
+        self.assertIn(requirements.TELEGRAM_IOS, self.check("Darwin", ("submodules/telegram-ios",))[0])
+        for system in ("Linux", "Windows"):
+            self.assertEqual(self.check(system, ("submodules/tgcalls", "submodules/telegram-ios/third-party/td")), [])
 
 @unittest.skipUnless(shutil.which("git"), "requires Git")
 class WindowsCheckoutLinkTests(unittest.TestCase):
@@ -103,6 +160,17 @@ class WindowsCheckoutLinkTests(unittest.TestCase):
         self.assertEqual([p for p in requirements.checkout_problems(self.root, "Windows", True, False, False) if "Git checked out Swift symlinks" in p], [])
         link.unlink()
         self.assertEqual([p for p in requirements.checkout_problems(self.root, "Windows", True, False, False) if "Git checked out Swift symlinks" in p], [])
+
+    def test_multiple_placeholders_and_materialized_files_keep_their_own_targets(self):
+        names = [f"packages/Example/Sources/{name}.swift" for name in ("a", "b", "c", "d")]
+        self.link(names[0], b"first.swift")
+        self.link(names[1], b"other.swift").write_bytes(b"first.swift")
+        self.link(names[2], b"longer\nname.swift")
+        self.link(names[3], b"first.swift")
+        problems = requirements.windows_link_problems(self.root)
+        self.assertEqual(len(problems), 1)
+        self.assertIn(", ".join((names[0], names[2], names[3])), problems[0])
+        self.assertNotIn(names[1], problems[0])
 
     def test_test_only_and_generated_sources_do_not_block_app(self):
         self.link("packages/Example/Tests/ExampleTests/Bootstrap.swift")

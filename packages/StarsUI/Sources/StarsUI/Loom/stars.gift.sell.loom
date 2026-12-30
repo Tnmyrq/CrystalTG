@@ -33,14 +33,17 @@ state starsCommission = nil from account.config("stars_stargift_resale_commissio
 state tonCommission = nil from account.config("ton_stargift_resale_commission_permille")
 state currency = "stars"
 state restrictsTrading = false
-state initialized = false
+state opened = nil
 state submitted = false
 state confirmsListing = false
 state notice = ""
 state canClose = true
+state unsaved = false from ui.unsaved(hasDraft())
 state floorPrice = nil from gifts.resaleFloor(sale.title)
 state button = ["title": "Star.Nft.Sell.Button.Sell", "enabled": true, "destructive": false]
 
+func hasDraft() = !submitted && opened != nil && opened != [amountText, currency]
+func listedAmount() = first(sale.prices ?? [], price => price.currency == currency).amount
 func needsTon(item, restricted) = !restricted && item.addressOwner == true
 func defaultCurrency(item, restricted) = !restricted && (needsTon(item, restricted) || item.tonOnly == true) ? "ton" : "stars"
 func onchainCommission(fee) = (10000 - min(10000, max(0, fee ?? 200))) / 10000.0
@@ -63,7 +66,7 @@ func tonPrice(stars) {
     return str(ton) + (ton == floor(ton) && ton < 1000000000000000 ? ".0" : "")
 }
 func convertPrice(raw, fromCurrency) {
-    let value = parseDouble(raw)
+    let value = fromCurrency == "ton" ? parseDouble(raw) : amounts.wholeStars(raw)
     return value == nil || value < 0 || tonUsd() <= 0 ? "" : fromCurrency == "ton" ? starsPrice(value) : tonPrice(value)
 }
 func noticeText() = notice == "listed" ? l10n("Gift.Resale.SetSuccess") : notice == "priceUpdated" ? l10n("Gift.Resale.PriceUpdate") : ""
@@ -77,36 +80,36 @@ func payoutUnits(amount, share) {
 
 func quoteFor(raw, saleCurrency) {
     let ton = saleCurrency == "ton"
-    let value = text.double(raw) ?? 0
     let minimum = ton ? (tonMin ?? 10000000) / 1000000000 : (starsMin ?? 125)
     let maximum = ton ? (tonMax ?? 1000000000000000) / 1000000000 : (starsMax ?? 100000)
-    let amount = ton ? amounts.typedNanotons(raw) : parseInt(raw)
+    let amount = ton ? amounts.typedNanotons(raw) : amounts.wholeStars(raw)
+    let value = (ton ? text.double(raw) : amount) ?? 0
     let commission = commissionFor(ton)
     let projected = amount != nil ? payoutUnits(amount, round(commission * 10000)) : floor(value * commission * (ton ? 1000000000 : 1))
     let percent = round(commission * 10000) / 100
     return [
         "amount": amount != nil && amount > 0 && value >= minimum && value <= maximum ? amount : nil,
         "usd": fiatEstimate(value, ton ? tonUsd() : (starRate ?? 0.013)),
-        "proceeds": value <= 0 ? (floor(percent) == percent ? fixed(percent, 0) : format.double(percent)) + "%"
+        "proceeds": value <= 0 ? (floor(percent) == percent ? fixed(percent, 0) : replace(format.double(percent), ".", amounts.decimalSeparator())) + "%"
             : ton ? amounts.ton(projected, 2) + " TON" : amounts.starsLabel(projected)
     ]
 }
 
 on appear() {
     button = buttonFor(sale.prices != nil)
-    if !initialized {
-        initialized = true
+    if opened == nil {
         currency = defaultCurrency(sale, restrictsTrading)
-        let initialAmount = first(filter(sale.prices ?? [], price => price.currency == currency)).amount
+        let initialAmount = listedAmount()
         if amountText == "" && initialAmount != nil {
             amountText = currency == "ton" ? tonInputText(initialAmount) : str(initialAmount)
         }
+        opened = [amountText, currency]
     }
 }
 
 on input(id, raw) {
     if id == "amount" {
-        let filtered = currency == "ton" ? amounts.typedGrams(raw, 2) : text.digits(raw)
+        let filtered = currency == "ton" ? amounts.typedGrams(raw, 2) : amounts.typedStars(raw)
         if filtered != amountText {
             amountText = filtered
         }
@@ -134,6 +137,8 @@ on primary() {
         let quote = quoteFor(amountText, currency)
         if quote.amount == nil {
             ui.shake("amount")
+        } else if currency == opened[1] && quote.amount == listedAmount() {
+            ui.done()
         } else if confirmsListing {
             ui.confirmGiftSale("save", quote.amount, currency)
         } else {

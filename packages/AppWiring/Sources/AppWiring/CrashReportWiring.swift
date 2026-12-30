@@ -5,6 +5,7 @@ import ChatModeTypes
 import FeatureScreensUI
 import Foundation
 import InputDataUI
+import Localization
 import LoomCore
 import PlatformServices
 import SwiftSignalKit
@@ -26,11 +27,31 @@ public struct CrashedProgram {
         return Platform.current.application.icon?.bitmap(pixelSize: size)?.cgImage
     }
 
+    public static var dictator: CrashedProgram {
+        let bundleIdentifier = "org.telegram.agent-harness"
+        let reports = CrashReportStore(handledKey: "crashReports.teleharness.handledUntil." + ApiEnvironment.prefix, processName: "Dictator", formerNames: ["Teleharness"], bundleIdentifier: bundleIdentifier)
+        return CrashedProgram(reports: reports, bundleIdentifier: bundleIdentifier, title: L.chatListUI.hooksInstallDictatorQuitUnexpectedly, caption: { L.chatListUI.hooksInstallDictatorCrashReport($0.appVersion, $0.buildVersion) })
+    }
+
     static func app(channel: String) -> CrashedProgram {
-        CrashedProgram(reports: CrashReportStore(handledKey: "crashReports.handledUntil." + ApiEnvironment.prefix, defaults: .settings),
+        #if os(Windows)
+        return CrashedProgram(reports: CrashReportStore(handledKey: "crashReports.handledUntil." + ApiEnvironment.prefix, defaults: .settings),
+                              title: { _ in _NSLocalizedString("CrashReport.Own.Title") }, caption: { L.crashReport.caption($0.appVersion, $0.buildVersion, channel) })
+        #else
+        return CrashedProgram(reports: CrashReportStore(handledKey: "crashReports.handledUntil." + ApiEnvironment.prefix, defaults: .settings),
                        title: { $0 == 1 ? L.crashReport.cardTitle : L.crashReport.cardTitleTimes($0) },
                        caption: { L.crashReport.caption($0.appVersion, $0.buildVersion, channel) })
+        #endif
     }
+}
+
+/// The reports of CrystalTG are of no use to the authors of Telegram: a click shows the files in their folder instead of sending them to Telegram's bot.
+func crashCardInfo() -> String {
+    #if os(Windows)
+    return _NSLocalizedString("CrashReport.Own.Info")
+    #else
+    return L.crashReport.cardInfo
+    #endif
 }
 
 public extension AppHooks {
@@ -46,7 +67,7 @@ func crashReportCard(_ programs: [CrashedProgram], send: @escaping ([CrashReport
     combineLatest(programs.map(\.reports.reports)) |> deliverOnMainQueue |> map { waiting -> ChatListCrashReportCard? in
         guard let (program, reports) = zip(programs, waiting).first(where: { !$1.isEmpty }), let newest = reports.first else { return nil }
         let dismiss = { program.reports.markHandled(reports) }
-        return ChatListCrashReportCard(id: newest.incidentId, title: program.title(reports.count), info: L.crashReport.cardInfo, icon: program.icon, action: {
+        return ChatListCrashReportCard(id: newest.incidentId, title: program.title(reports.count), info: crashCardInfo(), icon: program.icon, action: {
             dismiss()
             send(reports, program.caption(newest))
         }, dismiss: dismiss)
@@ -54,6 +75,9 @@ func crashReportCard(_ programs: [CrashedProgram], send: @escaping ([CrashReport
 }
 
 private func sendCrashReports(_ reports: [CrashReport], caption: String, context: any AccountContextProtocol) {
+    #if os(Windows)
+    Platform.current.workspace.activateFileViewerSelecting(reports.map(\.url))
+    #else
     _ = (namedPeer(crashReportsBotUsername, context: context) |> take(1) |> deliverOnMainQueue).start(next: { peer in
         guard let peer else {
             LoomAppUI.toast(L.crashReport.couldNotOpenBot(crashReportsBotUsername), for: context.window)
@@ -65,4 +89,5 @@ private func sendCrashReports(_ reports: [CrashReport], caption: String, context
                 native: ["urls": reports.map { $0.url }, "interaction": chat, "caption": Updated_ChatTextInputState(string: caption)])
         })
     })
+    #endif
 }

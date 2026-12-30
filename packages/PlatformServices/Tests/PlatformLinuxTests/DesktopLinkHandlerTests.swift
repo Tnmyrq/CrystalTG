@@ -30,36 +30,21 @@ final class DesktopLinkHandlerTests: XCTestCase {
     private func write(_ text: String, to path: String) throws { try Data(text.utf8).write(to: URL(fileURLWithPath: path)) }
     private func attribute<T>(_ key: FileAttributeKey, of path: String) throws -> T { try XCTUnwrap(files.attributesOfItem(atPath: path)[key] as? T) }
 
+    private func expectedEntry(_ menu: String) -> String {
+        "[Desktop Entry]\nType=Application\nName=Telegram\nExec=/opt/Telegram/telegram %u\nTryExec=/opt/Telegram/telegram\n\(menu)\nMimeType=\(tg);\n"
+    }
+
     func testTheFirstRegistrationWritesTheEntryAndTheDefault() throws {
         handler().register(scheme: "tg")
-        XCTAssertEqual(try read(entry), """
-        [Desktop Entry]
-        Type=Application
-        Name=Telegram
-        Exec=/opt/Telegram/telegram %u
-        TryExec=/opt/Telegram/telegram
-        NoDisplay=true
-        MimeType=x-scheme-handler/tg;
-
-        """)
+        XCTAssertEqual(try read(entry), expectedEntry("NoDisplay=true"))
         XCTAssertEqual(try read(list), "[Default Applications]\n\(tg)=\(id);\n\n[Added Associations]\n\(tg)=\(id);\n")
     }
 
     func testAnIconPutsTheEntryInTheApplicationsMenu() throws {
         handler().register(scheme: "tg")
         handler(icon: #"/opt/Tele gram\b=c/icon.png"#).register(scheme: "tg")
-        XCTAssertEqual(try read(entry), #"""
-        [Desktop Entry]
-        Type=Application
-        Name=Telegram
-        Exec=/opt/Telegram/telegram %u
-        TryExec=/opt/Telegram/telegram
-        Icon=/opt/Tele gram\\b=c/icon.png
-        Categories=Network;InstantMessaging;
-        StartupWMClass=telegram
-        MimeType=x-scheme-handler/tg;
-
-        """#)
+        let menu = #"Icon=/opt/Tele gram\\b=c/icon.png"# + "\nCategories=Network;InstantMessaging;\nStartupWMClass=telegram"
+        XCTAssertEqual(try read(entry), expectedEntry(menu))
         for path in ["icon.png", "", "/a\nExec=b/icon.png"] {
             handler(icon: path).register(scheme: "tg")
             let hidden = try read(entry)
@@ -207,6 +192,14 @@ final class DesktopLinkHandlerTests: XCTestCase {
         XCTAssertTrue(try read(list).contains("\(tg)=\(id);"))
     }
 
+    func testAReservedPackagePathIsNamedInsteadOfASecondOne() throws {
+        let executable = "/opt/50% done/Telegram"
+        try install("telegram.desktop", in: "data", #"Exec=/bin/sh "/opt/50%% done/Telegram" %u"#)
+        start(executable)
+        XCTAssertEqual(try read(list), "[Default Applications]\n\(tg)=telegram.desktop;\n\n[Added Associations]\n\(tg)=telegram.desktop;\n")
+        XCTAssertFalse(files.fileExists(atPath: entry))
+    }
+
     func testNothingIsWrittenInASandbox() throws {
         var links = handler()
         links.environment["SNAP"] = "/snap/telegram/1"
@@ -237,7 +230,7 @@ final class DesktopLinkHandlerTests: XCTestCase {
     }
 
     func testTheWorkspaceRegistersThroughItsHandlerOrItsBase() {
-        let bus = SilentBus()
+        let bus = SilentPortalWorkspaceBus()
         let inner = PortalWorkspace(bus: bus, base: Platform.current.workspace)
         let outer = PortalWorkspace(bus: bus, base: inner)
         outer.becomeDefaultApplication(toOpenURLsWithScheme: "tg")
@@ -246,12 +239,5 @@ final class DesktopLinkHandlerTests: XCTestCase {
         outer.becomeDefaultApplication(toOpenURLsWithScheme: "tg")
         XCTAssertTrue(files.fileExists(atPath: list))
     }
-}
-
-private final class SilentBus: PortalWorkspaceBus {
-    func openURI(_ uri: String) -> Bool { false }
-    func openFile(_ path: String) -> Bool { false }
-    func showItems(_ uris: [String]) -> Bool { false }
-    func openDirectory(containing path: String) {}
 }
 #endif

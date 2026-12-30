@@ -12,8 +12,10 @@ requires account
 import account
 import navigate
 import peers
+import time
 import ui
 import publicNames from "telegram:usernames"
+import "telegram:refusals"
 
 state me = nil from account.me()
 state usernames = ["username": "", "items": nil] from peers.usernames(me != nil ? me.id : nil)
@@ -24,6 +26,9 @@ state check = nil from account.checkUsername(query)
 state pending = [:]
 state toggling = nil
 state canSave = false
+state saving = false
+state saved = false
+state unsaved = false from ui.unsaved(hasDraft())
 
 func validationState(status) = status.kind == "checking" ? "progress"
     : status.kind == "invalidFormat" && status.username != "" ? "fail"
@@ -34,6 +39,11 @@ func current() = query == nil ? ["state": "none", "username": name]
     : ["state": validationState(check), "username": check.username,
        "format": check.format ?? "", "availability": check.availability ?? ""]
 func ownName() = usernames.username ?? ""
+func savedName() {
+    let editable = find(usernames.items ?? [], u => u.editable)
+    return editable != nil ? editable.username : ownName()
+}
+func hasDraft() = seeded && !saved && name != savedName()
 func saveable(st) = st.state == "success" || (st.state == "none" && st.username != ownName())
 func isActive(u) = pending[u.username] ?? u.active
 func activeCount(items) {
@@ -49,16 +59,17 @@ on change(slot) {
         pending = [:]
         if usernames.items != nil {
             seeded = true
-            if query == nil {
-                let editable = find(usernames.items, u => u.editable)
-                name = editable != nil ? editable.username : ownName()
-            }
+            if query == nil { name = savedName() }
         }
     }
     canSave = saveable(current())
 }
 
 on input(id, text) {
+    if saving {
+        name = query ?? savedName()
+        return
+    }
     query = publicNames.typed(text)
     if query != text { name = query }
     canSave = saveable(current())
@@ -66,9 +77,20 @@ on input(id, text) {
 
 on done() {
     let st = current()
-    if (st.state == "success" || st.state == "none") && saveable(st) {
-        account.setUsername(st.username)
-        ui.done()
+    if !saving && (st.state == "success" || st.state == "none") && saveable(st) {
+        saving = true
+        var reply = nil
+        try {
+            reply = await race(account.setUsername(st.username), time.sleep(saveReplyTimeout))
+        } catch err { reply = err }
+        let outcome = saveReplyOutcome(reply)
+        if outcome.saved {
+            saved = true
+            ui.done()
+        } else {
+            saving = false
+            if outcome.showError { ui.info(l10n("UnknownError")) }
+        }
     }
 }
 
@@ -156,7 +178,7 @@ SettingsPage(sections: [
                     HStack(spacing: 0) {
                         TextFieldFrame(focused: focusedField == "name", error: st.state == "fail" && st.username != "", placeholder: l10n("UsernameSettings.InputPlaceholder"), filled: name != "") {
                             slot input(fill, hint) {
-                                PlainTextInput(text: $name, placeholder: hint, fill: fill).limit(128).id("name").fillWidth().onChange { emit("input", "name", newValue) }
+                                PlainTextInput(text: $name, placeholder: hint, fill: fill).limit(128).id("name").fillWidth().disabled(saving).onChange { emit("input", "name", newValue) }
                             }
                         }
                     }.padding(leading: rowInset, top: 12, bottom: 11, trailing: st.state == "progress" ? rowInset + 20 : rowInset).fillWidth()

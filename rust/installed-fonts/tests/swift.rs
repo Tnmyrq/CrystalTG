@@ -72,3 +72,37 @@ fn style_and_emoji_words_need_both_character_boundaries() {
     assert_eq!(fonts.file(None, &["Text"], Style { bold: true, italic: true }), Some(2));
     assert_eq!(fonts.typeface(None, &[], &[], |_| true).unwrap().primary, 6);
 }
+
+#[test]
+fn the_first_standard_match_wins_within_the_first_available_family() {
+    let faces = [
+        face(&["A"], &["Thin"]),
+        face(&["A"], &["Regular"]),
+        face(&["A"], &["SemiBold"]),
+        face(&["B"], &["Bold"]),
+        face(&["A"], &["Bold"]),
+        face(&["A"], &["Bold"]),
+    ];
+    let bold = Style { bold: true, italic: false };
+    let choose = |count| Catalog::new(&faces[..count]).unwrap().file(Some("A"), &["B"], bold);
+    assert_eq!(choose(1), Some(0));
+    assert_eq!(choose(2), Some(1));
+    assert_eq!(choose(4), Some(2));
+    assert_eq!(choose(6), Some(4));
+}
+
+#[test]
+fn owned_typeface_catalog_keeps_explicit_order_and_indices() {
+    let catalog = {
+        let regular = String::from("Émoji A");
+        let styled = String::from("Emoji B");
+        let names = [regular.as_str()];
+        let other_names = [styled.as_str()];
+        let faces = [face(&names, &[]), face(&other_names, &["Bold"]), face(&other_names, &[])];
+        Catalog::with_emoji_order(&faces, Some(&["Emoji B", "E\u{301}moji A"])).unwrap().into_owned()
+    };
+    assert_eq!(catalog.named("Émoji A"), Some(0));
+    assert_eq!(catalog.named("Emoji B"), Some(2));
+    assert_eq!(catalog.emoji_indices(), &[2, 0]);
+    assert_eq!(catalog.typeface(Some("AppleColorEmoji"), &[], &[], |i| i != 2).unwrap().primary, 0);
+}

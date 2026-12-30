@@ -139,12 +139,42 @@ fn may_format(text: &[u8]) -> bool {
 }
 
 pub fn split<'a>(draft: &str, marks: &[Mark], languages: &[&'a str], limit: usize) -> Messages<'a> {
+    split_parts(draft, None, marks, languages, limit).unwrap_or_default()
+}
+
+pub fn split_range<'a>(
+    draft: &str,
+    range: Range<usize>,
+    marks: &[Mark],
+    languages: &[&'a str],
+) -> Option<Messages<'a>> {
+    split_parts(draft, Some(range), marks, languages, 0)
+}
+
+fn split_parts<'a>(
+    draft: &str,
+    slice: Option<Range<usize>>,
+    marks: &[Mark],
+    languages: &[&'a str],
+    limit: usize,
+) -> Option<Messages<'a>> {
     let ascii = draft.is_ascii();
+    if let Some(ref r) = slice
+        && ascii
+        && (r.start > r.end || r.end > draft.len())
+    {
+        return None;
+    }
     let mut units: Vec<_> = if ascii {
         draft.bytes().map(u16::from).collect()
     } else {
         draft.encode_utf16().collect()
     };
+    if let Some(ref r) = slice
+        && (r.start > r.end || r.end > units.len())
+    {
+        return None;
+    }
     let mut messages = Messages {
         languages: languages.iter().copied().map(Cow::Borrowed).collect(),
         ..Messages::default()
@@ -162,11 +192,14 @@ pub fn split<'a>(draft: &str, marks: &[Mark], languages: &[&'a str], limit: usiz
     }
     let mut groups: Vec<_> = normalized.chunk_by(|a, b| a.kind == b.kind).collect();
     let mut clusters = Clusters::default();
-    let mut start = 0;
+    let mut start = slice.as_ref().map_or(0, |r| r.start);
     let mut local = Vec::new();
     let mut formatted = Vec::new();
     loop {
-        let end = cut(draft, &units, start, limit, &mut clusters);
+        let end = match &slice {
+            Some(r) => r.end,
+            None => cut(draft, &units, start, limit, &mut clusters),
+        };
         let retained = if ascii {
             trim(&units[start..end])
         } else {
@@ -209,6 +242,16 @@ pub fn split<'a>(draft: &str, marks: &[Mark], languages: &[&'a str], limit: usiz
         }
         let applied = &messages.text[text_start..];
         let mut keep = trim(applied);
+        if !keep.is_empty()
+            && formatted
+                .iter()
+                .any(|m| m.kind == Kind::Pre && m.start == 0)
+        {
+            keep.start = applied[..keep.start]
+                .iter()
+                .rposition(|&u| newline(u))
+                .map_or(0, |i| i + 1);
+        }
         if let Some(i) = applied[keep.end..]
             .windows(2)
             .rposition(|pair| pair == [13, 10])
@@ -241,8 +284,8 @@ pub fn split<'a>(draft: &str, marks: &[Mark], languages: &[&'a str], limit: usiz
             text: text_start..messages.text.len(),
             marks: mark_start..messages.marks.len(),
         });
-        if end == units.len() {
-            return messages;
+        if slice.is_some() || end == units.len() {
+            return Some(messages);
         }
         start = end;
     }

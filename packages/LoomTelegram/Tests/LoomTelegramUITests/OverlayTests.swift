@@ -5,12 +5,12 @@ import XCTest
 import LoomCompiler
 
 extension OverlayTests {
-    private func background(_ e: Element) -> CGColor? { (e.renderObject as? CALayer)?.backgroundColor }
+    private func background(_ view: LoomView, _ e: Element) -> CGColor? { displayLayers(view, e).compactMap(\.backgroundColor).first }
 
     func testOnHoverRunsOnceOnEnterAndOnceOnLeave() throws {
-        let view = try makeView("state on = true\nstate taps = 0\nstate inside = false\nstate changes = 0\nVStack { \(row) }")
+        let view = try makeButtonTestView("state on = true\nstate taps = 0\nstate inside = false\nstate changes = 0\nVStack { \(row) }")
         XCTAssertTrue(view.runtime.hoverHandlers)
-        let o = try overlay(view)
+        let o = try firstElement(view, .button)
         view.mouseMoved(with: mouse(.mouseMoved, at: o, in: view))
         view.mouseMoved(with: mouse(.mouseMoved, at: o, in: view, dx: 10))
         view.updateNow()
@@ -23,27 +23,27 @@ extension OverlayTests {
     }
 
     func testOverlayHoversPressesWithoutDimmingAndTaps() throws {
-        let view = try makeView("state on = true\nstate taps = 0\nstate inside = false\nstate changes = 0\nVStack { \(row) }")
-        let o = try overlay(view)
+        let view = try makeButtonTestView("state on = true\nstate taps = 0\nstate inside = false\nstate changes = 0\nVStack { \(row) }")
+        let o = try firstElement(view, .button)
         let theme = view.theme
-        XCTAssertNil(background(o))
+        XCTAssertNil(background(view, o))
         view.mouseMoved(with: mouse(.mouseMoved, at: o, in: view))
-        XCTAssertEqual(background(o), theme.colors["track"])
+        XCTAssertEqual(background(view, o), theme.colors["track"])
         view.mouseDown(with: mouse(.leftMouseDown, at: o, in: view))
-        XCTAssertEqual(background(o), theme.colors["surface"])
-        XCTAssertEqual((o.renderObject as? CALayer)?.opacity, 1)
+        XCTAssertEqual(background(view, o), theme.colors["surface"])
+        XCTAssertEqual(displayLayers(view, o).first { $0.backgroundColor != nil }?.opacity, 1)
         view.mouseUp(with: mouse(.leftMouseUp, at: o, in: view))
         view.updateNow()
-        XCTAssertEqual(background(o), theme.colors["track"])
+        XCTAssertEqual(background(view, o), theme.colors["track"])
         XCTAssertEqual(view.runtime.value(of: "taps"), .int(1))
     }
 
     func testDisabledOverlayIgnoresHoverPressAndTap() throws {
-        let view = try makeView("state on = false\nstate taps = 0\nstate inside = false\nstate changes = 0\nVStack { \(row) }")
-        let o = try overlay(view)
+        let view = try makeButtonTestView("state on = false\nstate taps = 0\nstate inside = false\nstate changes = 0\nVStack { \(row) }")
+        let o = try firstElement(view, .button)
         view.mouseMoved(with: mouse(.mouseMoved, at: o, in: view))
         view.mouseDown(with: mouse(.leftMouseDown, at: o, in: view))
-        XCTAssertNil(background(o))
+        XCTAssertNil(background(view, o))
         view.mouseUp(with: mouse(.leftMouseUp, at: o, in: view))
         view.updateNow()
         XCTAssertEqual(view.runtime.value(of: "taps"), .int(0))
@@ -51,18 +51,8 @@ extension OverlayTests {
     }
 
     func testHoveredOverlayViewIsReleased() throws {
-        weak var weakView: LoomView?
-        autoreleasepool {
-            let view = try? makeView("state on = true\nstate taps = 0\nstate inside = false\nstate changes = 0\nVStack { \(row) }")
-            if let view = view, let o = try? overlay(view) { view.mouseMoved(with: mouse(.mouseMoved, at: o, in: view)); view.mouseDown(with: mouse(.leftMouseDown, at: o, in: view)) }
-            weakView = view
-            windows.forEach { $0.contentView = nil; $0.close() }
-            windows = []
+        try assertPressedViewReleased {
+            try makeButtonTestView("state on = true\nstate taps = 0\nstate inside = false\nstate changes = 0\nVStack { \(row) }")
         }
-        let deadline = Date().addingTimeInterval(5)
-        while weakView != nil && Date() < deadline {
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
-        }
-        XCTAssertNil(weakView)
     }
 }

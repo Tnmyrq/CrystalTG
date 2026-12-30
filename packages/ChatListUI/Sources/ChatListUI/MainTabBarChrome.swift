@@ -2,7 +2,6 @@ import PlatformServices; import Foundation
 import TelegramUtils
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import InputDataUI
 import LoomCore
 import LoomUI
@@ -83,8 +82,7 @@ final class MainTabBarChrome {
         })
         (screen.view as? LoomHostView)?.isEventLess = true
         screen.loomView?.allowsHitTest = { [weak screen] local in
-            guard let view = screen?.loomView, let tabs = view.element(id: "tabs") else { return false }
-            let bounds = view.rect(of: tabs)
+            guard let view = screen?.loomView, let bounds = view.pageRect(id: "tabs") else { return false }
             let radius = min(bounds.width, bounds.height) / 2
             let core = bounds.insetBy(dx: radius, dy: radius)
             return hypot(local.x - min(max(local.x, core.minX), core.maxX), local.y - min(max(local.y, core.minY), core.maxY)) <= radius
@@ -250,7 +248,7 @@ final class MainTabBarModel {
         avatarDisposable.set((combineLatest(context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: account.peerId)), isPrivate) |> deliverOnMainQueue).start(next: { [weak self] peer, isPrivate in
             guard let self else { return }
             self.avatarRev += 1
-            self.images.avatar = (account, peer?._asPeer(), isPrivate, self.avatarRev)
+            self.images.avatar = (account, peer, isPrivate, self.avatarRev)
             self.schedulePush()
         }))
     }
@@ -262,6 +260,7 @@ final class MainTabBarModel {
             "key": .string(key),
             "id": .string(container?.identifier(of: tab) ?? ""),
             "title": tab.accessibilityTitle.map(Value.string) ?? .null,
+            "pluginHeader": (tab.controller as? LoomScreenController)?.currentState["pluginTabHeader"] ?? .bool(false),
         ]
         if case let .sticker(sticker) = tab.icon {
             observeAccounts(tab)
@@ -322,7 +321,7 @@ extension LocalAnimatedSticker {
     }
 }
 
-final class MainTabLottieLayer: LoomHostedArtwork {
+final class MainTabLottieLayer: LoomSlotArtwork {
     static let prefix = "mainTab.lottie:"
     static let patience = 0.5
     private let sticker: LocalAnimatedSticker
@@ -341,8 +340,8 @@ final class MainTabLottieLayer: LoomHostedArtwork {
         layer.contentsGravity = .resizeAspect
     }
 
-    override func arrange(_ element: Element, size: CGSize, scale: CGFloat, theme: LoomTheme) {
-        let next = theme.color(element.style.foreground, default: "text")
+    override func arrangeSlot(_ slot: any LoomMediaSlot, size: CGSize, scale: CGFloat, theme: LoomTheme) {
+        let next = theme.color(slot.foreground, default: "text")
         guard next != color || size != self.size || scale.animationScale != self.scale else { return }
         (color, self.size, self.scale) = (next, size, scale.animationScale)
         let playing = pendingPlay
@@ -394,7 +393,7 @@ final class MainTabBarImages: LoomLayeredImageSource {
     private static let avatarPrefix = "mainTab.avatar:"
     let fallback: LoomImageSource?
     private var stills: [String: LoomPixelImage] = [:]
-    var avatar: (account: Account, peer: Peer?, hidden: Bool, rev: Int)?
+    var avatar: (account: Account, peer: EnginePeer?, hidden: Bool, rev: Int)?
 
     init(fallback: LoomImageSource?) {
         self.fallback = fallback
@@ -417,15 +416,16 @@ final class MainTabBarImages: LoomLayeredImageSource {
             let parts = name.split(separator: ":")
             guard parts.count == 3, let points = Int(parts[1]), (1 ... 100).contains(points), let id = Int64(parts[2]) else { return nil }
             let account: Account
-            let peer: Peer
+            let peer: EnginePeer
             if name.hasPrefix(Self.avatarPrefix) {
                 guard let avatar, !avatar.hidden, let current = avatar.peer else { update(nil, false); return nil }
                 (account, peer) = (avatar.account, current)
             } else {
                 guard let info = accounts[AccountRecordId(rawValue: id)] else { update(nil, false); return nil }
-                (account, peer) = (info.account, info.peer)
+                (account, peer) = (info.account, EnginePeer(info.peer))
             }
-            let signal = peerAvatarImage(account: account, photo: .peer(peer, peer.smallProfileImage, peer.namePeerColor, peerDisplayLetters(peer), nil, nil), displayDimensions: NSMakeSize(size.width * scale, size.height * scale), font: .avatar(CGFloat(points)), genCap: true, synchronousLoad: false) |> deliverOnMainQueue
+            let raw = peer._asPeer()
+            let signal = peerAvatarImage(account: account, photo: .peer(raw, raw.smallProfileImage, raw.namePeerColor, peerDisplayLetters(raw), nil, nil), displayDimensions: NSMakeSize(size.width * scale, size.height * scale), font: .avatar(CGFloat(points)), genCap: true, synchronousLoad: false) |> deliverOnMainQueue
             let disposable = signal.start(next: { image, _ in
                 if let image { update(image, false) }
             })

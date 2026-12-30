@@ -8,7 +8,6 @@ import LoomCore
 import LoomSignalBridge
 import LoomUI
 import PlatformServices
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -152,17 +151,17 @@ extension ChatHistoryMediaModeTests {
         let search = ChatSearchView(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
         var requests: [String] = []
         search.searchInteractions = SearchInteractions({ _, _ in }, { requests.append($0.request) })
-        search.initToken(); search.setString("Al"); requests.removeAll()
-        search.cancelSearch()
-        XCTAssertTrue(search.tokenState == .from(query: "", complete: false) && requests == ["", ""])
+        search.initToken()
         XCTAssertTrue(search.field.onEditCommand?(.deleteBackward) == true)
-        XCTAssertTrue(search.tokenState == .none && requests == ["", "", ""])
+        XCTAssertEqual(search.tokenState, .none)
+        search.setString("lab report"); search.initToken(); search.setString("Ali"); requests.removeAll()
         search.completeToken("Alice")
         XCTAssertGreaterThan(search.placeholderTextInset, search.startTextInset)
-        search.setString("report"); requests.removeAll()
-        search.cancelSearch(); XCTAssertTrue(search.tokenState == .from(query: "Alice", complete: true) && requests == [""])
-        search.cancelSearch(); XCTAssertEqual(search.tokenState, .from(query: "", complete: false))
-        search.cancelSearch(); XCTAssertTrue(search.tokenState == .none && search.placeholderTextInset == search.startTextInset && requests == ["", "", ""])
+        XCTAssertEqual(requests, ["lab report"])
+        search.field.onCancel?()
+        XCTAssertTrue(search.tokenState == .none && search.query == "lab report" && search.placeholderTextInset == search.startTextInset)
+        search.initToken(); search.setString("Bo")
+        XCTAssertTrue(search.field.onEditCommand?(.cancel) == true && search.tokenState == .none && search.query == "lab report")
 
         let context = try makeLoomContext(), bounds = NSRect(x: 0, y: 0, width: 600, height: 480)
         let window = UITestBootstrap.window(size: bounds.size, deferred: false)
@@ -201,12 +200,12 @@ extension ChatHistoryMediaModeTests {
         let window = UITestBootstrap.window(size: bounds.size)
         context.playbackWindow = window
         defer { context.playbackWindow = nil; window.close() }
-        let channelId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(30))
+        let channelId = EnginePeer.Id(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(30))
         let channel = makeChatTestChannel(id: channelId, title: "Direct", info: .group(.init(flags: [])), flags: [.isMonoforum])
         let interaction = ChatInteraction(chatLocation: .peer(channelId), context: context, mode: .history)
         let chat = ChatControllerView(frame: bounds, chatInteraction: interaction)
         func open(_ id: Int64, _ name: String, stars: Int64) throws -> LoomRecord {
-            let payer = EnginePeer(user(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(id)), name: name))
+            let payer = EnginePeer(user(EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(id)), name: name))
             interaction.update { $0.updatingHeader {
                 $0.peer = channel
                 $0.mainPeer = channel
@@ -224,7 +223,7 @@ extension ChatHistoryMediaModeTests {
         }
         for (id, name, stars) in [(Int64(31), "Ada", Int64(10)), (32, "Grace", 10), (32, "Grace", 25)] {
             let panel = try open(id, name, stars: stars)
-            XCTAssertEqual(panel["targetId"]?.asString, String(PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(id)).toInt64()))
+            XCTAssertEqual(panel["targetId"]?.asString, String(EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(id)).toInt64()))
             XCTAssertEqual(panel["scopeId"]?.asString, String(channelId.toInt64()))
             XCTAssertEqual(panel["peerTitle"]?.asString, name)
             XCTAssertEqual(panel["amount"]?.asFiniteDouble, Double(stars))

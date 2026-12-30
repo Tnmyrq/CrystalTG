@@ -14,9 +14,11 @@ requires account
 
 import settingsRoot
 import account
+import time
 import ui
 import app
 import "./settings.namecolors.loom"
+import "telegram:refusals"
 import typedName from "telegram:typedName"
 import "telegram:avatar"
 import people from "telegram:people"
@@ -29,6 +31,7 @@ state bioJob = nil
 state savingBio = false
 state profile = nil from account.profile()
 state features = nil from app.features()
+state appLocale = nil from app.locale()
 state data = nil
 state canAdd = false from account.canAdd()
 state focus = ""
@@ -40,6 +43,7 @@ state initialized = false
 state aboutEdited = false
 state canSave = false
 state submitted = nil
+state saved = false
 state unsaved = false from ui.unsaved(hasDraft())
 state savingBirthday = ""
 state focused = ""
@@ -74,6 +78,11 @@ func dayStart(year, month, day) {
     let days = floor((153 * (month > 2 ? month - 3 : month + 9) + 2) / 5) + day - 1
     return (y * 365 + floor(y / 4) - floor(y / 100) + floor(y / 400) + days - 719468) * 86400
 }
+func birthdayLocale(locale) {
+    let base = locale.baseLanguage ?? ""
+    let language = base == "" ? locale.language : base
+    return language == nil ? nil : (locale.region ?? "") == "" ? language : language + "-" + locale.region
+}
 func birthdayText(birthday, locale) {
     let start = birthday == nil ? 0 : dayStart(birthday.year ?? 2000, birthday.month, birthday.day)
     let date = dateParts(start, "UTC")
@@ -88,7 +97,7 @@ func profileFields(profile) = profile == nil ? nil : [
     "aboutKnown": profile.cachedProfile != nil,
     "aboutLimit": profile.premium ? profile.premiumAboutLimit : profile.defaultAboutLimit,
     "premium": profile.premium,
-    "birthday": birthdayText(profile.cachedProfile.birthday, nil),
+    "birthday": birthdayText(profile.cachedProfile.birthday, birthdayLocale(appLocale)),
     "birthdayPrivacy": birthdayPrivacyKey(profile.birthdayPrivacy),
     "username": profileUsername(profile),
     "phone": profile.phone == nil || profile.phone == "" ? "" : app.formatPhone(profile.phone) ?? profile.phone,
@@ -106,11 +115,13 @@ on appear() {
 }
 
 func profileName(typed, old, next) = typed == old ? next : typed
-func hasDraft() = submitted != nil ? firstName != submitted.firstName || lastName != submitted.lastName || about != submitted.about
-    : data != nil && (firstName != data.firstName || lastName != data.lastName || (layout != 1 && (data.aboutKnown ? about != data.about : aboutEdited)))
+func bioTooLong() = utf16(about) > data.aboutLimit
+func hasBioDraft() = layout == 1 ? aboutEdited && (savingBio || bioTooLong()) : (data.aboutKnown ? about != data.about : aboutEdited)
+func hasDraft() = submitted != nil ? !saved
+    : data != nil && (firstName != data.firstName || lastName != data.lastName || hasBioDraft())
 
 on change(name) {
-    if name == "profile" {
+    if name == "profile" || name == "appLocale" {
         layout = accountInfoLayout
         heading = layout == 1 ? l10n("Telegram.PeerInfoController") : ""
         let fields = profileFields(profile)
@@ -139,8 +150,8 @@ on input(id, text) {
             bioJob.cancel()
             bioJob = after(1) { emit("saveBio") }
         }
-        aboutEdited = true
         acceptedAbout = layout == 1 ? about : text
+        aboutEdited = savingBio || submitted != nil || !data.aboutKnown || acceptedAbout != data.about
     }
 }
 
@@ -148,17 +159,20 @@ on submit(id) { if layout == 1 { emit("saveBio") } else { emit("done") } }
 
 on saveBio() {
     bioJob.cancel()
-    if aboutEdited && !savingBio && utf16(about) <= data.aboutLimit {
+    if aboutEdited && !savingBio && !bioTooLong() {
         let draft = trim(about)
         savingBio = true
+        var reply = nil
         try {
-            await account.updateProfile(nil, nil, draft)
+            reply = await race(account.updateProfile(nil, nil, draft), time.sleep(saveReplyTimeout))
+        } catch err { reply = err }
+        let outcome = saveReplyOutcome(reply)
+        savingBio = false
+        if outcome.saved {
             if trim(about) == draft { aboutEdited = false }
-            savingBio = false
             if aboutEdited { emit("saveBio") }
-        } catch err {
-            savingBio = false
-            if visible && err != "cancelled" { ui.alert(l10n("UnknownError")) }
+        } else if visible && outcome.showError {
+            ui.alert(l10n("UnknownError"))
         }
     }
 }
@@ -166,7 +180,7 @@ on saveBio() {
 on done() {
     if canSave {
         let name = typedName.person(firstName, lastName)
-        if utf16(about) > data.aboutLimit {
+        if bioTooLong() {
             ui.shake("about")
             if !data.premium { account.profileLimit("about", utf16(about)) }
         } else if name.first == "" {
@@ -177,20 +191,25 @@ on done() {
             if namesChanged || aboutChanged {
                 submitted = ["firstName": firstName, "lastName": lastName, "about": about]
                 updateSaveButton()
+                var reply = nil
                 try {
-                    await account.updateProfile(namesChanged ? name.first : nil, namesChanged ? name.last : nil, aboutChanged ? about : nil)
+                    reply = await race(account.updateProfile(namesChanged ? name.first : nil, namesChanged ? name.last : nil, aboutChanged ? about : nil), time.sleep(saveReplyTimeout))
+                } catch err { reply = err }
+                let outcome = saveReplyOutcome(reply)
+                if outcome.saved {
                     let unchanged = firstName == submitted.firstName && lastName == submitted.lastName && about == submitted.about
                     ui.success(1.5)
                     if unchanged && visible && data.uploadProgress == nil {
+                        saved = true
                         ui.done()
                     } else {
                         submitted = nil
                         updateSaveButton()
                     }
-                } catch err {
+                } else {
                     submitted = nil
                     updateSaveButton()
-                    if err != "cancelled" { ui.alert(l10n("UnknownError")) }
+                    if outcome.showError { ui.alert(l10n("UnknownError")) }
                 }
             } else {
                 ui.done()

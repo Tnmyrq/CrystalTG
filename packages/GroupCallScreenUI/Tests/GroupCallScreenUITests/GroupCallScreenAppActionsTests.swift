@@ -1,5 +1,4 @@
 import XCTest
-import Postbox
 import PlatformServices; import LoomUI; import Colors
 import TelegramContext
 import TelegramCore
@@ -14,6 +13,14 @@ final class GroupCallScreenAppActionsTests: XCTestCase {
         AppActions.unregister(.groupCallIsExternalChatOpen)
         super.tearDown()
     }
+
+    #if !canImport(AppKit)
+    func testGroupCallPinFollowsTheWindowStackingRequest() throws {
+        let window = makeGroupWindow(isStream: false)
+        try XCTUnwrap(window as? LoomPresentedWindow).staysOnTop = true
+        XCTAssertTrue(window.isPinned)
+    }
+    #endif
 
     func testGroupCallScreenAppActionsRegisterByTypedKey() {
         XCTAssertEqual(AppAction<Void, Bool>.groupCallIsExternalChatOpen.name, "groupCall.isExternalChatOpen")

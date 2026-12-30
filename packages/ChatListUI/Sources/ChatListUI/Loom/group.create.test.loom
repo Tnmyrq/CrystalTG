@@ -1,4 +1,4 @@
-test "a new group counts as unsaved until it is created, a suggested name alone does not" {
+test "a changed group counts as unsaved, a suggested name alone does not" {
     set(peerIds: ["100"], initialPeers: ["100"], name: "Studio Chat")
     handle("appear")
     expect(!hasDraft())
@@ -16,8 +16,19 @@ test "a new group counts as unsaved until it is created, a suggested name alone 
     expect(!hasDraft())
     handle("timerPicked", args: [86400])
     expect(hasDraft())
+}
+
+test "a new group stays unsaved until it is created" {
+    scenario("slow")
+    handle("appear")
+    set(name: "Lake club")
     handle("done")
-    expectCall("peers.createGroup", count: 1)
+    expect(bar.loading && hasDraft())
+    advance(499)
+    expectCall("ui.publish", count: 0)
+    expect(hasDraft())
+    advance(1)
+    expectCall("ui.publish", args: [["55", ""]], count: 1)
     expect(!hasDraft())
 }
 
@@ -31,6 +42,21 @@ test "a group's name loses the spaces around it" {
     set(name: " Friends ", requiresUsername: false)
     handle("done")
     expectCall("peers.createGroup", args: ["Friends", peerIds, timeout(), "", requiresForum, supergroup || requiresForum], count: 1)
+}
+
+test "an oversized group name stays editable and the exact limit is accepted" {
+    set(name: "", opened: "")
+    type("name", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa👩‍🚀Z")
+    expect(name == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa👩‍🚀Z" && hasDraft())
+    expect(element("nameCounter").exists && element("nameCounter").text == "-1")
+    handle("done")
+    expectCall("ui.shake", args: ["name"], count: 1)
+    expectCall("peers.createGroup", count: 0)
+    expect(name == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa👩‍🚀Z" && hasDraft() && !creating)
+    set(name: " aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa👩‍🚀 ")
+    expect(!element("nameCounter").exists)
+    handle("done")
+    expectCall("peers.createGroup", args: [trim(name), peerIds, timeout(), "", requiresForum, supergroup || requiresForum], count: 1)
 }
 
 test "a new group gets the auto-delete time that the page shows" {
@@ -199,11 +225,24 @@ test "timer 2147483647" {
 
 test "the add row asks for members and a member row offers removal" {
     tap("add")
-    expectCall("ui.pickPeers", args: ["added", ["kind": "users", "title": "Select users", "exclude": ["100", "101", "102"]]], count: 1)
+    expectCall("ui.pickPeers", args: ["added", ["kind": "users", "title": "Select users", "exclude": ["100", "101", "102"], "limit": 197]], count: 1)
     tap("101")
     expectCall("ui.menu", count: 1)
     handle("memberMenu", args: ["101"])
     expect(state("peerIds") == ["100", "102"])
+}
+
+test "adding members obeys the group limit in the picker, in the list and on create" {
+    set(options: ["ready": true], limits: ["maxGroupMembers": 2, "maxSupergroupMembers": 200000], peerIds: ["100"], name: "Team")
+    expect(element("add").exists)
+    tap("add")
+    expectCall("ui.pickPeers", args: ["added", ["kind": "users", "title": "Select users", "exclude": ["100"], "limit": 1]], count: 1)
+    handle("added", args: [["101", "102"]])
+    expect(state("peerIds") == ["100", "101"] && !element("add").exists)
+    handle("open", args: ["add"])
+    expectCall("ui.pickPeers", count: 1)
+    handle("done")
+    expectCall("peers.createGroup", args: ["Team", ["100", "101"], 86400, "", false, false], count: 1)
 }
 
 test "the timer row opens the timer menu" {
@@ -291,4 +330,71 @@ test "the name cannot be typed into while the group is created" {
     expect(creating)
     type("name", " NEW")
     expect(name == "Friends")
+}
+
+test "a refused name is scrolled back into view" {
+    scenario("short")
+    set(name: "")
+    scroll(100000)
+    expect(element("name").frame.y < 0)
+    handle("done")
+    advance(1000)
+    expect(element("name").frame.y >= 0)
+}
+
+test "removing a member changes the suggested title sent with the remaining member" {
+    set(peerIds: ["100", "101"], initialPeers: ["100", "101"])
+    set(suggestedMembers: [["title": "Me"], ["title": "Lin"], ["title": "Bob"]])
+    handle("change", args: ["suggestedMembers"])
+    expect(name == "Me & Lin, Bob" && !hasDraft())
+    handle("memberMenu", args: ["101"])
+    set(suggestedMembers: [["title": "Me"], ["title": "Lin"]])
+    handle("change", args: ["suggestedMembers"])
+    expect(name == "Me & Lin" && hasDraft())
+    handle("done")
+    expectCall("peers.createGroup", args: ["Me & Lin", ["100"], timeout(), "", false, false], count: 1)
+}
+
+test "adding a member updates the suggestion and removing the last member clears it" {
+    set(peerIds: ["100"], initialPeers: ["100"])
+    set(suggestedMembers: [["title": "Me"], ["title": "Lin"]])
+    handle("change", args: ["suggestedMembers"])
+    handle("added", args: [["101"]])
+    set(suggestedMembers: [["title": "Me"], ["title": "Lin"], ["title": "Bob"]])
+    handle("change", args: ["suggestedMembers"])
+    expect(name == "Me & Lin, Bob")
+    handle("memberMenu", args: ["101"])
+    handle("memberMenu", args: ["100"])
+    set(suggestedMembers: [["title": "Me"]])
+    handle("change", args: ["suggestedMembers"])
+    expect(name == "")
+}
+
+test "a member change keeps an edited suggestion" {
+    set(peerIds: ["100"])
+    set(suggestedMembers: [["title": "Me"], ["title": "Lin"]])
+    handle("change", args: ["suggestedMembers"])
+    type("name", " at work")
+    handle("added", args: [["101"]])
+    set(suggestedMembers: [["title": "Me"], ["title": "Lin"], ["title": "Bob"]])
+    handle("change", args: ["suggestedMembers"])
+    expect(name == "Me & Lin at work")
+}
+
+test "a member change keeps a supplied title" {
+    set(name: "Book club", peerIds: [])
+    handle("appear")
+    handle("added", args: [["100"]])
+    set(suggestedMembers: [["title": "Me"], ["title": "Lin"]])
+    handle("change", args: ["suggestedMembers"])
+    expect(name == "Book club")
+}
+
+test "a public group at the limit of links is called a group, and the chat to free a link from is neutral" {
+    set(name: "Friends", requiresUsername: true)
+    set(options: ["ready": true, "requiresUsername": true, "prefix": "", "channels": [["id": "7", "title": "News", "username": "news"]]])
+    handle("done")
+    expectCall("ui.alert", args: ["The group must be public. Please choose a username."], count: 1)
+    handle("remove", args: ["7"])
+    expectCall("ui.confirm", args: ["revokeConfirmed", nil, "Are you sure you want to remove this public link and make the chat private?"], count: 1)
 }

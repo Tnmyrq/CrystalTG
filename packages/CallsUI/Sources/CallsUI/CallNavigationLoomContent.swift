@@ -3,7 +3,7 @@ import InputDataUI
 import PlatformServices
 import LoomCore
 import LoomUI
-import Postbox
+import TelegramCore
 import SwiftSignalKit
 import TelegramCallsCore
 import TelegramUtils
@@ -74,12 +74,13 @@ public final class CallNavigationLoomContent {
 
     public static func binding(for session: PCallSession) -> Binding {
         let account = session.account
-        let peer = Signal<Peer?, NoError>.single(session.peer)
-            |> then(account.postbox.loadedPeerWithId(session.peerId) |> map(Optional.init) |> deliverOnMainQueue)
+        let engine = TelegramEngine(account: account)
+        let peer = Signal<EnginePeer?, NoError>.single(session.peer.map(EnginePeer.init))
+            |> then(engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: session.peerId)) |> filter { $0 != nil } |> take(1) |> deliverOnMainQueue)
         let accountCount = session.sharedContext.activeAccounts |> map { $0.accounts.count } |> distinctUntilChanged
-        let accountPeer = account.postbox.loadedPeerWithId(account.peerId) |> map(Optional.init)
+        let accountPeer = engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: account.peerId)) |> filter { $0 != nil } |> take(1)
         let facts = combineLatest(queue: .mainQueue(), session.state, peer, accountPeer, accountCount) |> map {
-            callBarFacts($0, title: $1?.displayTitle, accountName: $2?.compactDisplayTitle, accountUsername: $2?.addressName, accountCount: $3)
+            callBarFacts($0, title: $1?._asPeer().displayTitle, accountName: $2?._asPeer().compactDisplayTitle, accountUsername: $2?._asPeer().addressName, accountCount: $3)
         }
         return Binding(
             facts: facts, audioLevel: session.audioLevel, canBeRemoved: session.canBeRemoved, isFlat: session.sharedContext.isLite(.blur),
@@ -151,13 +152,13 @@ public final class CallNavigationLoomContent {
     private func apply(_ facts: LoomRecord) {
         self.facts = facts
         let arguments: [Value] = [.record(facts), .bool(binding?.isFlat ?? false), .double(Date().timeIntervalSince1970)]
-        screen.view.runtime.handle("skin", [LoomSkinHost.chat?.tokens ?? .record(LoomRecord())])
-        if screen.view.bounds.width > 0 { screen.handle("call", arguments) } else { screen.view.runtime.handle("call", arguments) }
+        screen.view.dispatch("skin", [LoomSkinHost.chat?.tokens ?? .record(LoomRecord())])
+        if screen.view.bounds.width > 0 { screen.handle("call", arguments) } else { screen.view.dispatch("call", arguments) }
         updateHostHeight()
     }
 
     private func updateHostHeight() {
-        guard let measured = screen.view.runtime.value(of: "hostHeight")?.asDouble, CGFloat(measured) != hostHeight else { return }
+        guard let measured = screen.view.value(of: "hostHeight")?.asDouble, CGFloat(measured) != hostHeight else { return }
         hostHeight = CGFloat(measured)
         if let navigation, navigation.hasHeader(.call), navigation.headerOwners[.call] === self {
             navigation.showHeader(.call, view: screen.view, height: 47, realHeight: hostHeight)
@@ -168,6 +169,6 @@ public final class CallNavigationLoomContent {
         let size = screen.view.bounds.size
         guard contentSize != size else { return }
         contentSize = size
-        screen.view.runtime.handle("resize", [.double(size.width), .double(size.height)])
+        screen.view.dispatch("resize", [.double(size.width), .double(size.height)])
     }
 }

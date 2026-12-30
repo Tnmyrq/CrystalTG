@@ -10,12 +10,13 @@ final class GalleryThumbnails {
     private var itemsByKey: [String: MGalleryItem] = [:]
     private var imageKeys: Set<String> = []
     private static let selectionDocument = try? LoomScreenSource.bundled(id: "gallery.thumbnail-selection", bundle: .module).bundledDocument()
-    private lazy var selectionRuntime = Self.selectionDocument.map { LoomRuntime(document: $0, trust: .app) }
+    private lazy var selectionRuntime = Self.selectionDocument.map { LoomRule(document: $0, trust: .app) }
     private var nextKey = 0
     private var revision = 0
     private var selectedKey: String?
     private var records: [Value] = []
     private(set) var items: [MGalleryItem] = []
+    var ends: [Value] = []
 
     func item(_ key: String) -> MGalleryItem? { itemsByKey[key] }
 
@@ -29,6 +30,7 @@ final class GalleryThumbnails {
         revision += 1
         onUpdate?(.record([
             "index": .int(index), "total": .int(galleryItems.count),
+            "ends": .list(ends),
             "items": .list(records), "selectedKey": selectedKey.map(Value.string) ?? .null,
             "revision": .int(revision), "animated": .bool(animated),
         ]))
@@ -60,15 +62,9 @@ final class GalleryThumbnails {
         }
 
         var newImages: [String: LoomMediaImages.Item] = [:]
-        let records: [Value] = items.map { item in
-            let key: String
-            if let existing = keys[item.stableId] {
-                key = existing
-            } else {
-                key = String(nextKey)
-                nextKey += 1
-                keys[item.stableId] = key
-            }
+        records = items.map { item in
+            let key = keys[item.stableId] ?? String(nextKey)
+            if keys.updateValue(key, forKey: item.stableId) == nil { nextKey += 1 }
             if itemsByKey[key] !== item {
                 itemsByKey[key] = item
                 if let thumbnail = Self.thumbnail(for: item) {
@@ -85,14 +81,12 @@ final class GalleryThumbnails {
             ])
         }
         images.update(newImages)
-        self.records = records
     }
 
     func thumbnailSelection(count: Int, requested: Int, entry: (Int) -> GalleryEntry) -> (index: Int, range: Range<Int>) {
         guard let selectionRuntime else { return (requested, 0 ..< 0) }
         let facts = (0 ..< count).map { Self.thumbnailFacts(entry($0)) }
-        selectionRuntime.handle("select", [.list(facts), .int(requested)])
-        guard case let .record(selection) = selectionRuntime.value(of: "selection"),
+        guard case let .record(selection) = selectionRuntime.run("select", [.list(facts), .int(requested)], reading: "selection"),
               let index = selection["index"]?.asInt,
               let start = selection["start"]?.asInt, let end = selection["end"]?.asInt,
               start >= 0, start <= end, end <= count else { return (requested, 0 ..< 0) }

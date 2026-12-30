@@ -3,7 +3,7 @@ import ChatCore
 import ChatInputPanel
 import LoomCore
 import LoomUI
-import Postbox
+import TelegramCore
 import TelegramContext
 
 private let installChatInputPanelHooksOnce: Void = {
@@ -22,10 +22,9 @@ func installChatInputPanelHooksIfNeeded() {
 }
 
 extension ChatInteraction {
-    func launchMediaSendFlight(_ view: LoomView, _ element: Element, _ mediaId: MediaId) {
+    func launchMediaSendFlight(_ view: LoomView, _ rect: CGRect, _ layer: LoomHostLayer?, _ mediaId: EngineMedia.Id) {
         guard let mediaSendFlight else { return }
-        let rect = view.rect(of: element)
-        if let flight = ChatMediaSendFlightSource(view: view, rect: rect, sourceLayer: element.renderObject as? LoomHostLayer, capture: view.snapshotPicture(in: rect)) {
+        if let flight = ChatMediaSendFlightSource(view: view, rect: rect, sourceLayer: layer, capture: view.snapshotPicture(in: rect)) {
             mediaSendFlight.launch(flight, mediaId: mediaId)
         }
     }

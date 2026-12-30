@@ -1,6 +1,5 @@
 import Foundation
 import XCTest
-import Postbox
 import SwiftSignalKit
 import InputView
 @testable import TelegramCore
@@ -8,40 +7,39 @@ import TelegramUtils
 @testable import ChatHistoryModel
 
 final class ChatHistoryModelCompactionTests: XCTestCase {
-    private let accountId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(10))
-    private let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
-    private let groupId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(77))
+    private let peerId = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
+    private let groupId = EnginePeer.Id(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(77))
 
-    private func msgId(_ id: Int32, peer: PeerId? = nil) -> MessageId {
-        MessageId(peerId: peer ?? peerId, namespace: Namespaces.Message.Cloud, id: id)
+    private func msgId(_ id: Int32, peer: EnginePeer.Id? = nil) -> EngineMessage.Id {
+        EngineMessage.Id(peerId: peer ?? peerId, namespace: Namespaces.Message.Cloud, id: id)
     }
 
     private func makeMessage(
         _ id: Int32,
-        peer: PeerId? = nil,
+        peer: EnginePeer.Id? = nil,
         timestamp: Int32 = 1_700_000_000,
-        flags: MessageFlags = [.Incoming],
-        author: Peer? = nil,
+        flags: EngineMessage.Flags = [.Incoming],
+        author: EngineRawPeer? = nil,
         text: String = "hello",
-        attributes: [MessageAttribute] = [],
-        media: [Media] = [],
-        peers: [PeerId: Peer] = [:],
+        attributes: [EngineMessage.Attribute] = [],
+        media: [EngineRawMedia] = [],
+        peers: [EnginePeer.Id: EngineRawPeer] = [:],
         groupingKey: Int64? = nil,
-        groupInfo: MessageGroupInfo? = nil
-    ) -> Message {
-        Message(
+        groupInfo: EngineMessage.GroupInfo? = nil
+    ) -> EngineRawMessage {
+        EngineRawMessage(
             stableId: UInt32(id), stableVersion: 0, id: msgId(id, peer: peer),
             globallyUniqueId: nil, groupingKey: groupingKey, groupInfo: groupInfo, threadId: nil,
             timestamp: timestamp, flags: flags, tags: [], globalTags: [], localTags: [], customTags: [],
             forwardInfo: nil, author: author, text: text, attributes: attributes, media: media,
-            peers: SimpleDictionary(peers), associatedMessages: SimpleDictionary(), associatedMessageIds: [],
+            peers: EngineSimpleDictionary(peers), associatedMessages: EngineSimpleDictionary(), associatedMessageIds: [],
             associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:]
         )
     }
 
     func testChatInterfaceStateRoundTripAndTransitions() throws {
         let m1 = msgId(1), m2 = msgId(2), m3 = msgId(3)
-        let scroll = ChatInterfaceHistoryScrollState(messageIndex: MessageIndex(id: m1, timestamp: 500), relativeOffset: 12.5)
+        let scroll = ChatInterfaceHistoryScrollState(messageIndex: EngineMessage.Index(id: m1, timestamp: 500), relativeOffset: 12.5)
         let actions = ChatInterfaceMessageActionsState(closedButtonKeyboardMessageId: m2, processedSetupReplyMessageId: m3)
         let reply = EngineMessageReplySubject(messageId: m1, quote: nil, innerSubject: nil)
         let state = ChatInterfaceState()
@@ -119,8 +117,19 @@ final class ChatHistoryModelCompactionTests: XCTestCase {
 
         let editState = ChatEditState(message: message)
         XCTAssertFalse(editState.canEditMedia)
-        let image = TelegramMediaImage(imageId: MediaId(namespace: 0, id: 1), representations: [], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
-        let withMedia = editState.withUpdatedMedia(image).withUpdatedLoadingState(.progress(0.5)).withUpdatedEditedData(OpaqueEditedImageData(7)).withUpdatedInvertMedia(true)
+        let image = TelegramMediaImage(imageId: EngineMedia.Id(namespace: 0, id: 1), representations: [], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+        let sent = ChatEditState(message: message.withUpdatedMedia([image]))
+        XCTAssertEqual([sent, sent.withUpdatedInvertMedia(true), sent.withUpdatedLinkBelowMessage(false), sent.withUpdatedLargeMedia(true)].map(\.hasUnsavedChanges), [false, true, true, true])
+        XCTAssertTrue(sent.withUpdatedMedia(image) === sent)
+        let replacement = TelegramMediaImage(imageId: EngineMedia.Id(namespace: 0, id: 2), representations: [], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+        let replaced = sent.withUpdatedMedia(replacement)
+        XCTAssertTrue(replaced.hasUnsavedChanges)
+        XCTAssertTrue(replaced.originalMedia === replacement)
+        let withMedia = editState.withUpdatedMedia(image, editedData: OpaqueEditedImageData(7))
+            .withUpdatedLoadingState(.progress(0.5)).withUpdatedInvertMedia(true)
+        XCTAssertTrue(replaced.withUpdatedMedia(image, editedData: withMedia.editedData).originalMedia === replacement)
+        XCTAssertNil(withMedia.withUpdatedMedia(replacement).editedData)
+        XCTAssertNil(withMedia.withUpdatedMedia(image).editedData)
         XCTAssertTrue(withMedia.canEditMedia)
         XCTAssertTrue(withMedia.addedMedia)
         XCTAssertEqual(withMedia.message.stableVersion, 1)
@@ -130,11 +139,12 @@ final class ChatHistoryModelCompactionTests: XCTestCase {
         XCTAssertNotEqual(editState, withMedia)
         let input = ChatTextInputState(inputText: "Wednesday", selectionRange: 3 ..< 6, attributes: [.bold(0 ..< 9)])
         let typed = editState.withUpdated(state: input).withUpdatedDisableUrlPreview("https://example.com").withUpdatedLinkBelowMessage(false).withUpdatedLargeMedia(true)
+        XCTAssertTrue(typed.hasUnsavedChanges)
         XCTAssertEqual(typed.withUpdatedMedia(image).withoutAddedMedia(), typed)
-        XCTAssertEqual(ChatInterfaceHistoryScrollState(messageIndex: MessageIndex(id: m1, timestamp: 1), relativeOffset: 1.5),
-                       ChatInterfaceHistoryScrollState(messageIndex: MessageIndex(id: m1, timestamp: 1), relativeOffset: 1.5))
-        XCTAssertNotEqual(ChatInterfaceHistoryScrollState(messageIndex: MessageIndex(id: m1, timestamp: 1), relativeOffset: 1.5),
-                          ChatInterfaceHistoryScrollState(messageIndex: MessageIndex(id: m1, timestamp: 1), relativeOffset: 2.5))
+        XCTAssertEqual(ChatInterfaceHistoryScrollState(messageIndex: EngineMessage.Index(id: m1, timestamp: 1), relativeOffset: 1.5),
+                       ChatInterfaceHistoryScrollState(messageIndex: EngineMessage.Index(id: m1, timestamp: 1), relativeOffset: 1.5))
+        XCTAssertNotEqual(ChatInterfaceHistoryScrollState(messageIndex: EngineMessage.Index(id: m1, timestamp: 1), relativeOffset: 1.5),
+                          ChatInterfaceHistoryScrollState(messageIndex: EngineMessage.Index(id: m1, timestamp: 1), relativeOffset: 2.5))
     }
 
     func testSynchronizeableInputStateUpdatesTimestamp() {
@@ -153,7 +163,7 @@ final class ChatHistoryModelCompactionTests: XCTestCase {
         let d1 = ChatHistoryEntryData(nil, MessageEntryAdditionalData(isRevealed: true), nil, isFakeMessage: true, isBelow: true)
         let e1: ChatHistoryEntry = .MessageEntry(m1, m1.index, true, .bubble, full, nil, d1)
         let e2: ChatHistoryEntry = .MessageEntry(m2, m2.index, false, .bubble, full, nil, ChatHistoryEntryData())
-        let group: ChatHistoryEntry = .groupedPhotos([e1, e2], groupInfo: MessageGroupInfo(stableId: 9))
+        let group: ChatHistoryEntry = .groupedPhotos([e1, e2], groupInfo: EngineMessage.GroupInfo(stableId: 9))
         XCTAssertEqual(e1.message?.id, m1.id)
         XCTAssertNil(group.message)
         XCTAssertEqual(group.firstMessage?.id, m1.id)
@@ -164,10 +174,16 @@ final class ChatHistoryModelCompactionTests: XCTestCase {
         XCTAssertEqual(group.withUpdatedRenderType(.list).renderType, .list)
     }
 
+    func testASongOnlyNamesATitleAndAPerformerItHas() {
+        for (title, performer, shown, by) in [("", "", nil, nil), ("", "Lab", nil, "Lab"), ("  ", "Lab", nil, "Lab"), ("A", " ", "A", nil), ("A", "Lab", "A", "Lab")] as [(String, String, String?, String?)] {
+            XCTAssertEqual(Sender.songAttribute(.init(duration: 3.5, title: title, performer: performer)), .Audio(isVoice: false, duration: 3, title: shown, performer: by, waveform: nil))
+        }
+    }
+
     func testVoiceTranscriptAlbumsAndSpoiler() {
-        let voice = TelegramMediaFile(fileId: MediaId(namespace: 0, id: 1), partialReference: nil, resource: LocalFileMediaResource(fileId: 1), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "audio/ogg", size: 10, attributes: [.Audio(isVoice: true, duration: 5, title: nil, performer: nil, waveform: nil)], alternativeRepresentations: [])
-        let video = TelegramMediaFile(fileId: MediaId(namespace: 0, id: 2), partialReference: nil, resource: LocalFileMediaResource(fileId: 2), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 10, attributes: [.Video(duration: 5, size: PixelDimensions(width: 100, height: 100), flags: [], preloadSize: nil, coverTime: nil, videoCodec: nil)], alternativeRepresentations: [])
-        let round = TelegramMediaFile(fileId: MediaId(namespace: 0, id: 3), partialReference: nil, resource: LocalFileMediaResource(fileId: 3), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 10, attributes: [.Video(duration: 5, size: PixelDimensions(width: 100, height: 100), flags: [.instantRoundVideo], preloadSize: nil, coverTime: nil, videoCodec: nil)], alternativeRepresentations: [])
+        let voice = TelegramMediaFile(fileId: EngineMedia.Id(namespace: 0, id: 1), partialReference: nil, resource: LocalFileMediaResource(fileId: 1), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "audio/ogg", size: 10, attributes: [.Audio(isVoice: true, duration: 5, title: nil, performer: nil, waveform: nil)], alternativeRepresentations: [])
+        let video = TelegramMediaFile(fileId: EngineMedia.Id(namespace: 0, id: 2), partialReference: nil, resource: LocalFileMediaResource(fileId: 2), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 10, attributes: [.Video(duration: 5, size: PixelDimensions(width: 100, height: 100), flags: [], preloadSize: nil, coverTime: nil, videoCodec: nil)], alternativeRepresentations: [])
+        let round = TelegramMediaFile(fileId: EngineMedia.Id(namespace: 0, id: 3), partialReference: nil, resource: LocalFileMediaResource(fileId: 3), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: 10, attributes: [.Video(duration: 5, size: PixelDimensions(width: 100, height: 100), flags: [.instantRoundVideo], preloadSize: nil, coverTime: nil, videoCodec: nil)], alternativeRepresentations: [])
         XCTAssertTrue(Sender.canHaveSpoiler(video))
         XCTAssertFalse(Sender.canHaveSpoiler(round))
         XCTAssertFalse(Sender.canHaveSpoiler(voice))

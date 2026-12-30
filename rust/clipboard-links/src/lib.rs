@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::fmt::Write;
+use std::borrow::Cow;
 use telegram_characters::{canonical, cluster_end, extends_the_last};
 use telegram_host_names::to_ascii;
 
@@ -23,6 +23,13 @@ fn clusters(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn is_mozilla(format: &str) -> bool {
+    if format.is_ascii() {
+        return format
+            .bytes()
+            .filter(|&byte| byte != b'"' && !char::from(byte).is_whitespace())
+            .map(|byte| byte.to_ascii_lowercase())
+            .eq(MOZILLA.bytes());
+    }
     let lower: String = format.chars().flat_map(char::to_lowercase).collect();
     let kept = |cluster: &&str| *cluster != "\"" && !cluster.chars().next().is_some_and(char::is_whitespace);
     canonical(&clusters(&lower).filter(kept).collect::<String>()) == MOZILLA
@@ -40,15 +47,41 @@ fn is_escape(bytes: &[u8], place: usize) -> bool {
     matches!(bytes.get(place..place + 3), Some([b'%', high, low]) if high.is_ascii_hexdigit() && low.is_ascii_hexdigit())
 }
 
+fn escape(out: &mut String, byte: u8) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out.push('%');
+    out.push(char::from(HEX[usize::from(byte >> 4)]));
+    out.push(char::from(HEX[usize::from(byte & 15)]));
+}
+
 fn append(out: &mut String, part: &str, also: &[u8]) {
     let bytes = part.as_bytes();
     for (place, &byte) in bytes.iter().enumerate() {
         if is_plain(byte) || also.contains(&byte) || is_escape(bytes, place) {
             out.push(char::from(byte));
         } else {
-            let _ = write!(out, "%{byte:02X}");
+            escape(out, byte);
         }
     }
+}
+
+fn decodes_to_utf8(host: &str) -> bool {
+    if !host.contains('%') {
+        return true;
+    }
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let mut bytes = host.bytes();
+    let mut decoded = Vec::with_capacity(host.len());
+    while let Some(byte) = bytes.next() {
+        decoded.push(match byte {
+            b'%' => match (bytes.next().and_then(digit), bytes.next().and_then(digit)) {
+                (Some(high), Some(low)) => (high << 4 | low) as u8,
+                _ => return false,
+            },
+            byte => byte,
+        });
+    }
+    std::str::from_utf8(&decoded).is_ok()
 }
 
 fn append_host(out: &mut String, host: &str) -> Option<bool> {
@@ -70,7 +103,7 @@ fn append_host(out: &mut String, host: &str) -> Option<bool> {
             || (place > 1 && is_escape(bytes, place - 2))
     });
     out.push_str(host);
-    is_valid.then(|| !host.is_empty() && percent_decoded(host).is_some_and(|host| !host.contains('\u{fffd}')))
+    is_valid.then(|| !host.is_empty() && decodes_to_utf8(host))
 }
 
 pub fn web_url(text: &str) -> Option<String> {
@@ -114,16 +147,18 @@ pub fn web_url(text: &str) -> Option<String> {
                     || (place > 0 && is_escape(bytes, place - 1))
                     || (place > 1 && is_escape(bytes, place - 2))
             });
-            if is_written {
-                out.push_str(if zone.starts_with("25") { "%" } else { "%25" });
-                out.push_str(zone);
+            if is_written && zone.starts_with("25") {
+                if !decodes_to_utf8(zone) {
+                    return None;
+                }
+                out.push_str(&written);
             } else {
                 out.push_str("%25");
                 for byte in zone.bytes() {
                     if is_unreserved(byte) {
                         out.push(char::from(byte));
                     } else {
-                        let _ = write!(out, "%{byte:02X}");
+                        escape(&mut out, byte);
                     }
                 }
             }
@@ -164,7 +199,7 @@ pub fn web_url(text: &str) -> Option<String> {
 
 fn file_path_url(path: &str, is_directory: bool) -> String {
     let path = match path.trim_end_matches('/') {
-        "" => path,
+        "" if !is_directory => "/",
         trimmed if !is_directory => trimmed,
         _ => path,
     };
@@ -173,7 +208,7 @@ fn file_path_url(path: &str, is_directory: bool) -> String {
         if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&byte) {
             url.push(char::from(byte));
         } else {
-            let _ = write!(url, "%{byte:02X}");
+            escape(&mut url, byte);
         }
     }
     if is_directory && !url.ends_with('/') {
@@ -182,7 +217,10 @@ fn file_path_url(path: &str, is_directory: bool) -> String {
     url
 }
 
-fn percent_decoded(text: &str) -> Option<String> {
+fn percent_decoded(text: &str) -> Option<Cow<'_, str>> {
+    if !text.contains('%') {
+        return Some(Cow::Borrowed(text));
+    }
     let mut bytes = text.bytes();
     let mut decoded = Vec::with_capacity(text.len());
     let digit = |byte: u8| char::from(byte).to_digit(16);
@@ -201,7 +239,7 @@ fn percent_decoded(text: &str) -> Option<String> {
             _ => return None,
         }
     }
-    Some(out)
+    Some(Cow::Owned(out))
 }
 
 fn has(text: &str, part: &str) -> bool {
@@ -210,6 +248,10 @@ fn has(text: &str, part: &str) -> bool {
 }
 
 fn after<'a>(text: &'a str, prefix: &str, count: usize) -> Option<&'a str> {
+    if text.is_ascii() {
+        let (head, rest) = text.split_at_checked(count)?;
+        return head.eq_ignore_ascii_case(prefix).then_some(rest);
+    }
     let mut end = 0;
     for _ in 0..count {
         end += clusters(&text[end..]).next()?.len();
@@ -218,11 +260,11 @@ fn after<'a>(text: &'a str, prefix: &str, count: usize) -> Option<&'a str> {
 }
 
 pub fn file_url(uri: &str, is_directory: bool) -> Option<String> {
+    after(uri, "file:/", 6)?;
     let lower = uri.to_lowercase();
     if has(&lower, "%2f") || has(uri, "?") || has(uri, "#") {
         return None;
     }
-    after(uri, "file:/", 6)?;
     let location = after(uri, "file:", 5)?;
     let rest = after(location, "//", 2).unwrap_or(location);
     let mut slash = 0;
@@ -245,14 +287,9 @@ fn mozilla_links(data: &[u8]) -> Option<Vec<String>> {
     }
     let units = pairs.iter().map(|&pair| u16::from_le_bytes(pair));
     let text: String = char::decode_utf16(units).collect::<Result<_, _>>().ok()?;
-    let mut lines = vec![String::new()];
-    for cluster in clusters(&text).skip_while(|&cluster| cluster == "\u{feff}").take_while(|&cluster| cluster != "\0") {
-        match cluster {
-            "\n" | "\r\n" => lines.push(String::new()),
-            _ => lines.last_mut()?.push_str(cluster),
-        }
-    }
-    Some(lines.iter().step_by(2).filter_map(|line| web_url(line)).collect())
+    let text = text.trim_start_matches('\u{feff}');
+    let list = text.split_once('\0').map_or(text, |(list, _)| list);
+    Some(list.lines().step_by(2).filter_map(web_url).collect())
 }
 
 fn is_blank(letter: char) -> bool {
@@ -272,7 +309,8 @@ pub fn links(data: &[u8], format: &str) -> Links {
         let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
         let Ok(line) = std::str::from_utf8(line) else { continue };
         let uri = line.trim_matches(is_blank);
-        if let Some(file) = file_url(uri, clusters(uri).last() == Some("/")) {
+        let directory = uri.ends_with('/') && (uri.is_ascii() || clusters(uri).last() == Some("/"));
+        if let Some(file) = file_url(uri, directory) {
             found.files.push(file);
         } else if let Some(url) = web_url(uri) {
             found.web.push(url);
@@ -292,12 +330,21 @@ pub fn contents(links: &Links) -> Vec<(&'static str, Vec<u8>)> {
     }
     let mut result = vec![("text/uri-list", list.into_bytes())];
     if !links.files.is_empty() {
-        let files = format!("copy\n{}", links.files.join("\n"));
+        let mut files = String::with_capacity(4 + links.files.iter().map(|uri| uri.len() + 1).sum::<usize>());
+        files.push_str("copy");
+        for uri in &links.files {
+            files.push('\n');
+            files.push_str(uri);
+        }
         result.push(("x-special/gnome-copied-files", files.into_bytes()));
     }
     if let Some(url) = links.web.first() {
-        let line = format!("{url}\n");
-        result.push((MOZILLA, line.encode_utf16().flat_map(u16::to_le_bytes).collect()));
+        let mut line = Vec::with_capacity((url.len() + 1) * 2);
+        for unit in url.encode_utf16() {
+            line.extend_from_slice(&unit.to_le_bytes());
+        }
+        line.extend_from_slice(b"\n\0");
+        result.push((MOZILLA, line));
     }
     result
 }

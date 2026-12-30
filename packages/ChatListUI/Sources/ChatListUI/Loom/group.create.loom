@@ -13,6 +13,7 @@ import navigate
 import typedName from "telegram:typedName"
 import peers
 import ui
+import scroll
 import timer from "telegram:timer"
 import people from "telegram:people"
 
@@ -24,8 +25,10 @@ state supergroup = false
 state name = ""
 state linkPrefix = "t.me/"
 state options = ["ready": false, "requiresUsername": false, "prefix": "", "channels": []] from peers.publicChannels(requiresUsername)
-state suggestedMembers = nil from peers.names(count(initialPeers) < 5 ? initialPeers : [])
+state suggestedMembers = nil from peers.names(count(peerIds) < 5 ? peerIds : [])
+state suggestedTitle = ""
 state privacy = nil from account.privacyTimer()
+state limits = nil from account.limits()
 state members = [] from peers.get(peerIds)
 state username = ""
 state photo = ""
@@ -35,12 +38,13 @@ state revokeTarget = ""
 state revoking = ""
 state revoked = false
 state creating = false
+state created = false
 state submitted = ""
 state bar = ["loading": false]
 state opened = nil
 state unsaved = false from ui.unsaved(hasDraft())
 
-func hasDraft() = !creating && opened != nil && (name != opened || username + photo != "" || peerIds != initialPeers || autoremove != nil)
+func hasDraft() = !created && opened != nil && (name != opened || username + photo != "" || peerIds != initialPeers || autoremove != nil)
 func shortName(peer) = peer.user == nil ? (peer.title ?? "") : people.shortName(peer.user)
 
 func joinedNames(names) = count(names) < 2 ? "" : names[0] + " & " + join(slice(names, 1, count(names)), ", ")
@@ -51,6 +55,8 @@ func hasValidation() = hasPublicNameValidation(username, validation)
 func canEditUsername() = requiresUsername && !needsSlot()
 func timeout() = autoremove != nil ? autoremove : privacy.timeout
 func timerTitle(seconds) = (seconds ?? 0) == 0 ? l10n("PrivacySettings.GlobalTimer.Never") : timer.periodTitle(seconds)
+func memberLimit() = (limits?.maxGroupMembers ?? 0) > 0 ? limits.maxGroupMembers : 200
+func remainingMembers() = max(0, memberLimit() - count(peerIds))
 func shownMembers() = filter(members, m => contains(peerIds, m.id))
 
 on appear() {
@@ -59,8 +65,9 @@ on appear() {
 }
 
 on change(slot) {
-    if slot == "suggestedMembers" && name == "" && count(suggestedMembers) > 1 && suggestedMembers[0] != nil {
-        name = suggestedName(map(suggestedMembers, p => shortName(p)))
+    if slot == "suggestedMembers" && suggestedMembers != nil && name == suggestedTitle {
+        suggestedTitle = count(suggestedMembers) > 1 && suggestedMembers[0] != nil ? suggestedName(map(suggestedMembers, p => shortName(p))) : ""
+        name = suggestedTitle
         opened = name
     }
 }
@@ -70,16 +77,19 @@ on done() {
         let title = typedName.title(name)
         if title == "" {
             ui.shake("name")
+            scroll.to("name")
         } else if needsSlot() {
-            ui.alert(l10n("CreateChannel.Username.Error"))
+            ui.alert(l10n("CreateGroup.Username.Error"))
         } else if requiresUsername && (!hasValidation() || validation.availability != "available") {
             ui.shake("username")
+            scroll.to("username")
         } else {
             creating = true
             submitted = name
             bar = ["loading": true]
             try {
                 let id = await peers.createGroup(title, peerIds, timeout(), requiresUsername ? username : "", requiresForum, supergroup || requiresUsername || requiresForum)
+                created = true
                 ui.publish([id, photo])
             } catch err {
                 creating = false
@@ -94,7 +104,9 @@ on done() {
 
 on open(id) {
     if id == "add" {
-        ui.pickPeers("added", ["kind": "users", "title": l10n("Compose.SelectUsers"), "exclude": peerIds])
+        if remainingMembers() > 0 {
+            ui.pickPeers("added", ["kind": "users", "title": l10n("Compose.SelectUsers"), "exclude": peerIds, "limit": remainingMembers()])
+        }
     } else if contains(peerIds, id) {
         emit("menu", id)
     }
@@ -116,9 +128,10 @@ on memberMenu(id) {
 }
 
 on added(ids) {
-    if count(ids) > 0 {
+    let extra = slice(filter(ids, p => !contains(peerIds, p)), 0, remainingMembers())
+    if count(extra) > 0 {
         ui.publish("add_member")
-        peerIds = peerIds + filter(ids, p => !contains(peerIds, p))
+        peerIds = peerIds + extra
     }
 }
 
@@ -207,8 +220,8 @@ SettingsPage(ready: options.ready, sections: [
         if r.kind == "forum" {
             Row(id: "forum", enabled: false) { RowIcon(name: "theme:Icon_Profile_Topics"); RowTitle(text: l10n("PeerInfo.Forum")); Spacer(); RowSwitch(on: true, enabled: false) }
         } else {
-            CreatePhotoNameRow(photo: photo, name: name, placeholder: l10n("CreateGroup.NameHolder")) {
-                slot field(fill, hint) { PlainTextInput(text: $name, placeholder: hint, fill: fill).limit(typedName.titleLimit()).id("name").fillWidth().onChange { if creating { name = submitted } else { ui.publish("change_title") } } }
+            CreatePhotoNameRow(photo: photo, name: name, placeholder: l10n("CreateGroup.NameHolder"), limit: typedName.titleLimit()) {
+                slot field(fill, hint) { PlainTextInput(text: $name, placeholder: hint, fill: fill).id("name").fillWidth().onChange { if creating { name = submitted } else { ui.publish("change_title") } } }
             }
         }
     }
@@ -219,12 +232,12 @@ SettingsPage(ready: options.ready, sections: [
             PublicUsernameSection(linkPrefix: linkPrefix, username: $username, validation: validation, hasValidation: hasValidation(), placeholder: l10n("CreateGroup.Requires.Username.Placeholder"))
         } else {
             Card {
-                if count(peerIds) < 200 {
+                if remainingMembers() > 0 {
                     Row(id: "add") { RowIcon(name: "icon.peerInfoAddMember"); RowTitle(text: l10n("PeerInfo.AddMember"), color: "accent"); Spacer() }
                 }
                 List(spacing: 0) {
                     for m, i in shownMembers() key m.id {
-                        if i > 0 || count(peerIds) < 200 { RowSeparator(inset: 46) }
+                        if i > 0 || remainingMembers() > 0 { RowSeparator(inset: 46) }
                         PeerRow(id: m.id, avatar: m.avatar, title: m.title, status: m.bot ? l10n("Presence.bot") : m.status, statusColor: m.statusColor, value: "")
                     }
                 }

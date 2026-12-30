@@ -24,9 +24,7 @@ pub fn file_header(_id: u64, input: &[u8]) -> LoomBridgeAnswer {
             | (u64::from(header.end.is_some()) << 10);
         let exif = header.exif_blocks();
         let profiles = header.profile_blocks();
-        let mut out = Vec::with_capacity(
-            72 + 8 * (header.frame_durations.len() + exif.len() + profiles.len()),
-        );
+        let mut out = Vec::with_capacity(72 + 8 * (header.frame_durations.len() + exif.len() + profiles.len()));
         put_u64(&mut out, flags);
         put_i64(&mut out, header.width);
         put_i64(&mut out, header.height);
@@ -78,6 +76,18 @@ pub fn icns_representation(id: u64, input: &[u8], output: &mut [u8]) -> bool {
     output[0..8].copy_from_slice(&(range.start as u64).to_le_bytes());
     output[8..16].copy_from_slice(&(range.end as u64).to_le_bytes());
     true
+}
+
+pub fn icns_pixels(id: u64, input: &[u8], output: &mut [u8]) -> bool {
+    let coding = match id & 0xff {
+        0 => icns::Coding::PlainRgb,
+        1 => icns::Coding::PackedRgb,
+        2 => icns::Coding::PackedArgb,
+        _ => return false,
+    };
+    let Ok(length) = usize::try_from(id >> 8) else { return false };
+    let Some((payload, mask)) = input.split_at_checked(length) else { return false };
+    icns::pixels(coding, payload, mask, output)
 }
 
 pub fn pdf_image_header(_id: u64, input: &[u8], output: &mut [u8]) -> bool {
@@ -209,7 +219,7 @@ mod tests {
 
     fn is_done(answer: LoomBridgeAnswer) -> bool {
         let text = format!("{answer:?}");
-        text.ends_with("state: 0 }")
+        answer.state == 0
     }
 
     #[test]
@@ -218,6 +228,10 @@ mod tests {
         assert!(!is_done(heif_parse(0, &[])));
         let mut short = [0u8; 4];
         assert!(!icns_representation(16, b"icns", &mut short));
+        assert!(!icns_pixels(3, &[], &mut short));
+        assert!(!icns_pixels(5 << 8, &[0; 4], &mut short));
+        assert!(icns_pixels(4 << 8, &[0, 255, 128, 0, 128], &mut short));
+        assert_eq!(short, [128, 64, 0, 128]);
         assert!(!pdf_image_header(0, &[], &mut short));
         assert!(!heif_bitstream(10, b"abc", &mut []));
     }
@@ -230,8 +244,7 @@ mod tests {
         assert!(pdf_hides_filter(0, b"aFilteXb", &mut []));
         assert!(!pdf_hides_filter(0, b"aFilterb", &mut []));
 
-        let pdf =
-            b"1 0 obj\n<< /Length 3 /Filter /FlateDecode >>\nstream\nabc\nendstream\nendobj\n";
+        let pdf = b"1 0 obj\n<< /Length 3 /Filter /FlateDecode >>\nstream\nabc\nendstream\nendobj\n";
         assert!(is_done(pdf_stream_scan(0, pdf)));
 
         let mut icns_file = Vec::new();

@@ -75,8 +75,13 @@ impl<Id: Clone + PartialEq, Block: Clone, Style: Clone + Default> Table<Id, Bloc
     where
         E: Editor<Id = Id, Block = Block, Style = Style>,
     {
-        let map = TableMap::new(self);
         let at = index.clamp(0, self.rows.len() as i64) as usize;
+        if at == self.rows.len() {
+            let cells = self.columns.iter().map(|_| empty_cell(editor, false)).collect();
+            self.rows.push(Row { id: editor.new_id(), height: None, cells });
+            return;
+        }
+        let map = TableMap::new(self);
         for anchor in map.anchors() {
             if anchor.row < at
                 && at < anchor.row + anchor.rowspan
@@ -163,6 +168,15 @@ impl<Id: Clone + PartialEq, Block: Clone, Style: Clone + Default> Table<Id, Bloc
     }
 
     pub fn remove_rows(&mut self, first: i64, last: i64) {
+        if self.rows.iter().all(|row| row.cells.iter().all(|cell| cell.rowspan <= 1)) {
+            let mut index = 0;
+            self.rows.retain(|row| {
+                let keep = !(first..=last).contains(&index) || row.is_header();
+                index += 1;
+                keep
+            });
+            return;
+        }
         let is_victim = |row: &usize| (first..=last).contains(&(*row as i64)) && !self.rows[*row].is_header();
         let victims: Vec<usize> = (0..self.rows.len()).filter(is_victim).collect();
         for row in victims.into_iter().rev() {

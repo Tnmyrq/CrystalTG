@@ -12,8 +12,8 @@ import peers
 import navigate
 import typedName from "telegram:typedName"
 import ui
+import scroll
 
-state labeledFields = accountInfoLayout == 1
 state requiresUsername = false
 state linkPrefix = "t.me/"
 state options = ["ready": false, "requiresUsername": false, "prefix": "", "channels": []] from peers.publicChannels(requiresUsername)
@@ -26,12 +26,14 @@ state revokeTarget = ""
 state revoking = ""
 state revoked = false
 state creating = false
+state created = false
 state submitted = nil
 state visible = true
 state bar = ["loading": false]
 state unsaved = false from ui.unsaved(hasDraft())
 
-func hasDraft() = !creating && name + username + about + photo != ""
+func labeledFields() = accountInfoLayout == 1
+func hasDraft() = !created && name + username + about + photo != ""
 func needsSlot() = options.requiresUsername && !revoked && count(options.channels) > 0
 func revocableChannels() = sortRevocableChannels(options.channels, linkPrefix)
 func hasValidation() = hasPublicNameValidation(username, validation)
@@ -52,25 +54,29 @@ on done() {
         let title = typedName.title(name)
         if title == "" {
             ui.shake("name")
+            scroll.to("name")
         } else if utf16(about) > 255 {
             ui.shake("about")
+            scroll.to("about")
         } else if needsSlot() {
             ui.alert(l10n("CreateChannel.Username.Error"))
         } else if options.requiresUsername && (!hasValidation() || validation.availability != "available") {
             ui.shake("username")
+            scroll.to("username")
         } else {
             submitted = ["name": name, "about": about, "username": username]
             creating = true
             bar = ["loading": true]
             try {
                 let peerId = await peers.createChannel(title, submitted.about, options.requiresUsername ? submitted.username : "")
+                created = true
                 if !visible { return }
                 if photo != "" { ui.publish([peerId, photo]) }
                 ui.done(peerId)
             } catch err {
-                if !visible { return }
                 creating = false
                 bar = ["loading": false]
+                if !visible { return }
                 if err == "limit" { ui.publish("inactiveChannels") }
                 else if err != "cancelled" { ui.alert(err.message ?? l10n("UnknownError")) }
             }
@@ -133,10 +139,10 @@ on link(url) {
 }
 
 SettingsPage(ready: options.ready, sections: [
-    ["gap": sectionGap, "header": labeledFields ? nil : l10n("Channel.NameHeader"), "trailing": 0, "rows": [["kind": "photoName", "id": "name"]]],
+    ["gap": sectionGap, "header": labeledFields() ? nil : l10n("Channel.NameHeader"), "trailing": 0, "rows": [["kind": "photoName", "id": "name"]]],
     ["id": "revoke", "hidden": !needsSlot()],
     ["id": "username", "hidden": !canEditUsername(), "header": l10n("CreateGroup.Requires.Username.Header"), "footer": hasValidation() ? nil : l10n("CreateGroup.Requires.Username.Info")],
-    ["header": labeledFields ? nil : l10n("Channel.DescHeader"), "footer": l10n("Channel.DescriptionHolderDescrpiton"), "rows": [
+    ["header": labeledFields() ? nil : l10n("Channel.DescHeader"), "footer": l10n("Channel.DescriptionHolderDescrpiton"), "rows": [
         ["kind": "input", "id": "about", "value": $about, "placeholder": l10n("Channel.DescriptionHolder"), "limit": 255, "counter": true, "multiline": true]]]
 ]) {
     slot row(r) {

@@ -3,7 +3,6 @@ import Foundation
 import LoomCore
 import LoomTelegram
 import LoomUI
-import Postbox
 import TelegramCore
 import TelegramTheme
 import FoundationUtils
@@ -12,7 +11,7 @@ import Colors
 
 func checkProfileButton(_ row: PeerInfoRowItem, id: String = "r0", label: String? = nil, value: String? = nil, press: String? = nil) throws {
     let item = PeerInfoLoomRowsItem(CGSize(width: row.width, height: 100), stableId: 1, context: EntryTestContext(), rows: [row])
-    let runtime = LoomRuntime(document: try PeerInfoLoomRowsItem.source.bundledDocument(), initialState: ["data": item.record()],
+    let runtime = LoomRustSession(document: try PeerInfoLoomRowsItem.source.bundledDocument(), initialState: ["data": item.record()],
                               libraries: LoomLibraries([LoomTelegramLibraries.ui]), trust: .app)
     runtime.activateSources()
     _ = runtime.flush()
@@ -25,19 +24,21 @@ func checkProfileButton(_ row: PeerInfoRowItem, id: String = "r0", label: String
     if let press { item.button(0, kind: press, control: nil) }
 }
 
-final class PeerInfoEditPeerRowsTests: XCTestCase {
-    private let inner = PlatformEdgeInsets(top: 11, left: 14, bottom: 11, right: 14)
-
+class PeerInfoInstalledTestCase: XCTestCase {
     override func setUp() {
         super.setUp()
         UITestBootstrap.install()
     }
+}
+
+final class PeerInfoEditPeerRowsTests: PeerInfoInstalledTestCase {
+    private let inner = PlatformEdgeInsets(top: 11, left: 14, bottom: 11, right: 14)
 
     func testResetPhotoButtonKeepsItsLabelAndResetsOnce() throws {
         let user = testUser(id: 50, firstName: "Alicia", lastName: "Flores")
         var resets = 0
         let item = PeerInfoActionRowItem(CGSize(width: 400, height: 42), stableId: "reset", role: ["title": "Reset Photo"],
-                                          avatarPeer: user, viewType: .singleItem, action: { resets += 1 })
+                                          avatarPeer: EnginePeer(user), viewType: .singleItem, action: { resets += 1 })
         XCTAssertEqual(item.avatarPeer?.id, user.id)
         try checkProfileButton(item, label: "Reset Photo", press: "row")
         XCTAssertEqual(resets, 1)

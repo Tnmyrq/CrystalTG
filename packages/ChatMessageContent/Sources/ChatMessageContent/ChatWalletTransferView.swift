@@ -1,9 +1,9 @@
-import InlineStickerLayer
+import InlineText
 import ChatCore; import ChatWalletTransferMotion
 import Foundation
 import HostedRows
 import PlatformServices; import FoundationUtils; import Colors
-import Postbox
+import TelegramCore
 import SwiftSignalKit
 import InputDataUI
 import InputTextView
@@ -115,10 +115,10 @@ public final class ChatWalletTransferSurface {
     private let registry: LoomHostText
     private let card: LoomHostedControl?, cardView: (any ChatWalletCardView)?
     private var badge = BadgeState() {
-        didSet { if badge != oldValue { view.runtime.set("badge", badge.value) } }
+        didSet { if badge != oldValue { view.set("badge", badge.value) } }
     }
     private var motion = MotionState() {
-        didSet { if motion != oldValue { view.runtime.set("motion", motion.value) } }
+        didSet { if motion != oldValue { view.set("motion", motion.value) } }
     }
     private var caption: TelegramTextLayout?
     private var captionPalette: Int?
@@ -133,7 +133,7 @@ public final class ChatWalletTransferSurface {
     private let walletStateDisposable = MetaDisposable()
     private var isObservingWalletState = false
     private weak var item: (any ChatServiceCardRow)?
-    private(set) var messageId: MessageId?
+    private(set) var messageId: EngineMessage.Id?
     private(set) var messageStableId: UInt32?
     private(set) var transferOperationId: String?
     private(set) var transferTransactionHash: Data?
@@ -201,18 +201,18 @@ public final class ChatWalletTransferSurface {
         guard layoutSize != size else { return }
         layoutSize = size
         if view.frame.size != size { view.setFrameSize(size) }
-        view.runtime.set("size", .list([.double(size.width), .double(size.height)]))
+        view.set("size", .list([.double(size.width), .double(size.height)]))
     }
 
     public func setSelecting(_ selecting: Bool) {
-        view.runtime.set("selecting", .bool(selecting))
+        view.set("selecting", .bool(selecting))
     }
 
     private func updateScale() {
         let scale = window?.backingScaleFactor ?? System.backingScale
         guard self.scale != scale else { return }
         self.scale = scale
-        view.runtime.set("scale", .double(scale))
+        view.set("scale", .double(scale))
     }
 
     public func update(item: any ChatServiceCardRow, data: ChatServicePayloads.WalletTransferData, animated _: Bool) {
@@ -223,7 +223,7 @@ public final class ChatWalletTransferSurface {
         screen.presentationOverride = item.presentation
         updateCaption(data.captionLayout)
         typealias Metrics = ChatServicePayloads.WalletTransferData
-        view.runtime.set("card", .record([
+        view.set("card", .record([
             "service": item.servicePill, "dark": .bool(item.presentation.colors.isDark),
             "encrypted": .bool(data.hasEncryptedComment),
             "label": .string((item as? HostedRowItem)?.accessibilityLabel ?? ""),
@@ -235,13 +235,13 @@ public final class ChatWalletTransferSurface {
         ]))
         guard cardView != nil else { return }
         let walletContext = ChatHistoryUIHooks.walletHooks.walletContext(item.context)
-        let stableId = item.message?.stableId
+        let stableId = item.cardMessage?.stableId
         let isSameMessage = stableId != nil && self.messageStableId == stableId && self.walletContext === walletContext
         if !isSameMessage {
             cancelIncomingTransferAnimation()
         }
         self.item = item
-        self.messageId = item.message?.id
+        self.messageId = item.cardMessage?.id
         self.messageStableId = stableId
         updateWalletSubscription(walletContext: walletContext, data: data, isSameMessage: isSameMessage)
         setAwaitingTransferFlight(!data.isIncoming && item.chatInteraction.walletTransferAnimation?.isAwaitingFlight(self) == true)
@@ -266,7 +266,7 @@ public final class ChatWalletTransferSurface {
             registry.unregister("wallet-caption")
             result = .null
         }
-        view.runtime.set("caption", result)
+        view.set("caption", result)
     }
 
     private func updateWalletSubscription(walletContext: (any ChatWalletContext)?, data: ChatServicePayloads.WalletTransferData, isSameMessage: Bool) {
@@ -397,7 +397,7 @@ public final class ChatWalletTransferSurface {
 
     private func setHeld(_ held: Bool) {
         cardView?.setCovered(held)
-        view.runtime.set("held", .bool(held))
+        view.set("held", .bool(held))
         view.updateNow()
     }
 
@@ -419,7 +419,7 @@ public final class ChatWalletTransferSurface {
     }
 
     func updateIncomingTransferVisibility() {
-        guard let cardView, let item, let message = item.message, isIncomingTransfer, view.frame.width > 0, let animation = item.chatInteraction.walletTransferAnimation else {
+        guard let cardView, let item, let message = item.cardMessage, isIncomingTransfer, view.frame.width > 0, let animation = item.chatInteraction.walletTransferAnimation else {
             return
         }
         var state = animation.arrivalState(message.id)
@@ -594,9 +594,8 @@ private enum ChatWalletTransferPresentation {
 
     static func resolve(_ handler: String, _ arguments: [Value]) -> Value? {
         guard let document else { return nil }
-        let runtime = LoomRuntime(document: document, environment: Language(), trust: .app)
-        guard runtime.handle(handler, arguments) else { return nil }
-        return runtime.value(of: "output")
+        let runtime = LoomRule(document: document, environment: Language(), trust: .app)
+        return runtime.run(handler, arguments, reading: "output")
     }
 
     static func record(_ handler: String, _ arguments: [Value]) -> LoomRecord? {

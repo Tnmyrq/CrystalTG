@@ -4,7 +4,6 @@ import ChatModeTypes
 import InAppSettings
 import FeatureNavigation
 import InputDataUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -18,6 +17,5 @@ final class PremiumAppActionsTests: XCTestCase {
             }
             XCTAssertEqual(result, size)
         }
-        XCTAssertEqual(PremiumLimitKind.publicLink.eventSource, .double_limits(.channels_public))
     }
 }

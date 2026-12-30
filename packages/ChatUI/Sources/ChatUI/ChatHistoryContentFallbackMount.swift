@@ -20,17 +20,9 @@ final class ChatHistoryContentFallbackMount {
 
         var labelID: String { "fallback-\(rawValue)" }
         var inkID: String { "\(labelID)-ink" }
-
-        init?(_ element: Element) {
-            switch element.style.image {
-            case "chat.fallback.body": self = .body
-            case "chat.fallback.update": self = .update
-            default: return nil
-            }
-        }
     }
 
-    private final class OverrideLabel: LoomHostedControl {
+    private final class OverrideLabel: LoomSlotView {
         let canvas: LoomView
         let slot: Slot
         private var publication = Value.null
@@ -42,7 +34,7 @@ final class ChatHistoryContentFallbackMount {
             canvas.backgroundToken = "clear"
         }
 
-        override func update(_ element: Element, theme: LoomTheme, animated: Bool) {
+        override func updateSlot(_ slot: any LoomMediaSlot, theme: LoomTheme, animated: Bool) {
             updateTheme(theme)
         }
 
@@ -93,7 +85,7 @@ final class ChatHistoryContentFallbackMount {
     private let keyboardOwner = DrawnRowLease()
     private weak var keyWindow: HandlerWindow?
     private weak var keyboardView: LoomView?
-    private var selectionRuntime: LoomRuntime?
+    private var selectionRuntime: LoomRule?
     private var selecting = false
     private var overrideLabels = LoomWeakSet<OverrideLabel>()
     private var publishedTrust = LoomTrust.app
@@ -114,7 +106,7 @@ final class ChatHistoryContentFallbackMount {
         guard let screen = LoomEmbeddedScreen(.bundled(id: "chat.history.content-fallback", bundle: .module),
                                               environment: environment, account: context as AnyObject, frame: frame,
                                               media: { element, _ in
-                                                  guard let slot = Slot(element), let owner else { return nil }
+                                                  guard let slot = Slot.allCases.first(where: { "chat.fallback." + $0.rawValue == element.style.image }), let owner else { return nil }
                                                   return owner.makeOverrideLabel(slot)
                                               },
                                               automaticallyUpdatesAppearance: false, prefetchImages: false, rendersInitially: false,
@@ -152,8 +144,7 @@ final class ChatHistoryContentFallbackMount {
         let previousSelection = selection(in: selectionCanvas)
         screen.presentationOverride = item.presentation
         let fill = item.bubbleColor.cgColor
-        let filter = presentation.contentFilter
-        let hostFilter = filter.isIdentity ? nil : LoomHostTextContentFilter(id: filter, applyBGRA: filter.applyBGRA)
+        let hostFilter = presentation.hostTextContentFilter
         let paletteChanged = view.theme.colors["chatFallbackBubble"] != fill || view.theme.hostTextContentFilter?.id != hostFilter?.id
         if paletteChanged {
             view.theme.colors["chatFallbackBubble"] = fill
@@ -192,7 +183,7 @@ final class ChatHistoryContentFallbackMount {
 
     @discardableResult
     private func configureInteraction(_ canvas: LoomView) -> LoomAttributedTextCopier {
-        canvas.textSelectionColor = { [weak self] element in self?.text(for: element)?.label.selectText.cgColor }
+        canvas.textSelectionColor = { [weak self] element in Slot.allCases.first(where: { $0.inkID == element.style.id }).flatMap { self?.texts[$0]?.label.selectText.cgColor } }
         canvas.preservesTextSelectionOnThemeChange = true
         canvas.onKeyboardFocus = { [weak self, weak canvas] focused in
             guard let self, let canvas else { return }
@@ -332,11 +323,6 @@ final class ChatHistoryContentFallbackMount {
         return ranges
     }
 
-    private func text(for element: Element) -> Text? {
-        guard let slot = Slot.allCases.first(where: { $0.inkID == element.style.id }) else { return nil }
-        return texts[slot]
-    }
-
     private func selection(in canvas: LoomView) -> Selection? {
         guard let range = canvas.selectedTextRange else { return nil }
         for slot in Slot.allCases {
@@ -384,9 +370,8 @@ final class ChatHistoryContentFallbackMount {
     }
 
     private func reduceSelection(_ action: String, _ values: [Value]) -> Value? {
-        if selectionRuntime == nil, let document = Self.labelDocument { selectionRuntime = LoomRuntime(document: document, trust: .app) }
-        guard let selectionRuntime, selectionRuntime.handle(action, values) else { return nil }
-        return selectionRuntime.value(of: "cursor")
+        if selectionRuntime == nil, let document = Self.labelDocument { selectionRuntime = LoomRule(document: document, trust: .app) }
+        return selectionRuntime?.run(action, values, reading: "cursor")
     }
 
     private func moveSelection(forward: Bool, in canvas: LoomView) -> Bool {

@@ -1,9 +1,9 @@
 import ChatCore; import AuthUI
-import FeatureScreensUI
 import Foundation
 import FoundationUtils
 import ImageCanvasUI
 import InputDataUI
+import LockdownDialogs
 import LoomCore
 import LoomSignalBridge
 import LoomTelegram
@@ -14,9 +14,10 @@ import PlatformServices
 import SceneEffects
 import SettingsUI
 import SwiftSignalKit
+import TelegramContext
 import TelegramEngineBackend
+import TelegramScreenBackend
 import TelegramHelpers
-import TelegramMediaImages
 import TelegramTheme
 import TelegramUtils
 import TranslationLanguages
@@ -40,6 +41,16 @@ public enum AppCall {
 }
 
 public enum AppData {
+    public static func application(_ shared: any SharedAccountContextProtocol, info: @escaping () -> LoomAppInfo,
+                                   update: Signal<LoomAppUpdate, NoError>, updateAction: @escaping (LoomAppDataAction) -> Void,
+                                   features: Signal<[String: Bool], NoError>, sendKeyChanged: @escaping (String) -> Void = { _ in },
+                                   autostart: (isOn: () -> Bool, set: (Bool) -> Void)? = nil, systemProxy: SystemProxyFollower? = nil) -> LoomAppDataAppBackend {
+        LockdownDialogsLoomScreens.applyImageRestriction()
+        return LoomAppDataAppBackend(accountManager: shared.accountManager, hooks: LoomAppDataAppHooks(
+            theme: theme, locale: locale, info: info, copy: copy, liteModeChanged: liteModeChanged, update: update, updateAction: updateAction,
+            features: features, sendKeyChanged: sendKeyChanged, autostart: autostart, systemProxy: systemProxy, skins: skins, passlocked: shared.isPasscodeLocked))
+    }
+
     public static var theme: Signal<LoomAppTheme, NoError> {
         appearanceSignal |> map { appearance in
             let theme = appearance.presentation
@@ -59,8 +70,12 @@ public enum AppData {
         }
     }
 
-    public static func install(_ libraries: LoomLibraries, transferAddress: @escaping (String) -> String? = { _ in nil }, appendShortcut: @escaping (String, String) -> Value = { _, _ in .null },
+    public static func install(_ libraries: LoomLibraries, deviceModel: @escaping () -> String = { Platform.current.application.deviceModelName }, transferAddress: @escaping (String) -> String? = { _ in nil }, appendShortcut: @escaping (String, String) -> Value = { _, _ in .null },
                                sidebarSymbol: @escaping (String, Double, Double, String) -> Value = { _, _, _, _ in .null }, backend: @escaping (LoomCall, LoomAppDataScope) -> (any LoomAppDataBackend)?) {
+        libraries.implementSource("device.systemName") { _, _, update in
+            update(.string(deviceModel()))
+            return {}
+        }
         LoomAppData.installTokenizer(libraries, settingsSearchWordTokens)
         LoomAppData.install(libraries, transferAddress: transferAddress, qrMatrix: { QRCode.matrix($0, level: "Q", scale: System.backingScale) },
                             formatPhone: { number in AppLinks.shared.current.map { formatPhoneNumber(context: $0, number: number) } ?? formatPhoneNumber(number) }, linkRuns: { text in
@@ -91,5 +106,5 @@ public enum AppData {
 
 public extension AppAccountContext {
     var loomMedia: LoomNativeControlFactory? { { [weak self] element, _ in self.flatMap { LoomMediaControl.make(element, context: $0) ?? $0.premiumScene(element) } } }
-    func premiumScene(_ element: Element) -> LoomNativeControl? { PremiumScene(element, environment: loomUI, account: self) }
+    func premiumScene(_ element: any LoomMediaSlot) -> LoomNativeControl? { PremiumScene(element, environment: loomUI, account: self) }
 }

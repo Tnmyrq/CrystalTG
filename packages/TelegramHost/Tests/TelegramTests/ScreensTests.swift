@@ -18,14 +18,10 @@ final class ScreensTests: XCTestCase {
     private let signIn = "Log in to Telegram by QR Code"
     private var folder = URL(fileURLWithPath: "/")
 
-    override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("telegram-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    }
-
-    override func tearDownWithError() throws { try FileManager.default.removeItem(at: folder) }
+    override func setUpWithError() throws { folder = try newFolder() }
 
     private var tree: URL { folder.appendingPathComponent("tree.json") }
+    private var root: URL { folder.appendingPathComponent("root") }
 
     private func program(_ arguments: [String], root: Bool = true, environment: [String: String] = [:]) -> Process {
         telegram((root ? ["--root", folder.appendingPathComponent("root").path] : []) + arguments + ["--shot", folder.appendingPathComponent("shot.png").path, "--tree", tree.path], home: folder, environment)
@@ -73,6 +69,24 @@ final class ScreensTests: XCTestCase {
             page = try texts(run(["--day", "--sample", folder.path, "--wait", String(seconds)] + arguments + keys.flatMap { ["--key", $0] } + ["--wait", "3"]).elements)
         }
         return page
+    }
+
+    func testAnArrowAfterEscapeGoesOnFromTheClosedChat() throws {
+        let result = try run([
+            "--sample", folder.path,
+            "--open", "chat.screen", "--peer", "7770002",
+            "--size", "1100x720", "--wait", "6",
+            "--commit", "boundary", "--wait", "2",
+            "--key", "escape", "--wait", "1",
+            "--key", "down", "--wait", "1",
+            "--key", "return", "--wait", "2"
+        ], environment: ["TG_OFFLINE_SEED_MESSAGES": "1"])
+        XCTAssertEqual(result.status, 0, result.log)
+        let row = result.elements.first { $0["id"] as? String == "cp4302737596.4302737596.-1" }
+        XCTAssertEqual(row?["selected"] as? Bool, true, "Message Lab stands below the closed chat")
+        XCTAssertTrue(result.elements.contains {
+            ($0["id"] as? String == "screen.header") && (($0["visible"] as? Bool) == true)
+        }, "selected chat has no visible chat pane")
     }
 
     func testTheKeysOfTheMainWindowOpenTheSwitcherTheAccountsAndTheChats() throws {
@@ -178,7 +192,6 @@ final class ScreensTests: XCTestCase {
     }
 
     func testAStartThatFailsSaysWhyAndChangesNothing() throws {
-        let root = folder.appendingPathComponent("root")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         for (file, reason) in [("device-key.id", "The key of the databases is damaged"), ("storage.key", "This folder belongs to the earlier Telegram client for Linux and Windows, choose another one")] {
             let kept = root.appendingPathComponent(file)
@@ -247,7 +260,6 @@ final class ScreensTests: XCTestCase {
     #endif
 
     func testASecondCopyStopsWithoutTouchingTheFolder() throws {
-        let root = folder.appendingPathComponent("root")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let lock = try XCTUnwrap(PlatformFileLock.hold(root.appendingPathComponent("lock").path))
         let second = try withExtendedLifetime(lock) { try run(["--wait", "1"]) }
@@ -257,7 +269,6 @@ final class ScreensTests: XCTestCase {
     }
 
     func testRemovingTheDataEndsWithoutAWindowAndLeavesNothing() throws {
-        let root = folder.appendingPathComponent("root")
         _ = try shown("--open", "settings.general")
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.path))
         let result = try run(["--remove-data"])
@@ -279,14 +290,18 @@ final class ScreensTests: XCTestCase {
         XCTAssertEqual(result.status, 0, result.log)
         let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertEqual(left.filter { (names + ["Telegram.plist", "Other.plist"]).contains($0) }, ["Other.plist"])
+        let cookie = folder.appendingPathComponent("org.telegram.desktop/Web/Cookies")
+        try FileManager.default.createDirectory(at: cookie.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(contentsOf: others).write(to: file)
+        try Data([1]).write(to: cookie)
         XCTAssertEqual(try run(arguments, root: false).status, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(PlatformFiles.kind(cookie), .missing)
     }
     #endif
 
     func testASecondCopyKeepsTheTemporaryFilesOfTheFirst() throws {
-        let root = folder.appendingPathComponent("root"), earlier = root.appendingPathComponent("temp/app/temp-1")
+        let earlier = root.appendingPathComponent("temp/app/temp-1")
         try FileManager.default.createDirectory(at: earlier, withIntermediateDirectories: true)
         let lock = try XCTUnwrap(PlatformFileLock.hold(root.appendingPathComponent("lock").path))
         XCTAssertNotEqual(try withExtendedLifetime(lock) { try run(["--wait", "1"]) }.status, 0)
@@ -322,7 +337,6 @@ final class ScreensTests: XCTestCase {
     }
 
     func testASecondCopyHandsTheLinkOfTheDesktopOverAndEndsWithZero() throws {
-        let root = folder.appendingPathComponent("root")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var opened: [[String]] = [], arrives: XCTestExpectation?
         let first = try StartLinks.hold(root, links: [], openLinks: { opened.append($0); arrives?.fulfill() }, warn: { XCTFail($0) })
@@ -345,7 +359,6 @@ final class ScreensTests: XCTestCase {
     }
 
     func testASecondCopyWithoutALinkAsksTheFirstToShowItsWindowAndEndsWithZero() throws {
-        let root = folder.appendingPathComponent("root")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var opened: [[String]] = [], shown = 0
         let ends = expectation(description: "the second copy ends"), arrives = expectation(description: "the hand-over arrives")
@@ -386,9 +399,7 @@ final class ScreensTests: XCTestCase {
     }
 
     func testGeneralSettingsLeaveOutForceTouch() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let folder = try newFolder()
         let page = try page("--sample", folder.path, "--open", "settings.general", shows: "Show Icon in System Tray")
         XCTAssertEqual(page.filter { $0.uppercased().contains("FORCE TOUCH") }, [])
     }

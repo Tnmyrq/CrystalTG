@@ -6,13 +6,17 @@ import subprocess
 import sys
 
 root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / "tools"))
+from native_bash import wrapper_command
+
 engine = root / "packages/Loom/tools/drive/drive.py"
 
 
 def telegram(args, temp):
     if not args.screen or not all(c.isalnum() or c in "._-" for c in args.screen):
         raise ValueError("expected a screen id")
-    files = sorted(root.glob(f"packages/*/Sources/*/Loom/{args.screen}.loom"))
+    files = list(root.glob(f"packages/*/Sources/Loom/{args.screen}.loom"))
+    files.extend(root.glob(f"packages/*/Sources/*/Loom/{args.screen}.loom"))
     if len(files) != 1:
         raise ValueError(f"cannot open {args.screen}, found {len(files)} matching documents")
     if not isinstance(args.language, str) or not args.language.replace("-", "").isalnum():
@@ -25,8 +29,9 @@ def telegram(args, temp):
     if args.skin != "builtin":
         if args.skin not in ("desktop-base", "tdesktop"):
             raise ValueError("available skins are builtin, desktop-base and tdesktop")
-        cli = os.environ.get("LOOM_BIN") or shutil.which("loomc-telegram") or root / "tools/loom/loom"
-        subprocess.run([cli, "export-profile", temp, "--prelude-telegram"], cwd=root, check=True,
+        cli = os.environ.get("LOOM_BIN") or shutil.which("loomc-telegram")
+        command = [cli] if cli else wrapper_command(root / "tools/loom/loom")
+        subprocess.run([*command, "export-profile", temp, "--prelude-telegram"], cwd=root, check=True,
                        env=dict(os.environ, LOOM_SKIN_SOURCE=str(root / "skins" / args.skin), LOOM_SKIN_STRICT="1"),
                        stdout=subprocess.DEVNULL)
         shutil.copyfile(resources / "TelegramLibraries.json", temp / "TelegramLibraries.json")

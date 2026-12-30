@@ -92,8 +92,18 @@ on configureTabs(input) {
     ] : regularTabs(input)
     topics = input.selected == "-4"
     resultsTop = resultInset()
-    tabs = items
-    selected = any(items, item => item.id == input.selected) ? input.selected : ""
+    tabs = input.pages == nil ? items : filter(items, item => contains(input.pages, item.id))
+    selected = any(tabs, item => item.id == input.selected) ? input.selected : ""
+}
+
+on moveTab(backwards, pages, page) {
+    let order = filter(map(tabs, tab => tab.id), id => contains(pages, id))
+    let n = count(order)
+    let current = findIndex(order, id => id == pages[page])
+    if n > 0 {
+        let next = current < 0 ? (backwards ? n - 1 : 0) : (current + (backwards ? n - 1 : 1)) % n
+        emit("selectPage", findIndex(pages, id => id == order[next]))
+    }
 }
 
 component TopicIconTags() {
@@ -118,7 +128,7 @@ SearchTabsReveal(entering: entering, leaving: leaving,
     if !sidebar {
         ZStack(alignment: .bottomLeading) {
             Separator()
-            ScrollView(.horizontal, reveal: "search-tab." + selected, justify: .center, wheel: "horizontal") {
+            ScrollView(.horizontal, reveal: "search-tab." + selected, justify: .center, wheel: "pass") {
                 for tab in titles() key tab.id {
                     SearchTabSurface(selected: tab.id == selected) {
                         SearchTabLabel(title: tab.title, selected: tab.id == selected)
@@ -140,7 +150,7 @@ SearchTabsReveal(entering: entering, leaving: leaving,
         if sidebar {
             ScrollView(.horizontal) { TopicIconTags() }.frame(height: 40).fillWidth().clip().id("sidebar-topic-icons")
         } else {
-            ScrollView(.horizontal, wheel: "horizontal") { TopicIconTags() }.frame(height: 40).fillWidth()
+            ScrollView(.horizontal, wheel: "pass") { TopicIconTags() }.frame(height: 40).fillWidth()
         }
     }
     if hostsResults {

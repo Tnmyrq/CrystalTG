@@ -34,12 +34,18 @@ GUARDS = [
 ]
 
 
+def function_key(library, function):
+    name = function["name"]
+    if not name.startswith(library + "."):
+        name = library + "." + name
+    return name, function.get("kind", "pure")
+
+
 def load_catalog():
     functions = {}
     for library in json.loads(CATALOG.read_text(encoding="utf-8")):
         for function in library["functions"]:
-            name = function["name"] if function["name"].startswith(library["name"] + ".") else library["name"] + "." + function["name"]
-            functions[(name, function.get("kind", "pure"))] = (library["name"], function)
+            functions[function_key(library["name"], function)] = (library["name"], function)
     return functions
 
 
@@ -51,7 +57,6 @@ def normalize(body):
     body = re.sub(LOCAL_START + r"args\.count\s*>\s*(\d)\s*\?\s*args\[\1\]\.(asInt|asDouble|asString)\s*:\s*nil", r"args[\1].\2", body)
     body = GUARDS[0].sub("", body)
     body = GUARDS[1].sub("guard ", body)
-    body = GUARDS[2].sub("", body)
     return body
 
 
@@ -286,33 +291,36 @@ def follow(text):
 
 def write_types(types):
     raw = CATALOG.read_text(encoding="utf-8")
-    lines = raw.split("\n")
-    libraries = json.loads(raw)
-    owners = {}
-    for library in libraries:
-        for function in library["functions"]:
-            full = function["name"] if function["name"].startswith(library["name"] + ".") else library["name"] + "." + function["name"]
-            owners[(full, function.get("kind", "pure"))] = (library["name"], function)
-    current = None
-    for number, line in enumerate(lines):
-        m = re.match(r'\s*"name"\s*:\s*"([^"]+)"\s*,\s*$', line)
-        if m:
-            current = m.group(1)
-            continue
-        fm = re.search(r'"name"\s*:\s*"([^"]+)"', line)
-        km = re.search(r'"kind"\s*:\s*"([^"]+)"', line)
-        if not (current and fm and km) or "parameterTypes" in line:
-            continue
-        full = fm.group(1) if fm.group(1).startswith(current + ".") else current + "." + fm.group(1)
-        declared = types.get((full, km.group(1)))
-        if not declared or all(t == "any" for t in declared):
-            continue
-        pm = re.search(r'("parameters"\s*:\s*\[[^\]]*\])', line)
-        if not pm:
-            continue
-        encoded = "[" + ",".join(json.dumps(t) for t in declared) + "]"
-        lines[number] = line[:pm.end()] + ',"parameterTypes":' + encoded + line[pm.end():]
-    text = "\n".join(lines)
+    json.loads(raw)
+    decoder = json.JSONDecoder()
+    separators = re.compile(r"[\s,:]*")
+
+    def members(start):
+        pos = separators.match(raw, start + 1).end()
+        while raw[pos] not in "]}":
+            key = None
+            if raw[start] == "{":
+                key, pos = decoder.raw_decode(raw, pos)
+                pos = separators.match(raw, pos).end()
+            value, end = decoder.raw_decode(raw, pos)
+            yield key, value, pos, end
+            pos = separators.match(raw, end).end()
+
+    edits = []
+    for _, library, start, _ in members(raw.index("[")):
+        functions = next(pos for key, _, pos, _ in members(start) if key == "functions")
+        for _, function, pos, _ in members(functions):
+            if "parameterTypes" in function or "parameters" not in function:
+                continue
+            declared = types.get(function_key(library["name"], function))
+            if not declared or all(t == "any" for t in declared):
+                continue
+            insert_at = next(end for key, _, _, end in members(pos) if key == "parameters")
+            encoded = json.dumps(declared, separators=(",", ":"))
+            edits.append((insert_at, ',"parameterTypes":' + encoded))
+    text = raw
+    for insert_at, insertion in reversed(edits):
+        text = text[:insert_at] + insertion + text[insert_at:]
     json.loads(text)
     with open(CATALOG, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)

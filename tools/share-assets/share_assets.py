@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.dont_write_bytecode = True
@@ -30,8 +31,32 @@ SHARE_PACKAGES = [
     'TelegramContext', 'TelegramIconsTheme', 'TelegramTheme', 'TelegramUtils', 'ThemeSettings',
 ]
 SKIP_FILES = {os.path.basename(APPEARANCE), os.path.basename(THEME_IMAGES)}
-THEME_IMAGE_USE = r'\bthemeImage\(\.(\w+)\)'
-VECTOR_LOOKUPS = ('TelegramVectorIcons.named(', 'TelegramVectorIcons.image(named: ', 'LoomImageNames.named(', 'shareNamedImage(')
+THEME_IMAGE_DIRECT = re.compile(r'\bthemeImage\(\s*\.(\w+)\s*\)')
+THEME_IMAGE_TERNARY = re.compile(r'\bthemeImage\([^?()]*\?\s*\.(\w+)\s*:\s*\.(\w+)\s*\)')
+VECTOR_LOOKUP_RE = re.compile(r'(?:TelegramVectorIcons\.named\(\s*|TelegramVectorIcons\.image\(named:\s*|LoomImageNames\.named\(\s*|shareNamedImage\(\s*)$')
+
+
+def extract_theme_images(text):
+    found = list(THEME_IMAGE_DIRECT.findall(text))
+    for left, right in THEME_IMAGE_TERNARY.findall(text):
+        found.extend((left, right))
+    return found
+
+
+def _local_recipe_images(text):
+    recipes = {}
+    for match in re.finditer(r'\bfunc\s+(\w+)\s*\([^)]*\)\s*->\s*IconRecipe\s*\{', text):
+        name = match.group(1)
+        depth = 1
+        index = match.end()
+        while index < len(text) and depth > 0:
+            if text[index] == '{':
+                depth += 1
+            elif text[index] == '}':
+                depth -= 1
+            index += 1
+        recipes[name] = extract_theme_images(text[match.end():index - 1])
+    return recipes
 
 
 def asset_sets():
@@ -120,10 +145,11 @@ def appearance_mapping(hooks):
     if table:
         body = table.group(1)
         outside = source[:table.start()] + source[table.end():]
-        eager.update(re.findall(THEME_IMAGE_USE, outside))
+        eager.update(extract_theme_images(outside))
         custom_split = body.find('let custom:')
         tables_part = body[:custom_split] if custom_split != -1 else body
         custom_part = body[custom_split:] if custom_split != -1 else ''
+        local_recipes = _local_recipe_images(tables_part)
         for chunk in _scan_balanced_tuples(tables_part):
             sub_chunks = _scan_balanced_tuples(chunk)
             for tup in (sub_chunks if any(t in icon_keys for t in re.findall(r'\.(\w+)', ' '.join(sub_chunks))) else [chunk]):
@@ -132,20 +158,22 @@ def appearance_mapping(hooks):
                 imgs = [t for t in tokens if t in hooks]
                 for key in keys:
                     result[key].extend(imgs)
-        current_key = None
-        for line in custom_part.splitlines():
-            match = re.match(r'\s*\.(\w+)\s*:', line)
-            if match and match.group(1) in icon_keys:
-                current_key = match.group(1)
-            if current_key is not None:
-                result[current_key].extend(re.findall(THEME_IMAGE_USE, line))
+        entries = [m for m in re.finditer(r'\.(\w+)\s*:', custom_part) if m.group(1) in icon_keys]
+        for idx, match in enumerate(entries):
+            key = match.group(1)
+            end = entries[idx + 1].start() if idx + 1 < len(entries) else len(custom_part)
+            segment = custom_part[match.end():end]
+            result[key].extend(extract_theme_images(segment))
+            for fn_name, fn_imgs in local_recipes.items():
+                if re.search(r'\b' + re.escape(fn_name) + r'\s*\(', segment):
+                    result[key].extend(fn_imgs)
     else:
         for line in source.splitlines():
             match = re.match(r'\s*(\w+): \{(.*)\},?\s*$', line)
             if match:
-                result[match.group(1)] = re.findall(THEME_IMAGE_USE, match.group(2))
+                result[match.group(1)] = extract_theme_images(match.group(2))
             else:
-                eager.update(re.findall(THEME_IMAGE_USE, line))
+                eager.update(extract_theme_images(line))
     return result, eager
 
 
@@ -173,14 +201,14 @@ def collect():
             if literal in sets:
                 names.add(literal)
                 by_name.add(literal)
-            elif literal in vectors and not text[max(0, m.start() - 40):m.start()].endswith(VECTOR_LOOKUPS):
+            elif literal in vectors and not VECTOR_LOOKUP_RE.search(text[:m.start()]):
                 by_name.add(literal)
         for sym in re.findall(r'NSImage\(resource:\s*\.(\w+)\)', text) + re.findall(r'ImageResource\.(\w+)', text):
             if sym not in symbols:
                 sys.exit('%s: no asset for the symbol .%s' % (os.path.relpath(path, ROOT), sym))
             names.add(symbols[sym])
             by_name.add(symbols[sym])
-        theme_cases.update(re.findall(THEME_IMAGE_USE, text))
+        theme_cases.update(extract_theme_images(text))
         for icon in re.findall(r'theme\.icons\[\.(\w+)\]', text):
             if icon in appearance:
                 accessors.add(icon)
@@ -201,15 +229,54 @@ def collect():
     return sets, hooks, sorted(names), theme_cases, unknown, sorted(accessors), sorted(eager)
 
 
+def existing_catalog(target):
+    if not os.path.lexists(target):
+        return False
+    isjunction = getattr(os.path, 'isjunction', lambda path: False)
+    if os.path.islink(target) or isjunction(target) or not os.path.isdir(target):
+        raise ValueError('share catalog target is not a real directory: %s' % target)
+    return True
+
+
 def write_catalog(target, sets, names):
-    if os.path.exists(target):
-        shutil.rmtree(target)
-    os.makedirs(target)
-    shutil.copy(os.path.join(MAIN_CATALOG, 'Contents.json'), os.path.join(target, 'Contents.json'))
-    for name in names:
-        if name not in sets:
-            continue
-        shutil.copytree(os.path.join(MAIN_CATALOG, sets[name]), os.path.join(target, sets[name]))
+    target = os.path.abspath(target)
+    existing_catalog(target)
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    work = tempfile.mkdtemp(prefix='.' + os.path.basename(target) + '.sync-', dir=parent)
+    staged = os.path.join(work, 'catalog')
+    previous = os.path.join(work, 'previous')
+    try:
+        os.mkdir(staged)
+        shutil.copy(os.path.join(MAIN_CATALOG, 'Contents.json'), os.path.join(staged, 'Contents.json'))
+        for name in names:
+            if name not in sets:
+                continue
+            shutil.copytree(os.path.join(MAIN_CATALOG, sets[name]), os.path.join(staged, sets[name]))
+
+        try:
+            if existing_catalog(target):
+                os.rename(target, previous)
+            os.rename(staged, target)
+        except BaseException as error:
+            if os.path.lexists(previous):
+                try:
+                    if os.path.lexists(target):
+                        raise OSError('catalog destination exists during rollback')
+                    os.rename(previous, target)
+                except OSError as rollback:
+                    raise RuntimeError('could not publish share catalog (%s); previous catalog kept at %s: %s' %
+                                       (error, previous, rollback)) from error
+            raise
+
+        if os.path.lexists(previous):
+            try:
+                shutil.rmtree(previous)
+            except OSError as error:
+                print('warning: old share catalog cleanup incomplete at %s: %s' % (previous, error), file=sys.stderr)
+    finally:
+        if not os.path.lexists(previous):
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def theme_source():
@@ -252,28 +319,38 @@ def theme_source():
     return '\n'.join(lines)
 
 
+def _pack_lines(items, indent='    ', width=120):
+    lines = []
+    current = ''
+    for item in items:
+        piece = item + ','
+        if current and len(indent) + len(current) + 1 + len(piece) > width:
+            lines.append(indent + current)
+            current = piece
+        else:
+            current = (current + ' ' + piece) if current else piece
+    if current:
+        lines.append(indent + current)
+    return lines
+
+
 def test_source(hooks, theme_cases, accessors, eager, sets):
     lines = ['import Foundation', 'import TelegramThemeShare', 'import TelegramIconsTheme', '',
              'let shareThemeAssets: [TelegramThemeImage: String] = [']
-    for case in theme_cases:
-        lines.append('    .%s: "%s",' % (case, hooks[case]))
+    lines += _pack_lines(['.%s: "%s"' % (case, hooks[case]) for case in theme_cases])
     lines += [']', '', 'let shareThemeVectors: Set<String> = [']
-    for case in theme_cases:
-        if hooks[case] not in sets:
-            lines.append('    "%s",' % hooks[case])
+    lines += _pack_lines(['"%s"' % hooks[case] for case in theme_cases if hooks[case] not in sets])
     lines += [']', '', 'let shareEagerThemeImages: [TelegramThemeImage] = [']
-    for case in eager:
-        lines.append('    .%s,' % case)
+    lines += _pack_lines(['.%s' % case for case in eager])
     lines += [']', '', 'let shareIconKeys: [TelegramIconsTheme.Key] = [']
-    for accessor in accessors:
-        lines.append('    .%s,' % accessor)
+    lines += _pack_lines(['.%s' % accessor for accessor in accessors])
     lines += [']', '']
     return '\n'.join(lines)
 
 
 def same_tree(a, b):
     comparison = filecmp.dircmp(a, b)
-    if comparison.left_only or comparison.right_only or comparison.diff_files or comparison.funny_files:
+    if comparison.left_only or comparison.right_only or comparison.diff_files or comparison.funny_files or comparison.common_funny:
         return False
     _, mismatch, errors = filecmp.cmpfiles(a, b, comparison.common_files, shallow=False)
     if mismatch or errors:
@@ -330,12 +407,17 @@ def check(args):
     print('share catalog: %d assets and %d vector theme images in sync' % (len([n for n in names if n in sets]), len([n for n in names if n not in sets])))
 
 
-parser = argparse.ArgumentParser()
-sub = parser.add_subparsers(dest='command', required=True)
-sub.add_parser('sync').set_defaults(func=sync)
-sub.add_parser('check').set_defaults(func=check)
-arguments = parser.parse_args()
-try:
-    arguments.func(arguments)
-except ValueError as error:
-    sys.exit(str(error))
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('sync').set_defaults(func=sync)
+    sub.add_parser('check').set_defaults(func=check)
+    arguments = parser.parse_args()
+    try:
+        arguments.func(arguments)
+    except ValueError as error:
+        sys.exit(str(error))
+
+
+if __name__ == '__main__':
+    main()

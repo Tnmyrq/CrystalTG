@@ -4,7 +4,6 @@ import ChatHistoryModel
 import LoomCore
 import LoomUI
 import ChatModeTypes
-import Postbox
 import TelegramCore
 import TelegramTheme
 import TelegramUtils
@@ -26,7 +25,7 @@ extension ChatCompactChrome {
     struct List {
         static let selectionInset: CGFloat = 44
         let chat: Chat
-        let peer: Peer
+        let peer: EngineRawPeer
         let date: ChatHostSelectableText
         let state: LoomPixelImage?
         let read: LoomPixelImage?
@@ -59,7 +58,7 @@ extension ChatCompactChrome {
         var forwardInset: CGFloat { forward == nil ? 0 : ChatCompactForward.contentInset }
         var forwardTrailingInset: CGFloat { forward != nil && forwardTrailing ? ChatCompactForward.contentInset : 0 }
 
-        mutating func attach(_ message: Message, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme, showsForward: Bool = true) -> Bool {
+        mutating func attach(_ message: EngineRawMessage, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme, showsForward: Bool = true) -> Bool {
             leadingInset = ChatCompactRowGeometry.monoforumLeadingInset(vertical: entry.additionalData.monoforumState == .vertical, isIncoming: incoming, isList: true)
             if message.forwardInfo != nil, showsForward {
                 guard let source = ChatCompactForward.source(message, entry: entry, interaction: interaction, presentation: presentation, incoming: incoming) else { return false }
@@ -72,8 +71,8 @@ extension ChatCompactChrome {
             if message.forwardInfo != nil {
                 forwardShare = ChatCompactForward.canShare(message, incoming: incoming, interaction: interaction)
             }
-            if ChatHistoryReply.hasReference(message) {
-                reply = ChatCompactReply(message, entry: entry, interaction: interaction, presentation: presentation, incoming: incoming, bubbled: false, hasBubble: false)
+            if ChatHistoryReply.hasReference(message.attributes) {
+                reply = ChatCompactReply(EngineMessage(message), entry: entry, interaction: interaction, presentation: presentation, incoming: incoming, bubbled: false, hasBubble: false)
             }
             return true
         }
@@ -85,16 +84,16 @@ extension ChatCompactChrome {
 
         var rightSize: CGSize { right.size }
 
-        init?(_ message: Message, itemType: ChatItemType, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
-              incoming: Bool, read: Bool, storyAvatar: Bool = false, delivery: (sending: Bool, failed: Bool) = (false, false),
-              group: [Message] = [], pins: Bool = false) {
+        init?(_ message: EngineRawMessage, itemType: ChatItemType, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
+              entry: ChatHistoryEntry, incoming: Bool, read: Bool, delivery: (sending: Bool, failed: Bool) = (false, false),
+              group: [EngineRawMessage] = [], pins: Bool = false) {
             let context = interaction.interactionContext
             guard let chat = ChatCompactChrome.chat(message, interaction: interaction),
                   let peer = message.chatPeer(context.peerId) else { return nil }
 
             self.chat = chat
             self.peer = peer
-            self.storyAvatar = storyAvatar
+            storyAvatar = entry.additionalData.authorStoryStats != nil
             self.incoming = incoming
             self.avatarColumn = ChatCompactChrome.listAvatarColumn(interaction)
             let time = Date(timeIntervalSince1970: TimeInterval(message.timestamp) - context.timeDifference)
@@ -124,7 +123,7 @@ extension ChatCompactChrome {
             let channel = chat == .channel ? ChatCompactChrome.channel(message, interaction: interaction, presentation: presentation, isIncoming: incoming, isList: true) : nil
             if chat == .channel && channel == nil, message.attributes.contains(where: { $0 is ViewCountMessageAttribute }) { return nil }
             self.channel = channel
-            marks = Stamp(group.isEmpty ? [message] : group, channel: channel, interaction: interaction, look: look, pins: pins)
+            marks = Stamp(group.isEmpty ? [message] : group, entry: entry, channel: channel, interaction: interaction, look: look, pins: pins)
             right = ChatCompactRowGeometry.rightFrames(.init(date: date.layoutSize, state: state?.backingSize, read: read?.backingSize, sending: delivery.sending,
                                                              failed: delivery.failed ? look.icon("failedIcon")?.backingSize : nil,
                                                              hidesDate: ChatCompactChrome.hidesTimestamp(message, mode: interaction.mode, isIncoming: incoming, isList: true)),
@@ -246,9 +245,9 @@ extension ChatCompactChrome {
             if showsAvatar {
                 let frame = ChatRowGeometry.avatarFrame(leftInset: row.leftInset, rowHeight: row.height, isBubbled: false)
                 ChatCompactChrome.addAvatar(peer, message: row.message, frame: frame,
-                                            hosted: ChatCompactChrome.hostsListAvatar(peer, hasStories: storyAvatar), to: &chrome)
+                                            hosted: ChatCompactChrome.hostsListAvatar(peer, hasStories: storyAvatar), row: row, to: &chrome)
             }
-            marks.append(to: &chrome, at: stamp)
+            marks.append(to: &chrome, row: row, at: stamp)
             ChatCompactChrome.shareButton(bubble: .zero, stamp: stamp, presentation: row.presentation, scale: row.presentation.scaleFactor,
                                           listWidth: row.width, shares: row.isSharable).map { chrome.addShare($0) }
             if let media = row as? ChatCompactMediaChromeRow, let comments = media.comments {

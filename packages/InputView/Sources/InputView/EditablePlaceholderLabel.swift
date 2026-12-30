@@ -7,19 +7,18 @@ final class EditablePlaceholderLabel {
     private let hostText = LoomHostText(limit: 1, keepsTextForRegistration: true)
     private let inset: CGSize
     private var inkOutset: CGSize = .zero
+    private var line = (top: CGFloat.zero, height: CGFloat.zero)
     private var source: (text: LoomCoreTextBackend.Label, width: CGFloat, lineLimit: Int)?
 
-    var isVisible: Bool { view.runtime.value(of: "visible")?.isTruthy == true }
-    var isAnimated: Bool { view.runtime.value(of: "motion")?.asString != "none" }
+    var isVisible: Bool { view.value(of: "visible")?.isTruthy == true }
+    var isAnimated: Bool { view.value(of: "motion")?.asString != "none" }
 
-    var textFrame: CGRect {
-        view.frame.insetBy(dx: inkOutset.width, dy: inkOutset.height)
-    }
+    var textFrame: CGRect { view.frame.insetBy(dx: inkOutset.width, dy: inkOutset.height) }
 
     init?() {
         guard let document = EditableLoom.document("input.editable.placeholder") else { return nil }
         let view = LoomView(document: document, trust: .app, rendersInitially: false, hostTextRegistry: hostText)
-        guard case let .record(ink)? = view.runtime.value(of: "ink"),
+        guard case let .record(ink)? = view.value(of: "ink"),
               let x = ink["x"]?.asFiniteDouble, let y = ink["y"]?.asFiniteDouble else { return nil }
         inset = CGSize(width: x, height: y)
         self.view = view
@@ -30,22 +29,21 @@ final class EditablePlaceholderLabel {
     }
 
     func setContent(hasPlaceholder: Bool, textLength: Int, animated: Bool, rightToLeft: Bool, immediate: Bool) {
-        view.runtime.handle("content", [.bool(hasPlaceholder), .int(textLength), .bool(animated), .bool(rightToLeft), .bool(immediate)])
+        view.dispatch("content", [.bool(hasPlaceholder), .int(textLength), .bool(animated), .bool(rightToLeft), .bool(immediate)])
     }
 
     func place(viewport: CGSize, documentHeight: CGFloat, lineLimit: Int32, rightToLeft: Bool, caret: Bool) -> CGRect? {
-        let size = textFrame.size
-        view.runtime.handle("place", [.double(Double(viewport.width)), .double(Double(viewport.height)), .double(Double(documentHeight)),
-                                      .double(Double(size.width)), .double(Double(size.height)), .int(Int(lineLimit)), .bool(rightToLeft), .bool(caret)])
-        guard case let .record(position)? = view.runtime.value(of: "position"),
+        let size = textFrame.size, line = caret ? self.line : (top: 0, height: size.height)
+        view.dispatch("place", [.double(Double(viewport.width)), .double(Double(viewport.height)), .double(Double(documentHeight)),
+                                      .double(Double(size.width)), .double(Double(line.height)), .int(Int(lineLimit)), .bool(rightToLeft), .bool(caret)])
+        guard case let .record(position)? = view.value(of: "position"),
               let x = position["x"]?.asFiniteDouble, let y = position["y"]?.asFiniteDouble else { return nil }
-        return CGRect(origin: CGPoint(x: x, y: y), size: size).insetBy(dx: -inkOutset.width, dy: -inkOutset.height)
+        return CGRect(origin: CGPoint(x: x, y: CGFloat(y) - line.top), size: size).insetBy(dx: -inkOutset.width, dy: -inkOutset.height)
     }
 
     func update(_ text: LoomCoreTextBackend.Label, width: CGFloat, lineLimit: Int) {
         if let source, source.text == text, source.width == width, source.lineLimit == lineLimit { return }
         source = (text, width, lineLimit)
-
         let linked = text.extractingLinks()
         let shape = linked.label.layout(width: max(width, CGFloat.leastNonzeroMagnitude), lineLimit: lineLimit, alignment: .natural)
         let content: Value
@@ -58,16 +56,16 @@ final class EditablePlaceholderLabel {
         }
         let origin = textFrame.origin
         inkOutset = shape == nil ? .zero : inset
+        if let band = shape?.inkBand { line = band }
         view.performPresentationUpdate {
             view.frame = CGRect(origin: origin, size: shape?.size ?? .zero).insetBy(dx: -inkOutset.width, dy: -inkOutset.height)
-            view.runtime.set("content", content)
+            view.set("content", content)
             view.updateNow()
         }
     }
 
     func resize(_ width: CGFloat) {
-        guard let source else { return }
-        update(source.text, width: width, lineLimit: source.lineLimit)
+        if let source { update(source.text, width: width, lineLimit: source.lineLimit) }
     }
 }
 

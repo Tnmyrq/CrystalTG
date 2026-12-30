@@ -98,11 +98,11 @@ enum ChatListLoomRows {
         let card: Bool
     }
 
-    static func synthesized(_ entry: UIChatListEntry, messages: [Message]? = nil) -> (entry: UIChatListEntry, synthetic: Synthetic)? {
-        func chat(_ peer: EnginePeer, _ preview: @autoclosure () -> [Message], readState: EnginePeerReadCounters?, appearMode: PeerListState.AppearMode = .normal, hideContent: Bool = false) -> UIChatListEntry {
+    static func synthesized(_ entry: UIChatListEntry, messages: [EngineMessage]? = nil) -> (entry: UIChatListEntry, synthetic: Synthetic)? {
+        func chat(_ peer: EnginePeer, _ preview: @autoclosure () -> [EngineMessage], readState: EnginePeerReadCounters?, appearMode: PeerListState.AppearMode = .normal, hideContent: Bool = false) -> UIChatListEntry {
             let shown = messages ?? preview()
-            let index = ChatListIndex(pinningIndex: nil, messageIndex: shown.first.map { MessageIndex($0) } ?? MessageIndex.absoluteLowerBound())
-            let item = EngineChatList.Item(id: .chatList(peer.id), index: .chatList(index), messages: shown.map { EngineMessage($0) }, readCounters: readState, isMuted: false, draft: nil, threadData: nil, renderedPeer: EngineRenderedPeer(peer: peer), presence: nil, hasUnseenMentions: false, hasUnseenReactions: false, hasUnseenPollVotes: false, forumTopicData: nil, topForumTopicItems: [], hasFailed: false, isContact: true, autoremoveTimeout: nil, storyStats: nil, displayAsTopicList: false, isPremiumRequiredToMessage: false, mediaDraftContentType: nil)
+            let index = ChatListIndex(pinningIndex: nil, messageIndex: shown.first?.index ?? MessageIndex.absoluteLowerBound())
+            let item = EngineChatList.Item(id: .chatList(peer.id), index: .chatList(index), messages: shown, readCounters: readState, isMuted: false, draft: nil, threadData: nil, renderedPeer: EngineRenderedPeer(peer: peer), presence: nil, hasUnseenMentions: false, hasUnseenReactions: false, hasUnseenPollVotes: false, forumTopicData: nil, topForumTopicItems: [], hasFailed: false, isContact: true, autoremoveTimeout: nil, storyStats: nil, displayAsTopicList: false, isPremiumRequiredToMessage: false, mediaDraftContentType: nil)
             return .chat(item, [], nil, filter: .allChats, generalStatus: nil, selectedForum: nil, appearMode: appearMode, hideContent: hideContent, folders: nil, communityCategories: [:], canPreviewChat: false, assistantReply: false)
         }
         switch entry {
@@ -189,7 +189,7 @@ enum ChatListLoomRows {
         guard case let .chat(item, _, _, _, _, _, _, hideContent, folders, _, _, _) = entry,
               !hideContent, context.layout != .minimisize,
               let topic = item.topForumTopicItems.first, let message = item.messages.first?._asMessage(),
-              isFastTrack(topic, displaysAsTabs: message.peers[message.id.peerId]?.displayForumAsTabs(splitState: context.layout)) else { return nil }
+              isFastTrack(topic, displaysAsTabs: message.peers[message.id.peerId]?.displayForumAsTabs) else { return nil }
         if folders?.showTags == true, let peer = item.renderedPeer.chatMainPeer?._asPeer(),
            !matchingFolderTags(entry, peer: peer, context: context).isEmpty {
             return nil
@@ -292,7 +292,7 @@ enum ChatListLoomRows {
     private static func topicPreview(message: Message, first: EngineChatList.ForumTopicData, remaining: ArraySlice<EngineChatList.ForumTopicData>, draft: EngineChatList.Draft?, width: CGFloat, context: any AccountContextProtocol, cache: TopicPreviewCache?) -> TopicPreview {
         let colors = theme.colors
         let font = previewFont
-        let displaysAsTabs = message.peers[message.id.peerId]?.displayForumAsTabs(splitState: context.layout)
+        let displaysAsTabs = message.peers[message.id.peerId]?.displayForumAsTabs
         let fastTrack = isFastTrack(first, displaysAsTabs: displaysAsTabs)
         let primary = ColorRef.rgba(rgba(colors.text))
         let title = clown + " " + first.effectiveTitle
@@ -381,7 +381,7 @@ enum ChatListLoomRows {
         return max(lineHeight + floor(lineHeight * 0.12) + 7, ceil(LoomTextMetrics.width(text, font: badgeFont, trailingWhitespace: false)) + 8)
     }
 
-    private static func statusReserve(_ peer: Peer, accountPeerId: PeerId) -> CGFloat {
+    static func statusReserve(_ peer: Peer, accountPeerId: PeerId) -> CGFloat {
         guard peer.id != accountPeerId else { return 0 }
         return [false, true].reduce(0) { reserved, left in
             reserved + (PremiumStatusControl.controlSize(peer, false, left: left).map { $0.width + 4 } ?? 0)
@@ -460,7 +460,7 @@ enum ChatListLoomRows {
 
     private static func matchingFolderTags(_ entry: UIChatListEntry, peer: Peer, context: any AccountContextProtocol) -> [ChatListFilter] {
         guard case let .chat(item, _, _, filter, _, _, _, _, folders, communityCategories, _, _) = entry,
-              let folders, folders.showTags, context.layout != .minimisize else { return [] }
+              let folders, folders.showTags else { return [] }
         return folders.tabs.filter { tab in
             tab != filter && tab.data?.color != nil
                 && tab.contains(peer, groupId: .root, isRemovedFromTotalUnreadCount: item.isMuted,
@@ -525,9 +525,11 @@ enum ChatListLoomRows {
         return (preview.message, preview.media)
     }
 
-    static func previewMediaItem(for name: String, context: any AccountContextProtocol, messages: (String) -> [Message]?) -> LoomMediaImages.Item? {
+    typealias PreviewItem = (MessageId, LoomMediaImages.Item)
+
+    static func previewMediaItem(for name: String, context: any AccountContextProtocol, messages: (String) -> [Message]?) -> PreviewItem? {
         guard let match = matchingPreviewMedia(for: name, context: context, messages: messages) else { return nil }
-        return chatListMediaPreviewItem(context: context, message: match.message, media: match.media)
+        return chatListMediaPreviewItem(context: context, message: match.message, media: match.media).map { (match.message.id, $0) }
     }
 
     static func peerKind(_ peer: Peer, topic: Bool, forum: Bool) -> String {
@@ -544,8 +546,8 @@ enum ChatListLoomRows {
     }
 
     static let chatRecordShape = LoomShape.of(sorted: [
-        "activity", "archived", "assistant", "avatar", "badge", "badgeMuted", "call", "canDrop", "canMove",
-        "canPreview", "chatType", "closed", "closedTopic", "community", "compact", "date", "dateContext", "failed", "forum", "forumOpen", "forumSelected", "forwarded", "gram",
+        "activity", "archived", "assistant", "avatar", "avatarVideo", "badge", "badgeMuted", "call", "canDrop", "canMove",
+        "canPreview", "chatType", "closed", "closedTopic", "community", "date", "dateContext", "failed", "forum", "forumOpen", "forumSelected", "forwarded", "gram",
         "hidden", "id", "inset", "kind", "mediaPreviews", "mention", "miniApp",
         "miniAppButton", "miniAppTextWidth", "monoforum", "muted", "myNotes", "next", "online", "outgoingRead", "peerId", "peerKind", "peerStatus", "pinned", "poll",
         "reaction", "secret", "senderAvatar", "senderName", "senderPost", "sending", "short", "stack", "star", "statusReserve",
@@ -554,7 +556,7 @@ enum ChatListLoomRows {
     ])
 
     private static let archiveRecordShape = LoomShape.of(sorted: [
-        "animate", "archiveHidden", "avatar", "badgeMuted", "call", "collapsed", "community", "compact", "date", "height",
+        "animate", "archiveHidden", "avatar", "badgeMuted", "call", "collapsed", "community", "date",
         "hidden", "id", "kind", "live", "liveTop", "next", "online", "peerId", "peers", "stack", "star", "stories", "storyCount",
         "swipe", "text", "timer", "topicIcon", "unreadCount",
     ])
@@ -713,8 +715,7 @@ enum ChatListLoomRows {
         if let channel = peer as? TelegramChannel, !channel.hasPermission(.sendSomething) { draft = nil }
         if draft?.text.isEmpty == true { draft = nil }
 
-        let title: Value
-        let avatar: String
+        let title: Value, avatar: String
         var myNotes: Value = .null
         var topicIcon = ""
         if let thread {
@@ -753,14 +754,14 @@ enum ChatListLoomRows {
         let reaction = item.hasUnseenReactions && !hasGram
         let poll = item.hasUnseenPollVotes && !hasGram
         let badge = unreadBadge(item.readCounters, mention: item.hasUnseenMentions, transfer: hasGram)
-        let miniApp = !isTopic && peer.botInfo?.flags.contains(.hasWebApp) == true && (item.readCounters?.count ?? 0) == 0 && !hasGram && context.layout != .minimisize
+        let miniApp = !isTopic && peer.botInfo?.flags.contains(.hasWebApp) == true && (item.readCounters?.count ?? 0) == 0 && !hasGram
         let miniAppCaption = miniApp ? ChatListMiniAppCaption() : nil
         let miniAppWidth = miniAppCaption?.size.width ?? 0
         let pinned = addition == nil && entry.index.pinningIndex != nil
         let inset: CGFloat = isTopic ? (appearMode == .short ? 35 : 50) : 70
         let folderTags = isTopic ? [] : matchingFolderTags(entry, peer: peer, context: context)
-        let topics = topicsOverride != false && message != nil && !item.topForumTopicItems.isEmpty && !hideContent && context.layout != .minimisize && folderTags.isEmpty
-        let opensForum = isForum && !isTopic && !peer.displayForumAsTabs(splitState: context.layout)
+        let topics = topicsOverride != false && message != nil && !item.topForumTopicItems.isEmpty && !hideContent && folderTags.isEmpty
+        let opensForum = isForum && !isTopic && !peer.displayForumAsTabs
         let storyReply = messages.contains(where: { $0.storyAttribute != nil })
         let previews = draft == nil && !isSecret && item.topForumTopicItems.isEmpty ? chatListPreviewMedia(messages, context: context, size: previewMediaSize, limit: previewMediaLimit) : []
         let mediaPreviews = previews.enumerated().map { index, preview in
@@ -779,7 +780,7 @@ enum ChatListLoomRows {
         var senderAvatar = ""
         var senderPost = false
         var topic = ""
-        if !topics, let message, draft == nil, let sender = ChatListMessageSender.author(of: message) {
+        if let message, draft == nil, let sender = ChatListMessageSender.author(of: message) {
             let author = sender.peer
             let mine = author.id == context.peerId
             var name = mine ? L.chatList.you : author.displayTitle
@@ -814,9 +815,7 @@ enum ChatListLoomRows {
             "sponsored": .bool(sponsored),
         ]) : .null
         let preview: Value
-        if topics {
-            preview = .spans(.empty)
-        } else if addition != nil, message == nil {
+        if addition != nil, message == nil {
             preview = previewSpans(previewText(ChatListPreviewText(adText ?? "")))
         } else if let draft, let caption = draftCaption(draft) {
             preview = caption
@@ -883,17 +882,17 @@ enum ChatListLoomRows {
             .bool(groupId != .root),
             .bool(assistantReply),
             .string(avatar),
+            peer.hasVideo && thread == nil && peer.id != context.peerId ? .string(String(peer.id.toInt64())) : .null,
             .string(badge),
             .bool(item.readCounters?.isMuted == true),
             .bool(channel?.flags.contains(.hasActiveVoiceChat) == true),
-            .bool(peer.canSendMessage(false, threadData: thread?.data)),
+            .bool(peer.canSendAnyMessage(threadData: thread?.data)),
             .bool(!isTopic || channel?.hasPermission(.manageTopics) == true),
             .bool(canPreview),
             .string(chatType),
             .bool(closed),
             .bool(closedTopic),
             .bool(community),
-            .bool(context.layout == .minimisize || hideContent),
             .string(date),
             dateContext,
             .bool(failed),
@@ -992,7 +991,7 @@ enum ChatListLoomRows {
             "badgeMuted": .bool(item.isMuted || (item.readCounters?.isMuted ?? false)), "mention": .bool(item.hasUnseenMentions), "gram": .bool(false),
             "reaction": .bool(item.hasUnseenReactions), "poll": .bool(false), "assistant": .bool(false), "archived": .bool(groupId != .root), "call": .bool(false),
             "live": .bool(false), "monoforum": .null, "liveTop": .double(0), "star": .bool(false), "community": .bool(false), "timer": .string(""),
-            "online": .bool(false), "compact": .bool(context.layout == .minimisize || hideContent), "ring": .string(""), "miniApp": .bool(false), "tags": .list([]),
+            "online": .bool(false), "ring": .string(""), "miniApp": .bool(false), "tags": .list([]),
             "canDrop": .bool(false), "storyTap": .bool(false), "topic": .string(""), "topics": .bool(false),
             "forum": .bool(false), "forumOpen": .bool(false), "topicIcon": .string(""), "closed": .bool(false), "inset": .double(70),
             "short": .bool(appearMode == .short), "canMove": .bool(true),
@@ -1020,7 +1019,6 @@ enum ChatListLoomRows {
         let stories: [Value] = storyState?.items.map {
             .record(["unseenCount": .int(Int($0.unseenCount)), "closeFriends": .bool($0.hasUnseenCloseFriends), "hasLiveItems": .bool($0.hasLiveItems)])
         } ?? []
-        let compact = row.shouldHideContent
         var date = ""
         if let message = group.topMessage?._asMessage() {
             let timestamp = Int32(clamping: Int64(TimeInterval(message.timestamp) - context.timeDifference))
@@ -1037,7 +1035,7 @@ enum ChatListLoomRows {
                 return .record(["title": .string(title), "unread": .bool(item.isUnread)])
             }
         }
-        let swipes: Value = !row.isCollapsed && !row.isAd && !context.isFrozen && !row.usesCompactLayout
+        let swipes: Value = hideStatus != .collapsed && !row.isAd && !context.isFrozen
             ? ["group": true, "hideable": .bool(row.hideStatus != nil), "hidden": .bool(row.hideStatus?.isHidden == true)] : .null
         return .record(LoomRecord(shape: archiveRecordShape, values: [
             .bool(row.animateArchive),
@@ -1045,11 +1043,9 @@ enum ChatListLoomRows {
             .string(hideStatus.isHidden ? ChatListLoomRows.archiveHiddenAvatar : ChatListLoomRows.archiveAvatar),
             .bool(true),
             .bool(false),
-            .bool(row.isCollapsed),
+            .bool(hideStatus == .collapsed),
             .bool(false),
-            .bool(compact),
             .string(date),
-            .double(Double(row.height)),
             .bool(hideContent),
             .string(key),
             .string("archive"),
@@ -1098,7 +1094,7 @@ enum ChatListLoomRows {
     static func activityRecord(_ activities: [PeerListState.InputActivities.Activity], peerId: PeerId,
                                cache: @autoclosure () -> ActivityCache? = nil) -> (record: Value, key: String) {
         guard !activities.isEmpty,
-              let display = ChatActivityPresentation.resolve((peerId, activities.map { ($0.peer.peer, $0.activity) })) else { return (.null, "") }
+              let display = ChatActivityPresentation.resolve((peerId, activities.map { ($0.peer._asPeer(), $0.activity) })) else { return (.null, "") }
         return (cache() ?? ActivityCache()).record(display)
     }
 

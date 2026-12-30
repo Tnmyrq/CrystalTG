@@ -1,8 +1,8 @@
 import Colors
 import XCTest
 import Foundation
-import Postbox
 import SwiftSignalKit
+import TelegramCore
 @testable import LottiePlayer
 
 private func timingFrame(key: LottieAnimationEntryKey, frame: Int32, fps: Int) -> RenderedLottieFrame {
@@ -11,12 +11,12 @@ private func timingFrame(key: LottieAnimationEntryKey, frame: Int32, fps: Int) -
 
 final class LottiePlayerStateTests: XCTestCase {
     func testAnimationKeysDistinguishCasesAndPayloads() {
-        let file = LottieAnimationKey.media(MediaId(namespace: 0, id: 1))
-        let otherFile = LottieAnimationKey.media(MediaId(namespace: 0, id: 2))
-        let otherNamespace = LottieAnimationKey.media(MediaId(namespace: 1, id: 1))
+        let file = LottieAnimationKey.media(EngineMedia.Id(namespace: 0, id: 1))
+        let otherFile = LottieAnimationKey.media(EngineMedia.Id(namespace: 0, id: 2))
+        let otherNamespace = LottieAnimationKey.media(EngineMedia.Id(namespace: 1, id: 1))
         let keys: [LottieAnimationKey] = [file, otherFile, otherNamespace, .media(nil), .bundle("one"), .bundle("two")]
         XCTAssertEqual(Set(keys).count, keys.count)
-        XCTAssertEqual(Set(keys + [.media(MediaId(namespace: 0, id: 1)), .media(nil), .bundle("one")]).count, keys.count)
+        XCTAssertEqual(Set(keys + [.media(EngineMedia.Id(namespace: 0, id: 1)), .media(nil), .bundle("one")]).count, keys.count)
     }
 
     private func makeAnimation(id: String) -> LottieAnimation {
@@ -411,6 +411,22 @@ final class LottiePlayerStateTests: XCTestCase {
         webm.animation.runOnQueue.sync {
             XCTAssertEqual(Array(displayed.prefix(7)), [0, 1, 2, 0, 1, 2, 0])
         }
+    }
+
+    func testFramesDoNotPileUpWhileTheMainThreadIsBusy() throws {
+        let webm = try makeWebm(frames: 3), drawn = Atomic(value: 0)
+        webm.cache.markFinished()
+        let shown = expectation(description: "Goes on afterwards")
+        shown.expectedFulfillmentCount = 5
+        shown.assertForOverFulfill = false
+        let context = AnimationPlayerContext(webm.animation, displayFrame: { _, _ in
+            _ = drawn.modify { $0 + 1 }
+            lottieDispatchMain { shown.fulfill() }
+        }, release: {}, updateState: { _ in })
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertLessThanOrEqual(drawn.with { $0 }, 2)
+        wait(for: [shown], timeout: 4)
+        withExtendedLifetime(context) {}
     }
 
     func testWebmExportDistinguishesAStoppedDecoderFromTheLastFrame() throws {

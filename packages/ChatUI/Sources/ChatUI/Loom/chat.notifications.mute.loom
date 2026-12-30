@@ -6,6 +6,7 @@ meta button = "Chat.Input.Mute"
 meta returnKey = "primary"
 meta analytics = "app.option_picker"
 
+import app
 import ui
 
 state duration = 2147483647
@@ -32,6 +33,14 @@ on key(name, modifiers) {
     }
 }
 
+on untilPicked(date) {
+    let now = floor(app.now())
+    if !submitted && date > now {
+        submitted = true
+        ui.done(date - now)
+    }
+}
+
 on primary() {
     if !submitted {
         submitted = true
@@ -48,6 +57,9 @@ FormPage(sections: [["id": "durations"]]) {
                     .onTap { if !submitted { duration = option.seconds } }
                     .accessibility(role: "radioButton", value: duration == option.seconds)
             }
+            RowSeparator()
+            ChoiceRow(id: "until", title: l10n("ChatList.Mute.Until"), on: false, mark: "check")
+                .onTap { if !submitted { ui.pickDate("untilPicked", nil, l10n("ChatList.Mute.Until.Title"), l10n("ChatList.Mute.Until.OK")) } }
         }
     }
 }

@@ -23,7 +23,7 @@ extension ChatHistoryMediaModeTests {
         UITestBootstrap.install()
         installChatHeaderPanelsHooksIfNeeded()
         let context = try makeLoomContext(), bounds = NSRect(x: 0, y: 0, width: 600, height: 480)
-        let container = LoomHostView(frame: bounds), window = UITestBootstrap.window(size: bounds.size); defer { window.close() }
+        let container = LoomHostView(frame: bounds), window = UITestBootstrap.keyWindow(size: bounds.size); defer { window.close() }
         context.playbackWindow = window; window.show(container)
         let viewport = bounds, screen = try XCTUnwrap(ChatScreenLoomHost(context: context, frame: bounds, chatTheme: theme, page: nil))
         let root = screen.view, slots = screen.slots
@@ -56,10 +56,13 @@ extension ChatHistoryMediaModeTests {
             place()
         }
         var jumps: [(id: MessageId, usesSearchScroll: Bool)] = []
+        let secretId = PeerId(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(21))
+        let nothing = context.engine.messages.searchMessages(location: .peer(peerId: secretId, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil), query: "harbour", state: nil)
+            |> map { result -> ([Message], SearchMessagesState?, Int32) in (result.0.messages, result.1, result.0.totalCount) }
         let interactions = ChatSearchInteractions(
             jump: { jumps.append(($0.id, $1 == nil)) },
             cancel: { [weak header] in if let header { setSearch(header, .init(main: .none), animated: true) } },
-            searchRequest: { req, _, _, _ in req == query ? .single(([message], nil, 1)) : .single(([], nil, 0)) }
+            searchRequest: { req, _, _, _ in req == query ? .single(([message], nil, 1)) : req == "harbour" ? nothing : .single(([], nil, 0)) }
         )
         func openSearch() throws -> ChatSearchView {
             setSearch(header, .init(main: .search(interactions, nil, nil, nil, nil, location)), animated: false)
@@ -93,6 +96,15 @@ extension ChatHistoryMediaModeTests {
         XCTAssertTrue(slots.contains(ObjectIdentifier(results)))
         setSearch(header, .init(main: .none), animated: true)
         XCTAssertTrue(header.searchController == nil && document.view.element(id: "glass.panels") == nil && searchResult.messages.isEmpty && results.superview == nil)
+        window.makeFirstResponder(try openSearch().field.textInput)
+        window.set(.Tab, nil, with: window, priority: .low) { _ in XCTFail("Tab left the search field"); return .invoked }
+        window.sendEvent(UITestBootstrap.key(48, [], characters: "\t", in: window))
+        setSearch(header, .init(main: .none), animated: true)
+
+        _ = context.account.postbox.transaction { $0.updatePeersInternal([group, author, self.user(context.peerId, name: "Me")], update: { $1 }); $0.updatePeerCachedData(peerIds: [peerId]) { _, _ in CachedGroupData().withUpdatedParticipants(.init(participants: [.member(id: author.id, invitedBy: author.id, invitedAt: 0, rank: nil)], version: 0)) } }.start()
+        let sender = try openSearch(), shown = Set(root.subviews.map(ObjectIdentifier.init)); sender.initToken()
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in root.subviews.contains { !shown.contains(ObjectIdentifier($0)) && ($0 as? LoomView)?.element(id: "suggestions-scroll") != nil } }, object: nil)], timeout: 5)
+        setSearch(header, .init(main: .none), animated: true)
 
         let reopened = try openSearch(), reopenedResults = try waitForPopup(in: reopened)
         try reopened.presentationView.pressForScreenReader()
@@ -101,6 +113,8 @@ extension ChatHistoryMediaModeTests {
         XCTAssertNotNil(header.searchController)
         guard reopenedResults.superview == nil else { return }
 
+        reopened.setString("harbour")
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in header.searchController.flatMap { document.view.element(id: $0.documentRowKey + "|count") } != nil }, object: nil)], timeout: 5)
         let beforeCancel = try waitForPopup(in: reopened), popup = try XCTUnwrap(beforeCancel as? LoomView)
         jumps.removeAll()
         let row = try XCTUnwrap(popup.element(id: String(message.id.string.hashValue)))

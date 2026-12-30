@@ -240,7 +240,7 @@ component StarsAmountPlate(width, tail, tint, height) {
     Rect().gradient(colors: tint == nil ? ["#ffac04", "#ffca35"] : [tint, tint], angle: -17)
         .frame(width: width, height: height)
         .mask { Path(outline).contentMode("original").fill("#ffffff").frame(width: width, height: height) }
-        .value(tail).hitThrough().accessibility(role: "none")
+        .flipsForRightToLeft().value(tail).hitThrough().accessibility(role: "none")
 }
 component StarsAmountBubble(width, tail, tint, inset, badgeId) {
     ZStack {
@@ -606,6 +606,13 @@ component StarsShowMoreRow(id, text) {
         RowTitle(text: text, color: "accent")
         Spacer()
     }.padding(h: rowInset).frame(minHeight: 40).fillWidth().pressColor(.highlight).mask("row").id(id)
+}
+component PeerGiftsCollectionStrip(width) {
+    HStack(spacing: 0) {
+        ScrollView(.horizontal, wheel: "pass") {
+            HStack(spacing: 0) { content }.justify(.center).frame(minWidth: max(0, width - 40), height: 40).pixelCenter("round")
+        }.frame(height: 40).fillWidth()
+    }.padding(h: infoInset).frame(height: 40).fillWidth()
 }
 component PeerGiftsCollectionChip(chip, selected, ink, fill, addEmoji) {
     let emoji = chip.kind == "add" ? addEmoji : (chip.hasIcon ? "giftColl." + str(chip.id) : "")
@@ -1166,7 +1173,7 @@ component NftValueValuationHeader(data, money) {
 }
 component SelfAuctionAvailabilityBar(sold, fraction, left, spans) {
     let fill = str(fraction * 100) + "%"
-    let right = sold > 0 ? l10n("Star.Auction.SendPreview.Sold_other", sold) : ""
+    let right = sold > 0 ? replace(l10n("Star.Auction.SendPreview.Sold_other", sold), str(sold), formatNumber(sold)) : ""
     ZStack {
         HStack(spacing: 0) {
             Surface(role: .accent, shape: .rectangle) {}.frame(width: fill, height: 30)
@@ -1397,7 +1404,7 @@ component OnchainOfferFundsError() {
 }
 component StarReactionSendButton(value, inlineStar) {
     ButtonFrame {
-        RichLabel(spans: inlineStar, role: .textMedium, tone: .onAccent).textAlign(.center).padding(h: infoInset)
+        RichLabel(spans: inlineStar, role: .textMedium, tone: .onAccent).textAlign(.center).padding(h: infoInset).id("send-text")
     }.fillWidth().frame(height: 40).justify(.center).pixelCenter("round").background(.accent)
         .cornerRadius(20, curve: "continuous").pressScale(1.03)
         .accessibility(l10n("Stars.ReactScreen.Send_other", "", value), role: "button")
@@ -1407,7 +1414,7 @@ component StarReactionShowMeLabel() {
     Text(l10n("Stars.ReactScreen.ShowMeInTop")).font(.body)
 }
 component StarReactionInfo(sentAmount, details) {
-    Text(sentAmount != nil ? l10n("Stars.ReactScreen.SentValue_other", sentAmount) : l10n("Stars.ReactScreen.Info", details.targetTitle ?? ""))
+    Text(sentAmount != nil ? replace(l10n("Stars.ReactScreen.SentValue_other", sentAmount), str(sentAmount), formatNumber(sentAmount)) : l10n("Stars.ReactScreen.Info", details.targetTitle ?? ""))
         .font(.body).textAlign(.center).markdown("medium").disabled(true).padding(h: infoInset).fillWidth().id("info")
 }
 component GiftCraftFlash(tint, modalW, mh, pageFlash) {
@@ -1487,7 +1494,7 @@ component AffiliateLinkHero(participants) {
         if participants > 0 {
             HStack(spacing: 4) {
                 Icon(name: "theme:Icon_Affiliate_PersonSmall:accentText")
-                Label(text: str(participants), role: .headline, tone: .onAccent).padding(top: 1, bottom: 1)
+                Label(text: formatNumber(participants), role: .headline, tone: .onAccent).padding(top: 1, bottom: 1)
             }.padding(h: 6).frame(height: 20).pixelCenter("round").background(.green)
                 .cornerRadius(10, curve: "continuous").border(.card, 2).offsetY(70).id("participants")
         }
@@ -1609,7 +1616,7 @@ component GiftingAvatarPortrait(name, size) {
 component StarsPurchaseBadge(count, width, height) {
     ZStack {
         ZStack {
-            Text(str(count)).font(size: 11, weight: .bold, design: .rounded).color(.white).lineLimit(1).offset(y: 1)
+            Text(formatUnits(count, 0)).font(size: 11, weight: .bold, design: .rounded).color(.white).lineLimit(1).offset(y: 1)
         }.frame(width: width - 4, height: height - 4).background("#FFAC04").cornerRadius((height - 4) / 2)
     }.frame(width: width, height: height).background(.card).cornerRadius(height / 2).accessibility(role: "none")
 }

@@ -2053,12 +2053,12 @@ The wipe path starts a new process. It never invokes `launchApp` a second time i
 
 #### APP-M2b. Media at rest — `submodules/telegram-ios/submodules/Postbox/Sources/MediaBoxContent.swift`, `MediaBoxEncryptionMigration.swift`, `packages/TelegramMedia/Sources/TelegramMediaUtils/TelegramAccountAuxiliaryMethods.swift`
 
-Every MediaBox file (resources, partials, cached representations) is AES-256-CTR with the `TGMBENC1` header once its box is configured; on the Mac the protected `Wallpapers/` and `lottie-animations/` folders use the accounts-metadata box's key, Linux and Windows don't protect these two folders yet.
+Every MediaBox file (resources, partials, cached representations) is AES-256-CTR with the `TGMBENC1` header once its box is configured; the protected `Wallpapers/` and `lottie-animations/` folders use the accounts-metadata box's key.
 - Key: created once by the owner process in `openPostbox` (account box) or `AccountManagerImpl` (accounts-metadata box) while `MediaBox.encryptsNewMediaByDefault` is set; `prepareAccountMedia` sets it at launch, before the Mac app and `StartAccounts.open` (Linux, Windows) open the accounts metadata. The key is stored in the already encrypted database, so the passcode, the device key and Log Out's key shred cover media too. A non-owner (share extension) only reads an existing key.
 - Reads: every consumer goes through `MediaBoxContent` / `MediaResourceData.read()`; AVFoundation through `mediaBoxAsset` (resource loader, at most 4 MB per step so a cancel gets through); FFmpeg through `MediaBoxFileCursor` / `internal_readResourceData`. A file without the header still reads as plaintext. A file with the header under no registered box reads as nothing, never as ciphertext.
 - Plaintext copies (leases): only for consumers in another process or that need a real file (QuickLook images, 3D model preview, drag, pasteboard, editors, send from gallery). Always a separate file: decrypted, or an APFS clone of a not yet encrypted one. States: created (into `<tmp>/tg-plain/<pid>-<start>/<uuid>/`, 0700/0600) → shared by refcount → released → removed after the grace period. `temporaryCopy` keeps a lease for up to an hour. Every lease is removed on screen or passcode lock (`SharedNotificationManager.updateLocked`) and on quit, and a lease whose decryption was running during that purge is discarded; folders of dead processes are removed at the next launch.
 - Migration: 60 s after a box is configured with writes on, existing plaintext files are encrypted in place. A file is skipped (and retried at the next launch) while its resource has an open file, keep or representation context, is suspended, or changed between the copy and the commit (inode, size, mtime or link count); hard links are moved to the new file; a plaintext partial is encrypted in place along its `.meta` map, so it stays sparse, and one untouched for 7 days is removed instead.
-- Key reset: the owner records the key id in `.encryption-configured`. A database that was recreated gets a new key, so files sealed with the old one can no longer be read: when the recorded id differs, the migration runs at once, purges those resources and resumes their storage (their status turns Remote, so they are fetched again) and removes such cached representations. The app removes such files from `Wallpapers/` and `lottie-animations/` 30 s after launch, and plain animation caches (written before the accounts-metadata key existed) right after it opens the accounts metadata.
+- Key reset: the owner records the key id in `.encryption-configured`. A database that was recreated gets a new key, so files sealed with the old one can no longer be read: when the recorded id differs, the migration runs at once, purges those resources and resumes their storage (their status turns Remote, so they are fetched again) and removes such cached representations. The app removes such files from `Wallpapers/` and `lottie-animations/` 30 s after launch, and plain animation caches (written before the accounts-metadata key existed) right after it opens the accounts metadata. On Linux and Windows the start removes such files together with the migration and encrypts plain wallpapers in place. Plain frames written by an earlier version go with the cleaner of `startLottieCacheCleaner`, because the version in the names of the frame files went up when the folder became protected there.
 - Exports to user-chosen places (Save As, Downloads, export) are plaintext by design.
 
 #### APP-M3. Login flow — `packages/AuthUI/Sources/AuthUI/AuthController.swift`
@@ -2167,17 +2167,17 @@ Account changes replace the network settings subscription in `ApplicationService
 
 #### APP-M4a. App updater on Windows and Linux — `packages/FoundationUtils/Sources/AppUpdates`
 
-`AppUpdater` reports `checking → upToDate | downloading(item, received) → preparing → ready`, or `failed`. One check runs at a time on its own queue. A later check that fails or finds nothing keeps `ready`; a newer build replaces it. Nothing in the feed is parsed before its Ed25519 signature is checked, and nothing is unpacked before the length and the signature of the archive are.
+`AppUpdater` reports `checking → upToDate | downloading(item, received) → preparing → ready`, or `failed`. One check runs at a time on its own queue. A later check that fails or finds nothing keeps `ready`; a newer build replaces it only when it is unpacked, and `beginInstall` freezes the ready build before installation begins. Nothing in the feed is parsed before its Ed25519 signature is checked, and nothing is unpacked before the length and the signature of the archive are.
 
-`UpdateInstallation` keeps everything in `.telegram-update` inside the app's folder, so each replacement is a rename on one disk. `prepared.json` names the files of a ready update. `journal.json` exists only while files are replaced (`replacing`) or the new build hasn't shown its window yet (`starting`). Only the copy that holds the lock (`claim`) checks, prepares, replaces or recovers. New files and the journal are flushed to the disk before the first rename, and the journal and `old` stay until every old file is back.
+`UpdateInstallation` keeps everything in `.telegram-update` inside the app's folder, so each replacement is a rename on one disk. Each archive is unpacked into a folder of its own in `new`, and `prepared.json` names the files of the one that is ready. `journal.json` exists only while files are replaced (`replacing`) or the new build hasn't shown its window yet (`starting`). Only the copy that holds the lock (`claim`) checks, prepares, replaces or recovers. New files and the journal are flushed to the disk before the first rename, and the journal and `old` stay until every old file is back.
 
 | Event | From | To | Code |
 |---|---|---|---|
-| update unpacked | — | `prepared.json` | `prepare` |
+| update unpacked | — | `prepared.json` | `stage`, `commit` |
 | install after exit | prepared | the app starts itself with `--install-update` and ends | `installAfterExit` |
 | the lock is free | prepared | `replacing`: the old files move to `old`, the new ones into place, the program last | `replaceAndRestart`, `replace` |
 | every file is in place | replacing | `starting`, the new build starts | `replace` |
-| the new build shows its window | starting | no journal, `started` names the build | `confirmStart` |
+| the new build shows its window | starting | no journal, `started` names the build; a missing journal is enough for the installer | `confirmStart`, `hasStarted` |
 | the new build ends or stays silent for a minute | starting | the old files are back, the build is in `refused.json` and is not offered again | `replaceAndRestart`, `restore` |
 | the computer stopped in between | replacing | the old files are back at the next start | `recover` |
 
@@ -2257,7 +2257,7 @@ Regression coverage: `CallbackAdmissionTests` stalls both the engine and downstr
 
 #### APP-M9. Crash marker / recovery — `packages/FeatureScreensUI/Sources/FeatureScreensUI/CrashRecoveryUI`, `AppDelegate.swift:1408-1440`
 
-`Disarmed → Armed` (`launchApp` `AppDelegate.swift:593`, after recovery `:1428`) → crash writes marker (C signal handler) → next launch: read+clear (`:1409-1411`), instant crash (`elapsed < 15 s`, `CrashMarker.swift:18-20`) → modal recovery (`CrashRecovery.swift:174-228`, update sub-state mirrored from APP-M4 via `crashRecoveryUpdater` in `Telegram-Mac/updater/AppUpdater.swift`) → continue / reset data / install. Clean quit disarms+clears (`AppDelegate.swift:1664-1669`). Recovery UI coalesces state updates (`CrashRecovery.swift:243-258`). No reachable invalid transition found (the "Continue" button stays enabled during `.installing`, `CrashRecovery.swift:133-134`, which only lets launch proceed while Sparkle relaunches — cosmetic).
+`Disarmed → Armed` (`launchApp` `AppDelegate.swift:593`, after recovery `:1428`) → crash writes marker (C signal handler) → next launch: read+clear (`:1409-1411`), instant crash (`elapsed < 15 s`, `CrashMarker.swift:18-20`) → modal recovery (`CrashRecovery.swift:174-228`, update sub-state mirrored from APP-M4 via `crashRecoveryUpdater` in `Telegram-Mac/updater/AppUpdater.swift`, on Linux and Windows from APP-M4a via `StartUpdates.recovery`) → continue / reset data / install. Clean quit disarms+clears (`AppDelegate.swift:1664-1669`). Recovery UI coalesces state updates (`CrashRecovery.swift:243-258`). No reachable invalid transition found (the "Continue" button stays enabled during `.installing`, `CrashRecovery.swift:133-134`, which only lets launch proceed while Sparkle relaunches — cosmetic).
 
 #### APP-M10. Account selection and sign-in
 
@@ -2781,7 +2781,7 @@ Files: `packages/ChatExportUI/Sources/ChatExportUI/ChatExportController.swift`, 
 File: `packages/TelegramMediaResources/Sources/TelegramMediaResources/FetchManager/FetchManagerImpl.swift` (an app-side port of iOS `FetchManagerImpl`)
 
 **State:**
-- Per entry: `references` (Bag), `userInitiated`, `userInitiatedPriorityIndices`, `isPaused` (`:31-73`)
+- Per entry: `references` (Bag), `userInitiated`, `userInitiatedPriority`, `isPaused` (`:31-73`)
 - Per category: `topEntryIdAndPriority` and `activeContexts[id]` (`:131-141`)
 - Status: `FetchManagerStatusContext.isPaused` (`:114-128`), mapped to `.Paused(progress)` (`:85-110`)
 
@@ -3071,7 +3071,7 @@ The wallet reset is unchanged from before: the in-app Log out calls `resetWallet
 
 Tests: `LocalWipeTests` in `python3 tools/tests/passcode-integration/run.py` (synthetic profile folders and the in-memory keychain).
 
-The marker, the shred and the launch wipe are `submodules/BuildConfig/Sources/LocalWipe.swift`, the same on every system; the wipe lock stays in the Mac app. On Linux and Windows `StartFolder` holds the folder's lock instead and keeps that file. It erases only the default folder or one that was empty when Telegram first used it, and a wipe that fails ends the start with a message.
+The marker, the shred and the launch wipe are `submodules/BuildConfig/Sources/LocalWipe.swift`, the same on every system; the wipe lock stays in the Mac app. On Linux and Windows `StartFolder` holds the folder's lock instead and keeps that file. It erases only the default folder or one that was empty when Telegram first used it, and a wipe that fails ends the start with a message. For the default folder the web pages go first (`DataRemoval.removePages`, up to 50 tries 0.1 s apart), because a browser process of the app that just quit may still hold them. If they stay, the wipe is done and its leftovers are removed, but the marker stays and the start ends with a message that names the folder: Telegram doesn't open there until the pages are gone.
 
 ### Assistant access and storage
 

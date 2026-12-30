@@ -1,7 +1,6 @@
 import Foundation
 import TelegramCore
 import SwiftSignalKit
-import Postbox
 import HostedRows
 import InputDataUI
 import TelegramContext
@@ -60,10 +59,10 @@ private extension Equatable {
 }
 
 struct PeerInfoEntryHeader: Equatable {
-    let view: PeerView
+    let view: EngineRawPeerView
     private let matchesSingleMissingPeer: Bool
 
-    init(view: PeerView, matchesSingleMissingPeer: Bool = false) {
+    init(view: EngineRawPeerView, matchesSingleMissingPeer: Bool = false) {
         self.view = view
         self.matchesSingleMissingPeer = matchesSingleMissingPeer
     }
@@ -74,7 +73,7 @@ struct PeerInfoEntryHeader: Equatable {
     }
 }
 
-func peerInfoEntryHeaderMatches(_ lhs: PeerView, _ rhs: PeerView, matchesSingleMissingPeer: Bool = false) -> Bool {
+func peerInfoEntryHeaderMatches(_ lhs: EngineRawPeerView, _ rhs: EngineRawPeerView, matchesSingleMissingPeer: Bool = false) -> Bool {
     let lhsPeer = peerViewMainPeer(lhs)
     let rhsPeer = peerViewMainPeer(rhs)
     if let lhsPeer, let rhsPeer {
@@ -98,7 +97,7 @@ func peerInfoEntryHeaderMatches(_ lhs: PeerView, _ rhs: PeerView, matchesSingleM
 }
 
 
-func peerInfoEntries<Context: AccountContextProtocol>(view: PeerView, threadData: MessageHistoryThreadData?, threadPeer: EnginePeer?, arguments: PeerInfoArguments<Context>, mediaTabsData: PeerMediaTabsData, inviteLinksCount: Int32, joinRequestsCount: Int32, availableReactions: AvailableReactions?, source: PeerInfoSession<Context>.Source, stories: PeerExpiringStoryListContext.State?, personalChannel: UserInfoPersonalChannel?, revenueState: StarsRevenueStatsContextState?, tonRevenueState: StarsRevenueStatsContextState?, webAppLocationAllowed: Bool?, savedMuicProfileState: ProfileSavedMusicContext.State?, globalNotificationSettings: GlobalNotificationSettings) -> [PeerInfoEntry] {
+func peerInfoEntries<Context: AccountContextProtocol>(view: EngineRawPeerView, threadData: MessageHistoryThreadData?, threadPeer: EnginePeer?, arguments: PeerInfoArguments<Context>, mediaTabsData: PeerMediaTabsData, inviteLinksCount: Int32, joinRequestsCount: Int32, availableReactions: AvailableReactions?, source: PeerInfoSession<Context>.Source, stories: PeerExpiringStoryListContext.State?, personalChannel: UserInfoPersonalChannel?, revenueState: StarsRevenueStatsContextState?, tonRevenueState: StarsRevenueStatsContextState?, webAppLocationAllowed: Bool?, savedMuicProfileState: ProfileSavedMusicContext.State?, globalNotificationSettings: GlobalNotificationSettings) -> [PeerInfoEntry] {
     if let threadData {
         return topicInfoEntries(view: view, threadData: threadData, threadPeer: threadPeer, arguments: arguments, mediaTabsData: mediaTabsData)
     }
@@ -114,10 +113,10 @@ func peerInfoEntries<Context: AccountContextProtocol>(view: PeerView, threadData
     } else {
         return []
     }
-    return PeerInfoEditBlock.replace(entries, arguments: arguments, view: view)
+    return PeerInfoEditBlock.replace(entries, arguments: arguments, mainPeer: peerViewMainPeer(view).map(EnginePeer.init), peerIsContact: view.peerIsContact)
 }
 
-func profileMayEdit(_ peer: Peer?, isContact: Bool = false, peerId: PeerId, accountId: PeerId,
+func profileMayEdit(_ peer: EngineRawPeer?, isContact: Bool = false, peerId: EnginePeer.Id, accountId: EnginePeer.Id,
                     threadOwned: Bool? = nil, hasThreadPeer: Bool = false) -> Bool {
     guard let peer else { return false }
     let channel = peer as? TelegramChannel
@@ -134,7 +133,7 @@ func profileMayEdit(_ peer: Peer?, isContact: Bool = false, peerId: PeerId, acco
     ])) == .bool(true)
 }
 
-func peerInfoRevenueAccess(_ peer: Peer) -> (stars: Bool, ton: Bool) {
+func peerInfoRevenueAccess(_ peer: EngineRawPeer) -> (stars: Bool, ton: Bool) {
     #if DEBUG
     let debug = true
     #else
@@ -161,12 +160,12 @@ struct PeerInfoPlacement: Equatable {
 }
 
 extension PeerInfoEntry.Content {
-    static func action<Context: AccountContextProtocol>(_ arguments: PeerInfoArguments<Context>, _ facts: [any Equatable] = [], role update: @escaping (LoomRecord) -> LoomRecord = { $0 }, avatarPeer: Peer? = nil,
+    static func action<Context: AccountContextProtocol>(_ arguments: PeerInfoArguments<Context>, _ facts: [any Equatable] = [], role update: @escaping (LoomRecord) -> LoomRecord = { $0 }, avatarPeer: EngineRawPeer? = nil,
                                                         balance: [PeerInfoBalancePart]? = nil, menuItems: (() -> [ContextMenuItem])? = nil, inviteMember: (() -> Void)? = nil, identicon: SecretChatKeyFingerprint? = nil, run: (() -> Void)? = nil) -> Self {
         Self(facts) { entry, size in
             let role = update(entry.placement.role), key = entry.placement.key
             let amount = role["amount"]?.asString.map { [PeerInfoBalancePart(currency: key == "ton" ? .ton : .stars, text: $0)] }
-            return PeerInfoActionRowItem(size, stableId: entry.stableId.hashValue, role: role, avatarPeer: avatarPeer, balance: balance ?? amount, viewType: entry.viewType,
+            return PeerInfoActionRowItem(size, stableId: entry.stableId.hashValue, role: role, avatarPeer: avatarPeer.map(EnginePeer.init), balance: balance ?? amount, viewType: entry.viewType,
                                          action: run ?? { arguments.perform(key, role) }, menuItems: menuItems, inviteMember: inviteMember, identicon: identicon)
         }
     }
@@ -190,8 +189,8 @@ extension PeerInfoEntry.Content {
                                                        launch: (() -> Void)? = nil, launchTitle: @escaping (LoomRecord) -> String? = { _ in nil }) -> Self {
         Self([text, searchesHere, onlyInApp, launch != nil]) { [arguments] entry, size in
             TextAndLabelItem(size, stableId: entry.stableId.hashValue, label: entry.title, copyMenuText: entry.placement.role["copy"]?.asString ?? "", text: text, context: arguments.context,
-                             viewType: entry.viewType, profileStyle: true, detectLinks: true, onlyInApp: onlyInApp, openInfo: { [weak arguments] peerId, toChat, postId, _ in
-                arguments?.openPeer(peerId, toChat: toChat, postId: postId)
+                             viewType: entry.viewType, profileStyle: true, detectLinks: true, onlyInApp: onlyInApp, openInfo: { [weak arguments] peerId, toChat, postId, action in
+                arguments?.openPeer(peerId, toChat: toChat, postId: postId, action: action)
             }, hashtag: { [weak arguments] hashtag in
                 arguments?.context.bindings.globalSearch(hashtag, searchesHere ? arguments?.peerId : nil, nil)
             }, launchApp: launch, launchAppTitle: launchTitle(entry.placement.role), canTranslate: true)
@@ -285,7 +284,7 @@ extension PeerInfoEntry.Content {
     }
 }
 
-func peerInfoProfileUsernames(_ peer: Peer) -> [String] {
+func peerInfoProfileUsernames(_ peer: EngineRawPeer) -> [String] {
     let active = peer.usernames.filter(\.isActive).map(\.username)
     guard active.isEmpty, let address = peer.addressName else { return active }
     return [address]

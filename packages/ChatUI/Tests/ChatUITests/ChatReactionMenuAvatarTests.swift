@@ -1,6 +1,7 @@
 #if canImport(AppKit)
 import AppKit
 #endif
+import ColorPalette
 import Foundation
 import InlineStickerLayer
 import LoomCore
@@ -133,25 +134,25 @@ extension ChatHistoryMediaModeTests {
         var forwarded: [Int64?] = []
         let forward = ChatPeerMenuItem.Forward(perform: { peerId, thread in XCTAssertEqual(peerId, forum.id); forwarded.append(thread) }, allows: { _ in true })
         let item = ChatPeerMenuItem(forum, context: context, selfSaved: true, message: nil, forward: forward) { forwarded.append(nil) }
-        let menu = LoomMenuHost.menu([item])
-        let submenu = try XCTUnwrap(item.documentSubmenu)
+        let menu = LoomMenuHost.menu([item]), submenu = try XCTUnwrap(item.documentSubmenu)
         XCTAssertTrue(submenu.items.isEmpty)
 
-        let window = UITestBootstrap.keyWindow(size: CGSize(width: 420, height: 300))
-        let anchor = LoomPlatformView(frame: NSRect(x: 0, y: 0, width: 420, height: 300))
-        window.show(anchor)
-        window.makeKeyAndOrderFront(nil)
-        let previous = LoomAppMenuHooks.context
+        let anchor = LoomPlatformView(frame: NSRect(x: 0, y: 0, width: 420, height: 300)), window = UITestBootstrap.window(size: anchor.bounds.size, deferred: false)
+        window.show(anchor); window.makeKeyAndOrderFront(nil)
+        let previous = LoomAppMenuHooks.context, tokens = LoomSkinHost.tokens
+        LoomSkinHost.tokens["menuKeyboardSubmenus"] = 1
         LoomAppMenuHooks.context = { _ in LoomUIContext(theme: .light, localize: { $0 }) }
-        defer { LoomMenuPresenter.closeAll(); window.close(); LoomAppMenuHooks.context = previous }
+        defer { LoomMenuPresenter.closeAll(); window.close(); LoomAppMenuHooks.context = previous; LoomSkinHost.tokens = tokens }
         func send(_ code: UInt16, _ characters: String) {
             let event = UITestBootstrap.key(code, [], characters: characters, in: window)
             #if canImport(AppKit)
-            NSApp.sendEvent(event.native()!)
-            #else
-            window.sendEvent(event)
+            if window.windowNumber > 0 { NSApp.sendEvent(event.native()!); return }
             #endif
+            window.sendEvent(event)
         }
+        #if canImport(AppKit)
+        let host = try XCTUnwrap(window as? PointerWindow); host.hostsMenu = true; defer { host.hostsMenu = false }
+        #endif
         LoomAppMenu(menu: menu).show(event: window.mouseEvent(.rightMouseDown, at: NSPoint(x: 100, y: 180)), view: anchor)
         XCTAssertTrue(menu.isShown)
         #if canImport(AppKit)
@@ -174,6 +175,21 @@ extension ChatHistoryMediaModeTests {
         send(36, "\r")
         XCTAssertEqual(forwarded, [5])
         XCTAssertFalse(menu.isShown)
+    }
+
+    func testLetterPhotosBesideMessagesTakeTheColorsOfANewTheme() throws {
+        let previous = theme, group = try resizeConversation(id: 774, title: "Photos"), message = group.message(1, incoming: true, text: "Hi"), images = ChatLoomDrawnChromeAvatars()
+        addTeardownBlock { telegramUpdateTheme(previous, animated: false) }
+        let name = ChatLoomDrawnChromeAvatars.name(group.friend, message: message)
+        images.register([(peer: group.friend, message: message, name: name, frame: .zero)], account: group.interaction.context.account)
+        var pictures: [[UInt8]] = [], request: LoomImageRequest?
+        for (count, palette) in [dayClassicPalette, nightAccentPalette].enumerated() {
+            telegramUpdateTheme(generateTheme(palette: palette, cloudTheme: nil, bubbled: true, fontSize: 13, wallpaper: previous.wallpaper, liquidGlass: false), animated: false)
+            request = request ?? images.loadImage(name, size: CGSize(width: 36, height: 36), scale: 1) { image, _ in image.map { pictures.append(ChatDecorationProbe.pixels($0)) } }
+            waitUntil("a photo in the new colors") { pictures.count > count }
+        }
+        request?.cancel()
+        XCTAssertEqual(Set(pictures).count, 2)
     }
 
     func testReactedSubmenuShowsOwnProfilePhoto() throws {

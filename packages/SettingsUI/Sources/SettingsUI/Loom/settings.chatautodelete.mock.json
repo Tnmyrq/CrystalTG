@@ -6,6 +6,7 @@
     "chat": {"id": "1001", "autoremoveTimeout": 86400, "canSetAutoremove": true, "canClearHistory": true, "canClearForEveryone": true}
   },
   "scenarios": {
+    "saveDeadline": {"libraries": {"chats.setAutoremove": {"sequence": [{"value": null, "delayMs": 45000}, {"value": null}]}}},
     "tall": {"height": 600, "libraries": {"ui.ask": {"value": {"ok": true, "checked": true}}}},
     "custom": {"height": 600, "state": {"pickedTimeout": 3600,
       "peer": {"id": "-2001", "kind": "group", "title": "Group", "firstName": "", "lastName": "", "phone": "", "isSelf": false, "deleted": false},
@@ -21,6 +22,7 @@
     "pending": {"height": 600, "state": {"pickedTimeout": 604800, "pendingTimeout": 604800, "button": {"loading": true}}},
     "clearFails": {"height": 600, "libraries": {"ui.ask": {"value": {"ok": true, "checked": true}}, "chats.clearHistory": {"error": "failed"}}},
     "clearDeclined": {"height": 600, "libraries": {"ui.ask": {"value": {"ok": true, "checked": true}}, "chats.clearHistory": {"error": "denied"}}},
-    "saveFails": {"height": 600, "libraries": {"chats.setAutoremove": {"error": "failed"}}}
+    "saving": {"libraries": {"chats.setAutoremove": {"value": null, "delayMs": 500}}},
+    "saveFails": {"height": 600, "libraries": {"chats.setAutoremove": {"error": "failed", "delayMs": 1}}}
   }
 }

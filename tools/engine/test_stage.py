@@ -1,7 +1,10 @@
 import contextlib
 import hashlib
+import http.server
 import io
+import json
 import os
+import platform
 import re
 import runpy
 import shutil
@@ -9,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -45,7 +49,16 @@ class FolderTests(unittest.TestCase):
 class NewlineTests(FolderTests):
     def test_text_gets_unix_newlines_and_binary_data_stays(self):
         self.assertEqual(files.unix_newlines(b"a\r\nb\rc\n"), b"a\nb\rc\n")
+        self.assertEqual(files.unix_newlines(b"a\rb\r"), b"a\rb\r")
         self.assertEqual(files.unix_newlines(b"\x89PNG\r\n\0"), b"\x89PNG\r\n\0")
+
+    def test_unix_text_skips_replacement(self):
+        class UnixText(bytes):
+            def replace(self, *args):
+                raise AssertionError("unexpected replacement")
+
+        text = UnixText(b"a\nb\n")
+        self.assertIs(files.unix_newlines(text), text)
 
     def test_reading_and_writing_never_adds_carriage_returns(self):
         path = self.put("strings", "\ufeffключ\r\n".encode("utf-16-le"))
@@ -69,6 +82,25 @@ class CopyTests(FolderTests):
         files.copy(self.root / "from", self.root / "to", excluded=("extra",))
         self.assertEqual(files.listed(self.root / "to"), {"Sources/a.swift", "build.rs"})
         self.assertEqual((self.root / "to/Sources/a.swift").read_bytes(), b"x\n")
+
+    def test_copy_makes_each_directory_once_and_single_file_makes_parent(self):
+        for index in range(10):
+            self.put(f"from/f{index}.txt", f"{index}\n".encode())
+        target = self.root / "to"
+        mkdir = Path.mkdir
+        seen = []
+
+        def record(path, *args, **kwargs):
+            seen.append(path)
+            return mkdir(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", record):
+            files.copy(self.root / "from", target)
+        self.assertEqual(seen, [target])
+        self.assertEqual(len(files.listed(target)), 10)
+        nested = self.root / "single/nested/f0.txt"
+        files.copy(self.root / "from/f0.txt", nested)
+        self.assertEqual(nested.read_bytes(), b"0\n")
 
     def test_links_checked_out_as_text_are_followed(self):
         self.put("repo/shared/a.h", b"header")
@@ -309,6 +341,7 @@ class PatchTests(FolderTests):
             "final newline dropped": (b"a\nb\n", b"a\nc"),
             "several hunks": (NUMBERS * 9, b"first\n" + (NUMBERS * 9).replace(b"seven", b"7", 8)),
             "words like headers": (b"-- a/x\n++ b/x\n", b"-- a/y\n++ b/y\n"),
+            "adjacent header lines": (b"-- a/x\n", b"++ b/x\n"),
         }
         for name, (old, new) in cases.items():
             with self.subTest(name):
@@ -318,6 +351,14 @@ class PatchTests(FolderTests):
                 section = files.difference(self.root, name, old, new)
                 self.assertEqual(files.applied(old, files.sections(section)[name]), new)
 
+    def test_patch_finds_context_after_source_prefix_shrinks(self):
+        prefix = b"unrelated\n" * 20
+        before = b"one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+        after = before.replace(b"four\n", b"changed\n")
+        self.put("base/one.swift", prefix + before)
+        section = files.difference(self.root, "one.swift", prefix + before, prefix + after)
+        self.assertEqual(files.applied(before, section), after)
+
     def test_binary_changes_are_refused(self):
         with self.assertRaises(ValueError):
             files.difference(self.root, "a.png", b"\0", b"\0\1")
@@ -325,6 +366,12 @@ class PatchTests(FolderTests):
 
 class SaveTests(FolderTests):
     ONE = SECTION.replace(b"one.swift", b"Sources/one.swift")
+
+    def setUp(self):
+        super().setUp()
+        for side in ("base", "tree"):
+            for part in stage.EDITED:
+                (self.root / side / part).mkdir(parents=True)
 
     def save(self, recorded):
         target = self.put("engine.patch", recorded)
@@ -335,7 +382,8 @@ class SaveTests(FolderTests):
     def test_recorded_sections_stay_byte_for_byte(self):
         self.put("base/Sources/one.swift", b"zero\n" + NUMBERS)
         self.put("tree/Sources/one.swift", b"zero\n" + CHANGED)
-        self.assertEqual(self.save(self.ONE), self.ONE)
+        with patch.object(Path, "replace", side_effect=AssertionError("unchanged patch was replaced")):
+            self.assertEqual(self.save(self.ONE), self.ONE)
         self.assertEqual(self.save(self.ONE.replace(b"\n", b"\r\n")), self.ONE)
 
     def test_new_edits_are_recorded_and_undone_ones_dropped(self):
@@ -438,9 +486,68 @@ class EngineTests(FolderTests):
         self.put("out/.build/debug/a.o", b"built")
         self.put("out/native/target/release/a.a", b"built")
         self.stage(*self.NAMES)
-        self.assertEqual(self.staged(), {*self.NAMES, "Package.swift", "cache/generated.stamp", "tree/Package.swift", "notes.txt"})
+        self.assertEqual(self.staged(), {*self.NAMES, "Package.swift", "cache/generated.stamp", "cache/stage.lock", "tree/Package.swift", "notes.txt"})
         self.assertEqual({(self.root / "out" / name).read_bytes() for name in (".build/debug/a.o", "native/target/release/a.a")}, {b"built"})
         self.assertEqual(files.read(self.root / "out/Package.swift"), stage.manifest())
+
+    def test_restaging_preserves_the_package_and_manifest_dates_until_the_manifest_changes(self):
+        self.stage(*self.NAMES)
+        output = self.root / "out"
+        package = output / "Package.swift"
+        for path in (package, output):
+            os.utime(path, (1, 1))
+        self.stage(*self.NAMES)
+        self.assertEqual(package.stat().st_mtime, 1)
+        self.assertEqual(output.stat().st_mtime, 1)
+        with patch.object(stage, "SERVICES", self.root / "other"):
+            self.stage(*self.NAMES)
+            self.assertEqual(package.read_bytes(), stage.manifest().encode())
+
+    def interrupted_manifest_write(self, path, text):
+        if path.name == "Package.swift":
+            files.extended(path).write_bytes(text.encode("utf-8")[:20])
+            raise OSError("manifest write interrupted")
+        files.write(path, text)
+
+    def test_interrupted_first_manifest_write_can_be_retried(self):
+        output = self.root / "out"
+        with patch.object(stage, "write", self.interrupted_manifest_write), self.assertRaisesRegex(OSError, "manifest write interrupted"):
+            self.stage(*self.NAMES)
+        self.assertTrue((output / "cache/unfinished").exists())
+        self.assertFalse((output / "Package.swift").exists())
+        self.assertFalse(list(output.glob(".stage-manifest-*")))
+        self.stage(*self.NAMES)
+        self.assertEqual((output / "Package.swift").read_bytes(), stage.manifest().encode())
+        self.assertFalse((output / "cache/unfinished").exists())
+        self.assertEqual(self.stage(arguments=("--save",)), "0 files in engine.patch")
+
+    def test_interrupted_manifest_update_keeps_the_previous_package_and_retries(self):
+        self.stage(*self.NAMES)
+        output = self.root / "out"
+        package = output / "Package.swift"
+        original = package.read_bytes()
+        if sys.platform != "win32":
+            package.chmod(0o640)
+        mode = package.stat().st_mode
+        with patch.object(stage, "SERVICES", self.root / "other"):
+            with patch.object(stage, "write", self.interrupted_manifest_write), self.assertRaisesRegex(OSError, "manifest write interrupted"):
+                self.stage(*self.NAMES)
+            self.assertTrue((output / "cache/unfinished").exists())
+            self.assertEqual(package.read_bytes(), original)
+            self.assertEqual(package.stat().st_mode, mode)
+            self.assertFalse(list(output.glob(".stage-manifest-*")))
+            self.stage(*self.NAMES)
+            self.assertEqual(package.read_bytes(), stage.manifest().encode())
+            self.assertEqual(package.stat().st_mode, mode)
+            self.assertFalse((output / "cache/unfinished").exists())
+            self.assertEqual(self.stage(arguments=("--save",)), "0 files in engine.patch")
+
+    def test_manifest_escapes_quotes_and_backslashes_in_services_path(self):
+        unusual = self.root / 'Telegram "next"' / r'sub\dir'
+        with patch.object(stage, "SERVICES", unusual):
+            rendered = stage.manifest()
+        expected = unusual.resolve().as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        self.assertIn(stage.SERVICES_PACKAGE + expected + '"', rendered)
 
     def test_restaging_a_hardlinked_copy_preserves_the_original_stage(self):
         recorded = self.put("engine.patch")
@@ -462,7 +569,14 @@ class EngineTests(FolderTests):
         run(first)
         shutil.copytree(first, second, copy_function=os.link)
         value[0] = b"let version = 2\n"
-        run(second)
+        first_manifest = first / "Package.swift"
+        second_manifest = second / "Package.swift"
+        original = first_manifest.read_bytes()
+        with patch.object(stage, "SERVICES", self.root / "other-checkout/PlatformServices"):
+            run(second)
+            self.assertEqual(files.read(second_manifest), stage.manifest())
+        self.assertEqual(first_manifest.read_bytes(), original)
+        self.assertFalse(os.path.samefile(first_manifest, second_manifest))
         for folder in (Path("."), Path("cache/base")):
             old, new = first / folder / name, second / folder / name
             self.assertEqual(old.read_bytes(), b"let version = 1\n")
@@ -520,6 +634,42 @@ class EngineTests(FolderTests):
             self.stage(arguments=("--save",))
         self.assertFalse((self.root / "out").exists())
 
+    def test_saving_refuses_incomplete_source_listings_and_preserves_the_patch(self):
+        self.stage(*self.NAMES)
+        added = self.put("out/Sources/TelegramCore/Extra/New.swift", CHANGED)
+        self.stage(arguments=("--save",))
+        target = self.root / "engine.patch"
+        recorded = target.read_bytes()
+        scan = os.scandir
+
+        def guarded(path):
+            if path == blocked:
+                raise PermissionError(f"cannot read {path}")
+            return scan(path)
+
+        for folder in ("Sources/TelegramCore/Extra", "engine/crates", "cache/base/Sources/TelegramCore", "cache/base/engine/crates"):
+            blocked = str(files.extended((self.root / "out" / folder).resolve()))
+            with self.subTest(folder=folder), patch("os.scandir", guarded):
+                with self.assertRaisesRegex(SystemExit, "cannot read") as caught:
+                    self.stage(arguments=("--save",), recorded=recorded)
+                self.assertIn(blocked, str(caught.exception))
+                self.assertEqual(target.read_bytes(), recorded)
+        self.stage(arguments=("--save",), recorded=recorded)
+        self.stage(*self.NAMES, recorded=target.read_bytes())
+        self.assertEqual(added.read_bytes(), CHANGED)
+
+    def test_saving_refuses_missing_source_roots(self):
+        self.stage(*self.NAMES)
+        for folder in ("cache/base/Sources", "cache/base/engine", "engine"):
+            root = self.root / "out" / folder
+            moved = root.rename(self.root / "missing")
+            with self.subTest(folder=folder):
+                with self.assertRaises(SystemExit) as caught:
+                    self.stage(arguments=("--save",))
+                self.assertIn(str(files.extended(root.resolve())), str(caught.exception))
+                self.assertEqual((self.root / "engine.patch").read_bytes(), b"")
+            moved.rename(root)
+
     def test_failed_patch_leaves_the_previous_engine_and_its_base_together(self):
         self.stage(*self.NAMES)
         self.put("out/Sources/TelegramCore/a.swift", CHANGED)
@@ -547,6 +697,103 @@ class EngineTests(FolderTests):
         self.stage(*self.NAMES)
         self.assertEqual(self.stage(arguments=("--save",)), "0 files in engine.patch")
 
+    def stage_process(self, role):
+        script = """
+import sys, time
+from pathlib import Path
+from unittest.mock import patch
+from contextlib import ExitStack
+sys.path.insert(0, sys.argv[1])
+import stage
+root, role = Path(sys.argv[2]).resolve(), sys.argv[3]
+output = root / "out"
+
+def build(base, cache, *, jobs=None):
+    for part in stage.PARTS:
+        (base / part).mkdir()
+    source = base / "Sources/Version.swift"
+    source.write_bytes(f"let version = {role}\\n".encode("utf-8"))
+
+mirror = stage.files.mirror
+def interleave(source, target, kept=()):
+    if role == "1" and target == output / "Sources":
+        (root / "paused").touch()
+        deadline = time.monotonic() + 15
+        while not (root / "resume").exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("test did not resume staging")
+            time.sleep(0.01)
+    mirror(source, target, kept)
+with ExitStack() as stack:
+    stack.enter_context(patch.object(stage, "REPO", root))
+    stack.enter_context(patch.object(stage, "PATCH", root / "engine.patch"))
+    stack.enter_context(patch.object(stage, "check_tools"))
+    stack.enter_context(patch.object(stage, "build_engine", build))
+    stack.enter_context(patch.object(stage.files, "mirror", interleave))
+    stack.enter_context(patch.object(sys, "argv", [stage.__file__, *(["--save"] if role == "save" else []), str(output)]))
+    stage.main()
+"""
+        return subprocess.Popen([sys.executable, "-B", "-c", script, str(stage.HERE), str(self.root), role],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def finish_stage(self, process):
+        try:
+            stdout, stderr = process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        return process.returncode, stdout, stderr
+
+    def paused_stage(self):
+        self.put("engine.patch")
+        self.assertEqual(self.finish_stage(self.stage_process("0"))[0], 0)
+        first = self.stage_process("1")
+        def cleanup():
+            if first.poll() is None:
+                first.kill()
+                first.communicate()
+        self.addCleanup(cleanup)
+        deadline = time.monotonic() + 10
+        while not (self.root / "paused").exists():
+            if first.poll() is not None or time.monotonic() >= deadline:
+                self.fail("first staging process never reached its mirror")
+            time.sleep(0.01)
+        return first
+
+    def test_concurrent_staging_and_saving_are_refused(self):
+        first = self.paused_stage()
+        marker = self.root / "out/cache/unfinished"
+        self.assertTrue(marker.exists())
+        for role in ("2", "save"):
+            status, _, error = self.finish_stage(self.stage_process(role))
+            self.assertNotEqual(status, 0)
+            self.assertIn("another stage.py process", error)
+            self.assertTrue(marker.exists())
+            self.assertEqual((self.root / "engine.patch").read_bytes(), b"")
+        (self.root / "resume").touch()
+        self.assertEqual(self.finish_stage(first)[0], 0)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.finish_stage(self.stage_process("2"))[0], 0)
+        for parent in ("out", "out/cache/base"):
+            self.assertEqual((self.root / parent / "Sources/Version.swift").read_text(), "let version = 2\n")
+        self.assertEqual(self.finish_stage(self.stage_process("save"))[0], 0)
+        self.assertEqual((self.root / "engine.patch").read_bytes(), b"")
+
+    def test_killed_stage_releases_lock_but_keeps_marker(self):
+        first = self.paused_stage()
+        first.kill()
+        self.finish_stage(first)
+        marker = self.root / "out/cache/unfinished"
+        self.assertTrue(marker.exists())
+        status, _, error = self.finish_stage(self.stage_process("save"))
+        self.assertNotEqual(status, 0)
+        self.assertIn("stopped before its end", error)
+        self.assertEqual(self.finish_stage(self.stage_process("2"))[0], 0)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.finish_stage(self.stage_process("save"))[0], 0)
+        self.assertEqual((self.root / "engine.patch").read_bytes(), b"")
+
     def test_manifest_has_every_engine_module_the_packages_take(self):
         shims = {shim.name for shim in (stage.HERE / "Shims").iterdir() if shim.is_dir()}
         modules = shims | {suite.name for suite in (stage.HERE / "Tests").iterdir() if suite.is_dir()} | set(stage.SWIFT_SOURCES) | {Path(name).parts[1] for name in stage.FILES} | {Path(name).name for name in stage.TREES if name.startswith("Sources/")} | {"FlatSerialization", "LeanSyncCoreC", "TelegramApi"}
@@ -564,6 +811,34 @@ class EngineTests(FolderTests):
             with self.subTest(package.parent.name):
                 self.assertEqual(used - modules, set())
         self.assertGreater(found, 6)
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("swift"), "uses SwiftPM on Linux")
+class ManifestPathTests(FolderTests):
+    def test_swiftpm_reads_the_checkout_path(self):
+        for index, name in enumerate(("checkout", "Telegram рабочее дерево", "checkout\nnext",
+                                      'checkout\r\t\x1b\x85\u2028\u2029"\\(next)')):
+            with self.subTest(path=name):
+                checkout = self.root / name
+                tools = checkout / "tools/engine"
+                tools.mkdir(parents=True)
+                for file in ("stage.py", "files.py", "generated.py", "Package.swift"):
+                    shutil.copy2(stage.HERE / file, tools / file)
+
+                output = self.root / f"manifest-{index}"
+                output.mkdir()
+                manifest = subprocess.check_output(
+                    [sys.executable, "-B", "-c", "import stage; print(stage.manifest(), end='')"],
+                    cwd=tools,
+                )
+                (output / "Package.swift").write_bytes(manifest)
+                result = subprocess.run(
+                    ["swift", "package", "--package-path", str(output), "dump-package"],
+                    capture_output=True, encoding="utf-8",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                dependency = json.loads(result.stdout)["dependencies"][0]["fileSystem"][0]
+                self.assertEqual(dependency["path"], (checkout / "packages/PlatformServices").as_posix())
 
 
 @unittest.skipUnless(sys.platform in ("linux", "win32") and shutil.which("swift"), "builds a package on Linux or Windows")
@@ -596,18 +871,22 @@ class SchemeTests(FolderTests):
         self.seen = []
         self.commands = []
         (self.root / "cache/generator").mkdir(parents=True)
-        files.write(self.root / "cache/generator/revision.stamp", stage.GENERATOR_REVISION)
+        self.put("cache/generator/revision.stamp", stage.generator_stamp(b"fixture"))
+        self.put("cache/generator/build-system/SwiftTL/Package.swift", b"fixture")
         self.put("cache/generator/submodules/TelegramApi/Sources/DeserializeFunctionResponse.swift", b"fixture")
-        self.put("SwiftTL.exe" if sys.platform == "win32" else "SwiftTL", b"fixture")
+        self.program = self.put("SwiftTL.exe" if sys.platform == "win32" else "SwiftTL", b"fixture")
+        self.program.chmod(0o755)
 
-    def generate(self, emit=True, jobs=None):
+    def generate(self, emit=True, jobs=None, executable=True):
         def run(*command, **options):
             if command[:2] == ("swift", "build"):
                 self.commands.append(command)
             if "--show-bin-path" in command:
                 return subprocess.CompletedProcess(command, 0, stdout=f"{self.root}\n")
-            if command[:2] == ("swift", "build"):
-                self.put("SwiftTL.exe" if sys.platform == "win32" else "SwiftTL", b"fixture")
+            if command[:2] == ("swift", "build") and not os.path.lexists(self.program):
+                self.program.write_bytes(b"fixture")
+                if executable:
+                    self.program.chmod(0o755)
             if command[0] != "swift":
                 self.seen.append(command[1].read_bytes())
                 if emit:
@@ -623,17 +902,76 @@ class SchemeTests(FolderTests):
             self.generate()
         self.assertEqual(self.seen, [b"a = A;\nb = B;\n", b"c = C;\n"])
 
+    def test_stale_scheme_stamps_the_old_output_once(self):
+        self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
+        self.generate()
+        self.put("sources/TelegramApi/swift_scheme.tl", b"b = B;\n")
+        with patch.object(stage, "source_stamp", wraps=stage.source_stamp) as stamped:
+            self.generate()
+        self.assertEqual(stamped.call_count, 2)
+
     def test_swifttl_build_passes_an_explicit_job_limit(self):
         self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
         self.generate()
         self.assertNotIn("--jobs", self.commands[-1])
-        (self.root / ("SwiftTL.exe" if sys.platform == "win32" else "SwiftTL")).unlink()
+        self.program.unlink()
         self.commands.clear()
+        self.assertEqual((self.generate(jobs=2) / "Api.swift").read_bytes(), b"api")
+        self.assertEqual(self.commands, [])
+        self.put("sources/TelegramApi/swift_scheme.tl", b"b = B;\n")
         self.generate(jobs=2)
         self.assertEqual(len(self.commands), 2)
         for command in self.commands:
             self.assertIn("--jobs", command)
             self.assertEqual(command[command.index("--jobs") + 1], 2)
+
+    @unittest.skipIf(sys.platform == "win32", "needs POSIX execute bits")
+    def test_restored_swifttl_is_rebuilt_only_when_the_scheme_changes(self):
+        self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
+        self.generate()
+        self.program.chmod(0o644)
+        self.commands.clear()
+        self.generate()
+        self.assertEqual(self.commands, [])
+        self.put("sources/TelegramApi/swift_scheme.tl", b"b = B;\n")
+        self.generate(jobs=2)
+        self.assertEqual(len(self.commands), 2)
+        self.assertTrue(os.access(self.program, os.X_OK))
+        self.assertEqual(self.seen, [b"a = A;\n", b"b = B;\n"])
+
+    @unittest.skipIf(sys.platform == "win32", "needs POSIX execute bits")
+    def test_non_executable_build_keeps_the_previous_api(self):
+        self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
+        output = self.generate()
+        stamp = self.root / "cache/api.stamp"
+        saved = stamp.read_bytes()
+        self.program.unlink()
+        self.put("sources/TelegramApi/swift_scheme.tl", b"b = B;\n")
+        with self.assertRaisesRegex(SystemExit, "SwiftTL"):
+            self.generate(executable=False)
+        self.assertEqual(self.seen, [b"a = A;\n"])
+        self.assertEqual(stamp.read_bytes(), saved)
+        self.assertEqual((output / "Api.swift").read_bytes(), b"api")
+        self.assertFalse((self.root / "cache/generator/revision.stamp").exists())
+
+    @unittest.skipIf(sys.platform == "win32", "needs symbolic links")
+    def test_swifttl_link_is_replaced_without_touching_its_target(self):
+        self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
+        outside = self.program.rename(self.root / "outside")
+        outside.write_bytes(b"unchanged")
+        self.program.symlink_to(outside)
+        self.generate()
+        self.assertFalse(self.program.is_symlink())
+        self.assertEqual(outside.read_bytes(), b"unchanged")
+
+    def test_directory_in_place_of_swifttl_is_left_alone(self):
+        self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
+        self.program.unlink()
+        keep = self.put(self.program / "keep", b"untouched")
+        with self.assertRaisesRegex(SystemExit, "SwiftTL"):
+            self.generate()
+        self.assertEqual(keep.read_bytes(), b"untouched")
+        self.assertEqual(len(self.commands), 1)
 
     def test_api_cache_rejects_same_size_modified_output(self):
         self.put("sources/TelegramApi/swift_scheme.tl", b"a = A;\n")
@@ -712,7 +1050,7 @@ class PublicSourcesTests(unittest.TestCase):
             "#elseif os(macOS)\n    sound = desktopSound", "Darwin.open(path)", "éopen(path) 🐝open(path) .open(path)",
             "stat()", "statfs()", "tm()", "stat(path)", "statfs(path)", "a: stat,", "b: statfs)", "c: tm = now",
             "__darwin_ino64_t", "truncate(self.partialPath, size)", *stage.POSIX_TYPES, *stage.POSIX_ALIASES, *stage.POSIX_VALUES,
-            *(name + "(fd)" for name in stage.POSIX_CALLS),
+            *(name + "(fd)" for name in stage.POSIX_CALLS), "getpid()", "getuid()",
         ]
         for source in samples:
             with self.subTest(source=source):
@@ -721,6 +1059,11 @@ class PublicSourcesTests(unittest.TestCase):
                     expected = pattern.sub(replacement, expected)
                 self.assertNotEqual(expected, source)
                 self.assertEqual(stage.renamed(source, rules), expected)
+
+    def test_a_closure_with_the_name_of_a_system_call_keeps_its_name(self):
+        for source in ("signal { _ in read() |> deliverOn(queue) }", "let close = { }; close()"):
+            with self.subTest(source=source):
+                self.assertEqual(stage.renamed(source, stage.COMMON_RENAMES + stage.RENAMES), source)
 
     def test_open_files_are_listed_neither_by_the_pinned_nor_by_the_public_sources(self):
         for body in ("    for fd in 0 ..< maxFd {\n        errno = 0;\n    }\n", "    var fd: Int32 = 0\n    while fd < maxFd {\n        fd += 1\n    }\n"):
@@ -738,6 +1081,245 @@ class PublicSourcesTests(unittest.TestCase):
 
 
 class GeneratedTests(FolderTests):
+    def test_windows_missing_linker_preserves_the_previous_cache(self):
+        for stale in (False, True):
+            with self.subTest(stale=stale):
+                cache = self.root / str(stale)
+                cache.mkdir()
+                if stale:
+                    self.put(cache / "generated.stamp", b"old stamp")
+                    self.put(cache / "generated/Core.swift", b"old output")
+                before = {name: (cache / name).read_bytes() for name in files.listed(cache)}
+                with patch("platform.system", return_value="Windows"), patch("shutil.which", return_value=None) as which, \
+                        patch.object(generated, "flat_serialization") as flat, patch.object(generated, "SyncCore") as lean:
+                    with self.assertRaisesRegex(SystemExit, "link.exe is not on PATH.*Developer PowerShell"):
+                        generated.generated_sources(self.root, cache)
+                    which.assert_called_once_with("link.exe")
+                    flat.assert_not_called()
+                    lean.assert_not_called()
+                self.assertEqual({name: (cache / name).read_bytes() for name in files.listed(cache)}, before)
+
+    def test_windows_checks_the_linker_only_when_lean_is_stale(self):
+        cache = self.root / "cache"
+        cache.mkdir()
+        model = self.put("submodules/TelegramCore/FlatSerialization/Models/Model.fbs", b"flat")
+        source = self.put("submodules/TelegramCore/SyncCore/Core.lean", b"lean")
+
+        def flat(models, cache, output, *, jobs=None):
+            (output / "Model_generated.swift").write_bytes(model.read_bytes())
+
+        with patch("platform.system", return_value="Windows"), patch("shutil.which", return_value="link.exe") as which, \
+                patch.object(generated, "flat_serialization", side_effect=flat) as flatc, patch.object(generated, "SyncCore") as lean:
+            lean.return_value.generate.side_effect = lambda output: (output / "Core.swift").write_bytes(source.read_bytes())
+            output = generated.generated_sources(self.root, cache)
+            which.assert_called_once_with("link.exe")
+            which.reset_mock()
+            which.return_value = None
+            generated.generated_sources(self.root, cache)
+            model.write_bytes(b"new flat")
+            generated.generated_sources(self.root, cache)
+            which.assert_not_called()
+            self.assertEqual((flatc.call_count, lean.call_count), (2, 1))
+            for both in (False, True):
+                with self.subTest(both=both):
+                    source.write_bytes(b"new lean")
+                    if both:
+                        model.write_bytes(b"another flat")
+                    before = {name: (cache / name).read_bytes() for name in files.listed(cache)}
+                    flatc.reset_mock()
+                    lean.reset_mock()
+                    with self.assertRaisesRegex(SystemExit, "link.exe is not on PATH"):
+                        generated.generated_sources(self.root, cache)
+                    flatc.assert_not_called()
+                    lean.assert_not_called()
+                    self.assertEqual({name: (cache / name).read_bytes() for name in files.listed(cache)}, before)
+
+    def test_windows_flat_only_never_needs_the_linker(self):
+        cache = self.root / "cache"
+        cache.mkdir()
+        model = self.put("submodules/TelegramCore/FlatSerialization/Models/Model.fbs", b"flat")
+
+        def flat(models, cache, output, *, jobs=None):
+            (output / "Model_generated.swift").write_bytes(model.read_bytes())
+
+        with patch("platform.system", return_value="Windows"), patch("shutil.which", side_effect=AssertionError("linker lookup")), \
+                patch.object(generated, "flat_serialization", side_effect=flat) as flatc, patch.object(generated, "SyncCore", side_effect=AssertionError("Lean generation")):
+            output = generated.generated_sources(self.root, cache, flat_only=True)
+            generated.generated_sources(self.root, cache, flat_only=True)
+            flatc.assert_called_once()
+            model.write_bytes(b"new flat")
+            stamp = (cache / "generated.stamp").read_bytes()
+            with patch.object(generated, "flat_serialization", side_effect=SystemExit("failed")), self.assertRaisesRegex(SystemExit, "failed"):
+                generated.generated_sources(self.root, cache, flat_only=True)
+            self.assertEqual((cache / "generated.stamp").read_bytes(), stamp)
+            self.assertEqual((output / "FlatSerialization/Model_generated.swift").read_bytes(), b"flat")
+            generated.generated_sources(self.root, cache, flat_only=True)
+            self.assertEqual((output / "FlatSerialization/Model_generated.swift").read_bytes(), b"new flat")
+
+    def test_other_systems_do_not_check_for_the_windows_linker(self):
+        for system in ("Linux", "Darwin"):
+            with self.subTest(system=system):
+                cache = self.root / system
+                cache.mkdir()
+                with patch("platform.system", return_value=system), patch("shutil.which", side_effect=AssertionError("linker lookup")), \
+                        patch.object(generated, "flat_serialization") as flat, patch.object(generated, "SyncCore") as lean:
+                    generated.generated_sources(self.root, cache)
+                    flat.assert_called_once()
+                    lean.assert_called_once()
+
+    def test_windows_prepared_lean_skips_linker_until_invalidated(self):
+        ios = self.root / "submodules/telegram-ios"
+        source, core, swift, index, stamp = self.prepare_lean(ios)
+        cache = self.root / "cache"
+        cache.mkdir()
+        with patch.object(stage, "REPO", self.root), patch.object(stage, "IOS", ios), patch.object(stage, "SUB", ios / "submodules"), \
+                patch("platform.system", return_value="Windows"), patch("shutil.which", return_value=None) as which, \
+                patch.object(generated, "flat_serialization") as flat, patch.object(generated, "SyncCore") as lean:
+            stage.copy_generated(self.root / "base", cache)
+            which.assert_not_called()
+            lean.assert_not_called()
+            for missing in (False, True):
+                with self.subTest(missing=missing):
+                    if missing:
+                        stamp.unlink()
+                    else:
+                        core.write_bytes(b"changed")
+                    flat.reset_mock()
+                    before = {name: (cache / name).read_bytes() for name in files.listed(cache)}
+                    with self.assertRaisesRegex(SystemExit, "link.exe is not on PATH"):
+                        stage.copy_generated(self.root / "base", cache)
+                    flat.assert_not_called()
+                    lean.assert_not_called()
+                    self.assertEqual({name: (cache / name).read_bytes() for name in files.listed(cache)}, before)
+
+    def prepare_lean(self, ios):
+        self.git("init", "-q")
+        sub = ios / "submodules"
+        package = sub / "TelegramCore/SyncCore"
+        script = self.put("scripts/prepare-lean-sync-core.py", b"prepare")
+        driver = self.put("submodules/telegram-ios/build-system/lean/lean_build.py", b"driver")
+        exports = self.put("submodules/telegram-ios/third-party/lean-runtime/runtime_lean_exports.txt", b"exports")
+        ignored = self.put(package / ".gitignore", b"SwiftPMGenerated/\n.swiftpm-work/\n")
+        source = self.put(package / "Core.lean", b"old")
+        core = self.put(package / "SwiftPMGenerated/src/core.c", b"core")
+        other = self.put(core.parent / "other.c", b"other")
+        swift = self.put(sub / "TelegramCore/Sources/State/Core/SwiftPMGenerated/SyncCoreBindings.swift", b"core swift")
+        index = self.put(sub / "Postbox/Sources/SwiftPMGenerated/SyncIndexBindings.swift", b"index swift")
+
+        def digest(path):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        inputs = {"lean": f"Lean (version {generated.LEAN}, Release)", "toolchain": "/offline",
+                  "package": {path.name: digest(path) for path in (source, ignored)}, "driver": {driver.name: digest(driver)},
+                  "preparation": digest(script), "runtimeExports": digest(exports)}
+        outputs = {path.relative_to(sub).as_posix(): digest(path) for path in (core, other, swift, index)}
+        stamp = self.put(".build/lean-sync-core-generation/state.json", json.dumps({"inputs": inputs, "outputs": outputs}).encode())
+        return source, core, swift, index, stamp
+
+    def test_prepared_lean_is_reused_only_as_a_complete_matching_set(self):
+        ios = self.root / "submodules/telegram-ios"
+        sub = ios / "submodules"
+        source, core, swift, index, stamp = self.prepare_lean(ios)
+        script = self.root / "scripts/prepare-lean-sync-core.py"
+        base, cache = self.root / "base", self.root / "cache"
+        cache.mkdir()
+
+        def generate(output):
+            for name in ("SyncCore/src/core.c", "TelegramCore/SyncCoreBindings.swift", "Postbox/SyncIndexBindings.swift"):
+                self.put(output / name, source.read_bytes())
+
+        def check(expected):
+            stage.copy_generated(base, cache, jobs=2)
+            staged = ("LeanSyncCoreC/src/core.c", "TelegramCore/State/Core/SwiftPMGenerated/SyncCoreBindings.swift",
+                      "Postbox/SwiftPMGenerated/SyncIndexBindings.swift")
+            self.assertEqual([(base / "Sources" / name).read_bytes() for name in staged], expected)
+
+        with patch.object(stage, "REPO", self.root), patch.object(stage, "IOS", ios), patch.object(stage, "SUB", sub), \
+                patch("shutil.which", return_value="link.exe"), patch.object(generated, "flat_serialization"), patch.object(generated, "SyncCore") as lean, patch.object(generated, "tool", side_effect=AssertionError):
+            lean.return_value.generate.side_effect = generate
+            prepared = [path.read_bytes() for path in (core, swift, index)]
+            check(prepared)
+            lean.assert_not_called()
+            for path, change in ((core, None), (swift, b"wrong"), (index, b""), (stamp, None), (stamp, b"{"), (stamp, b"[]"), (script, b"changed")):
+                with self.subTest(path=path, change=change):
+                    original = path.read_bytes()
+                    if change is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(change)
+                    check([b"old"] * 3)
+                    path.write_bytes(original)
+            self.assertEqual(lean.call_count, 1)
+            self.assertEqual(lean.call_args.kwargs, {"jobs": 2})
+            self.put(source.parent / ".swiftpm-work/work", b"new")
+            check(prepared)
+            self.assertEqual(lean.call_count, 1)
+            added = self.put(source.parent / "Added.lean", b"new")
+            check([b"old"] * 3)
+            added.unlink()
+            source.write_bytes(b"new")
+            check([b"new"] * 3)
+            self.assertEqual(lean.call_count, 3)
+
+    def test_lean_tool_finds_the_preparation_cache_without_path(self):
+        with patch.dict(os.environ, {"LEAN_TOOLCHAIN": ""}), patch("shutil.which", return_value=None), patch.object(Path, "home", return_value=self.root), \
+                patch("platform.system", return_value="Darwin"), patch("platform.machine", return_value="arm64"), patch.object(generated, "EXE", ""):
+            lean = self.root / f"Library/Caches/TelegramBuild/Lean/lean-{generated.LEAN}-darwin_aarch64/bin/lean"
+            with patch.object(generated, "version", side_effect=lambda path: generated.LEAN if path == lean else None):
+                self.assertEqual(generated.tool("lean", self.root), lean)
+
+    @unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64", "uses scripts/flatc")
+    def test_prepared_flat_sources_match_clean_generation_after_model_changes(self):
+        prepare = runpy.run_path(str(stage.REPO / "scripts/prepare-flat-serialization.py"))["prepare"]
+        ios = self.root / "submodules/telegram-ios"
+        sub = ios / "submodules"
+        self.prepare_lean(ios)
+        (self.root / "scripts/flatc").symlink_to(stage.REPO / "scripts/flatc")
+        flat = sub / "TelegramCore/FlatSerialization"
+        models = flat / "Models"
+        models.mkdir(parents=True)
+        first = models / "First.fbs"
+        first.write_text("table First { value:int (id: 0); }")
+        cache, base = self.root / "cache", self.root / "base"
+        cache.mkdir()
+
+        def contents(folder):
+            return {path.name: path.read_bytes() for path in folder.glob("*.swift")}
+
+        def compare():
+            stage.copy_generated(base, cache)
+            prepare(self.root)
+            self.assertEqual(contents(base / "Sources/FlatSerialization"), contents(flat / "Sources"))
+
+        prepare(self.root)
+        with patch.object(stage, "REPO", self.root), patch.object(stage, "IOS", ios), patch.object(stage, "SUB", sub), \
+                patch.object(generated, "SyncCore", side_effect=AssertionError), patch("shutil.which", return_value=None):
+            listing = files.git(sub / "TelegramCore/SyncCore", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+            with patch.object(generated, "git", return_value=listing), patch.object(generated, "tool", side_effect=AssertionError), patch.object(subprocess, "run", side_effect=AssertionError):
+                compare()
+            (self.root / ".build/flat-serialization.stamp").unlink()
+            compare()
+            (flat / "Sources/First_generated.swift").write_bytes(b"bad")
+            compare()
+            first.write_text("table First { value:long (id: 0); }")
+            compare()
+            second = models / "Second.fbs"
+            second.write_text("table Second { other:int (id: 0); }")
+            compare()
+            second.rename(models / "Other.fbs")
+            compare()
+            first.unlink()
+            compare()
+            previous = contents(base / "Sources/FlatSerialization")
+            first.write_text("invalid")
+            with self.assertRaises(SystemExit):
+                stage.copy_generated(base, cache)
+            self.assertEqual(contents(base / "Sources/FlatSerialization"), previous)
+            first.unlink()
+            (self.root / "scripts/flatc").unlink()
+            with self.assertRaises(FileNotFoundError):
+                prepare(self.root)
+
     def test_missing_outputs_invalidate_the_generated_sources_cache(self):
         cache = self.root / "cache"
         cache.mkdir()
@@ -751,7 +1333,7 @@ class GeneratedTests(FolderTests):
         def flat(models, cache, output, *, jobs=None):
             (output / "Model_generated.swift").write_bytes(b"flat")
 
-        with patch.object(generated, "flat_serialization", flat), patch.object(generated, "SyncCore") as core:
+        with patch("shutil.which", return_value="link.exe"), patch.object(generated, "flat_serialization", flat), patch.object(generated, "SyncCore") as core:
             core.return_value.generate.side_effect = generate
             output = generated.generated_sources(self.root, cache)
             generated.generated_sources(self.root, cache)
@@ -768,6 +1350,95 @@ class GeneratedTests(FolderTests):
                     generated.generated_sources(self.root, cache)
                     self.assertTrue((output / name).read_bytes())
 
+    def test_flat_and_lean_sources_are_reused_independently(self):
+        cache = self.root / "cache"
+        cache.mkdir()
+        model = self.put("submodules/TelegramCore/FlatSerialization/Models/Model.fbs", b"one")
+        lean = self.put("submodules/TelegramCore/SyncCore/Core.lean", b"two")
+
+        def flat(models, cache, output, *, jobs=None):
+            (output / "Model_generated.swift").write_bytes(model.read_bytes())
+
+        def generate(output):
+            (output / "Core.swift").write_bytes(lean.read_bytes())
+
+        with patch("shutil.which", return_value="link.exe"), patch.object(generated, "flat_serialization", side_effect=flat) as flatc, patch.object(generated, "SyncCore") as core:
+            core.return_value.generate.side_effect = generate
+            output = generated.generated_sources(self.root, cache)
+            swift = output / "FlatSerialization/Model_generated.swift"
+            model.write_bytes(b"new")
+            generated.generated_sources(self.root, cache)
+            self.assertEqual(swift.read_bytes(), b"new")
+            self.assertEqual((flatc.call_count, core.call_count), (2, 1))
+            lean.write_bytes(b"too")
+            generated.generated_sources(self.root, cache)
+            self.assertEqual((output / "Core.swift").read_bytes(), b"too")
+            self.assertEqual((flatc.call_count, core.call_count), (2, 2))
+            swift.write_bytes(b"bad")
+            generated.generated_sources(self.root, cache)
+            self.assertEqual(swift.read_bytes(), b"new")
+            self.assertEqual((flatc.call_count, core.call_count), (3, 2))
+            extra = self.put("cache/generated/FlatSerialization/Old.swift")
+            generated.generated_sources(self.root, cache)
+            self.assertFalse(extra.exists())
+            self.assertEqual((flatc.call_count, core.call_count), (4, 2))
+            model.write_bytes(b"last")
+            with patch.object(generated, "flat_serialization", side_effect=SystemExit("failed")), self.assertRaises(SystemExit):
+                generated.generated_sources(self.root, cache, flat_only=True)
+            self.assertEqual(swift.read_bytes(), b"new")
+            generated.generated_sources(self.root, cache, flat_only=True)
+            self.assertEqual(swift.read_bytes(), b"last")
+            generated.generated_sources(self.root, cache)
+            self.assertEqual((flatc.call_count, core.call_count), (5, 2))
+
+    def test_only_the_runtime_exports_affect_lean_generation(self):
+        cache = self.root / "cache"
+        cache.mkdir()
+        runtime = self.root / "third-party/lean-runtime"
+        exports = self.put(runtime / "runtime_lean_exports.txt", b"one\ntwo\n")
+        source = self.put(runtime / "lean/runtime/alloc.cpp", b"old")
+        driver = self.put("build-system/lean/lean_build.py", b"old")
+
+        def generate(output):
+            (output / "Core.c").write_bytes(files.unix_newlines(exports.read_bytes()))
+
+        with patch("shutil.which", return_value="link.exe"), patch.object(generated, "flat_serialization") as flat, patch.object(generated, "SyncCore") as core:
+            core.return_value.generate.side_effect = generate
+            output = generated.generated_sources(self.root, cache)
+            source.write_bytes(b"new")
+            self.put(runtime / "mimalloc/lean_static.cpp", b"added")
+            exports.write_bytes(b"one\r\ntwo\r\n")
+            generated.generated_sources(self.root, cache)
+            core.assert_called_once()
+            for roots in (b"one\nnew\n", b"one\n", b""):
+                exports.write_bytes(roots)
+                generated.generated_sources(self.root, cache)
+                self.assertEqual((output / "Core.c").read_bytes(), roots)
+            driver.write_bytes(b"new")
+            generated.generated_sources(self.root, cache)
+            self.assertEqual(core.call_count, 5)
+            exports.unlink()
+            with self.assertRaises(FileNotFoundError):
+                generated.generated_sources(self.root, cache)
+            flat.assert_called_once()
+
+    def test_failed_generation_does_not_publish_partial_results_or_a_stamp(self):
+        cache = self.root / "cache"
+        cache.mkdir()
+        stamp = self.put("cache/generated.stamp", b"0" * 64)
+        previous = self.put("cache/generated/FlatSerialization/Old.swift", b"old")
+
+        def flat(models, cache, output, *, jobs=None):
+            (output / "New.swift").write_bytes(b"new")
+
+        with patch("shutil.which", return_value="link.exe"), patch.object(generated, "flat_serialization", flat), patch.object(generated, "SyncCore") as core:
+            core.return_value.generate.side_effect = SystemExit("failed")
+            with self.assertRaises(SystemExit):
+                generated.generated_sources(self.root, cache)
+            self.assertFalse(stamp.exists())
+            self.assertEqual(files.listed(cache / "generated"), {"FlatSerialization/Old.swift"})
+            self.assertEqual(previous.read_bytes(), b"old")
+
     def test_generation_job_limit_reaches_flatc_and_lean(self):
         cache = self.root / "cache"
         cache.mkdir()
@@ -776,14 +1447,122 @@ class GeneratedTests(FolderTests):
             (output / "Model_generated.swift").write_bytes(b"flat")
         def lean(output):
             (output / "Core.swift").write_bytes(b"core")
-        with patch.object(generated, "flat_serialization", flat), patch.object(generated, "SyncCore") as core:
+        with patch("shutil.which", return_value="link.exe"), patch.object(generated, "flat_serialization", flat), patch.object(generated, "SyncCore") as core:
             core.return_value.generate.side_effect = lean
             generated.generated_sources(self.root, cache, jobs=2)
             self.assertEqual(core.call_args.kwargs, {"jobs": 2})
 
+    def test_flat_serialization_lists_models_once(self):
+        models, output = self.root / "models", self.root / "output"
+        output.mkdir()
+        first = self.put("models/First.fbs", b"table First {}")
+        second = self.put("models/Second.fbs", b"table Second {}")
+        glob = Path.glob
+        calls = []
+
+        def record(path, pattern, *args, **kwargs):
+            if path == models and pattern == "*.fbs":
+                calls.append(pattern)
+            return glob(path, pattern, *args, **kwargs)
+
+        def fake_flatc(command, **kwargs):
+            for name in ("First_generated.swift", "Second_generated.swift"):
+                (output / name).write_bytes(b"swift")
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(generated, "tool", return_value=self.root / "flatc"), \
+                patch.object(Path, "glob", record), \
+                patch.object(subprocess, "run", side_effect=fake_flatc) as run:
+            generated.flat_serialization(models, self.root / "cache", output)
+        self.assertEqual(calls, ["*.fbs"])
+        self.assertEqual(run.call_args.args[0][-2:], [str(first), str(second)])
+
+    def test_sync_core_reuses_only_matching_standard_modules(self):
+        cache = self.root / "cache"
+        cache.mkdir()
+        package = Path("submodules/TelegramCore/SyncCore")
+        source = self.put(package / "SyncCore/Smoke.lean", b"one")
+        self.put(package / "BUILD", b'name = "SyncCoreLean", srcs = ["SyncCore/Smoke.lean"]\nname = "BindingsLean", srcs = []')
+        self.put(package / "Host/lean_sync_core_host.c")
+        self.put(package / "Host/lean_sync_core_host.h")
+        generator = self.put("generated.py", Path(generated.__file__).read_bytes())
+        driver = self.put("build-system/lean/lean_build.py", b"driver")
+        sysroot = self.root / "sysroot"
+        lean = self.put(sysroot / "bin" / f"lean{generated.EXE}", b"lean")
+        shared = self.put(sysroot / "lib/lean/libleanshared.so", b"library")
+        library = ["Init", "Std.Map"]
+        for module in library:
+            relative = module.replace(".", "/")
+            src = self.put(sysroot / f"src/lean/{relative}.lean", b"source")
+            olean = self.put(sysroot / f"lib/lean/{relative}.olean", b"olean")
+
+        def run(core, *args, **options):
+            if "--print-prefix" in args:
+                return str(sysroot)
+            if "closure" in args:
+                return " ".join(library)
+            if "compile-module" in args and "--c" in args:
+                args[args.index("--c") + 1].write_bytes(source.read_bytes())
+            if "stdlib-module" in args:
+                args[args.index("--c") + 1].write_bytes(b"standard\r\n")
+            if "--out-list" in args:
+                args[args.index("--out-c") + 1].write_bytes(source.read_bytes())
+
+        def bind(core, name, *spec):
+            (core.work / "gen" / f"{name}Bindings.swift").write_bytes(source.read_bytes())
+
+        def generate():
+            return generated.generated_sources(self.root, cache, jobs=1) / "SyncCore/src"
+
+        def assert_recompiled():
+            runner.reset_mock()
+            generate()
+            self.assertTrue(any("stdlib-module" in call.args for call in runner.call_args_list))
+            self.assertEqual(standard.read_bytes(), b"standard\n")
+
+        with patch.object(generated, "__file__", str(generator)), patch.object(generated, "tool", return_value=lean), \
+                patch.object(generated, "flat_serialization"), \
+                patch.object(generated.SyncCore, "run", autospec=True, side_effect=run) as runner, \
+                patch.object(generated.SyncCore, "bind", bind), patch("shutil.which", return_value="link.exe"):
+            output = generate()
+            standard = output / "Std.Map.c"
+            self.assertEqual(standard.read_bytes(), b"standard\n")
+            runner.reset_mock()
+            source.write_bytes(b"two")
+            generate()
+            for command in ("closure", "compile-module"):
+                self.assertTrue(any(command in call.args for call in runner.call_args_list))
+            self.assertFalse(any("stdlib-module" in call.args for call in runner.call_args_list))
+            self.assertEqual((output / "lean_sync_core_stdlib_init.c").read_bytes(), b"two")
+            for changed in (generator, driver, standard, lean, shared, src, olean, cache / "stdlib.stamp"):
+                with self.subTest(path=changed):
+                    changed.write_bytes(b"x" * changed.stat().st_size)
+                    if changed in (lean, shared, src, olean, cache / "stdlib.stamp"):
+                        source.write_bytes(source.read_bytes() + b"!")
+                    assert_recompiled()
+            standard.unlink()
+            with patch.object(generated.SyncCore, "standard", side_effect=SystemExit("failed")):
+                with self.assertRaisesRegex(SystemExit, "failed"):
+                    generate()
+            self.assertFalse((cache / "stdlib.stamp").exists())
+            generate()
+            self.assertEqual(standard.read_bytes(), b"standard\n")
+            if sys.platform != "win32":
+                other = standard.rename(self.root / "copy.c")
+                standard.symlink_to(other)
+                source.write_bytes(b"link")
+                assert_recompiled()
+                self.assertFalse(standard.is_symlink())
+                self.assertEqual(other.read_bytes(), b"standard\n")
+            library.pop()
+            source.write_bytes(b"three")
+            generate()
+            self.assertFalse(standard.exists())
+
     def test_lean_standard_library_uses_the_explicit_job_pool(self):
         core = object.__new__(generated.SyncCore)
         core.jobs = 2
+        core.cache = self.root
         core.package, core.work = self.root / "package", self.root / "work"
         core.exports, core.sysroot, core.lean = self.root / "exports", self.root / "sysroot", self.root / "lean"
         self.put("package/BUILD", b'name = "SyncCoreLean", srcs = []\nname = "BindingsLean", srcs = []\n')
@@ -812,7 +1591,7 @@ class GeneratedTests(FolderTests):
         def generate(output):
             (output / "Core.swift").write_bytes(b"core")
 
-        with patch.object(generated, "flat_serialization", flat), patch.object(generated, "SyncCore") as core:
+        with patch("shutil.which", return_value="link.exe"), patch.object(generated, "flat_serialization", flat), patch.object(generated, "SyncCore") as core:
             core.return_value.generate.side_effect = generate
             output = generated.generated_sources(self.root, cache)
             path = output / "Core.swift"
@@ -877,6 +1656,31 @@ printf '#!/bin/sh\necho flatc version %s\n' "$FLATC" > "$last"
                     self.assertIn(f"{address} could not be downloaded", str(refused.exception))
                     self.assertIn("on PATH", str(refused.exception))
                     self.assertEqual(files.listed(self.root / "cache"), set())
+
+    def test_short_download_reports_interruption_before_checksum_check(self):
+        class ShortResponse(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "14")
+                self.end_headers()
+                self.wfile.write(b"partial")
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), ShortResponse) as server:
+            server.timeout = 2
+            worker = threading.Thread(target=server.handle_request)
+            worker.start()
+            try:
+                address = f"http://127.0.0.1:{server.server_port}/flatc.zip"
+                with patch.dict(generated.DOWNLOADS["flatc"], {"Windows": (address, "0" * 64)}), patch("platform.system", return_value="Windows"):
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(SystemExit, "7 bytes still expected") as refused:
+                        generated.download("flatc", self.root / "cache")
+                self.assertIn("Run the command again", str(refused.exception))
+                self.assertEqual(files.listed(self.root / "cache"), set())
+            finally:
+                worker.join()
 
     def test_missing_download_names_the_tool(self):
         with patch("platform.system", return_value="Darwin"), self.assertRaises(SystemExit) as refused:

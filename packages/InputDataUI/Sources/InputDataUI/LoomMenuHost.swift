@@ -22,7 +22,6 @@ public extension ContextMenuItem {
 public final class LoomMenuHost: ContextMenuSource {
     public var options: Options
     public var presentation: ColorPalette { options.presentation ?? PresentationTheme.current.colors }
-    public var presentationPalette: AnyObject { presentation }
     public var name = ""
     public var isShown = false
     public fileprivate(set) weak var parentItem: ContextMenuItem?
@@ -47,37 +46,31 @@ public final class LoomMenuHost: ContextMenuSource {
     public static var bundle: Bundle { .module }
     public struct Options {
         public var presentation: ColorPalette?
-        public var betterInside = false
+        public var betterInside = false, bottomAnchor = false, blocksParentInput = false
         public var trailingAnchor: CGPoint?
-        public var bottomAnchor = false
-        public var blocksParentInput = false
+        public weak var glassSource: LoomView?
+        public var glassAnchor: String?
+        public var glassFrame: CGRect?
         public var images: LoomImageSource?
-        public var topWindow: PlatformWindow?
-        public var sideWindow: PlatformWindow?
-        public var onShow: (() -> Void)?
-        public var onClose: (() -> Void)?
+        public var topWindow: PlatformWindow?, sideWindow: PlatformWindow?
+        public var onShow: (() -> Void)?, onClose: (() -> Void)?
         public init(presentation: ColorPalette? = nil, betterInside: Bool = false, bottomAnchor: Bool = false) {
-            self.presentation = presentation
-            self.betterInside = betterInside
-            self.bottomAnchor = bottomAnchor
+            (self.presentation, self.betterInside, self.bottomAnchor) = (presentation, betterInside, bottomAnchor)
         }
     }
 
     private struct Key: Hashable { let id: String, bundle: ObjectIdentifier }
 
     private static var screens: [Key: LoomEmbeddedScreen] = [:]
-    private static var readers: [Key: LoomRuntime] = [:]
+    private static var readers: [Key: LoomRule] = [:]
     private static var palette: (colors: ColorPalette, context: LoomUIContext)?
 
     @discardableResult
     public static func show(_ id: String, bundle: Bundle, data: Value, event: PlatformInputEvent, for anchor: PlatformHost, account: AnyObject? = nil, options: Options = Options(), pick: @escaping (String, [Value]) -> Void) -> Bool {
         guard let window = anchor.hostWindow, event.hostWindow == nil || event.hostWindow === window, let screen = screen(id, bundle: bundle, account: account) else { return false }
         var menuOptions = LoomMenuOptions(event: event, topPanel: options.topWindow.flatMap(LoomMenuOptions.topPanel), bottomAnchor: options.bottomAnchor, anchor: anchor, betterInside: options.betterInside)
-        menuOptions.blocksParentInput = options.blocksParentInput
-        menuOptions.images = options.images
-        menuOptions.onShow = options.onShow
-        menuOptions.onClose = options.onClose
-        menuOptions.presentation = options.presentation
+        (menuOptions.blocksParentInput, menuOptions.images) = (options.blocksParentInput, options.images)
+        (menuOptions.onShow, menuOptions.onClose, menuOptions.presentation) = (options.onShow, options.onClose, options.presentation)
         if let presentation = options.presentation, presentation != theme.colors {
             guard let context = paletteContext(presentation) else { return false }
             menuOptions.context = context
@@ -107,14 +100,9 @@ public final class LoomMenuHost: ContextMenuSource {
         }
     }
 
-    public static func rows(_ id: String, bundle: Bundle, data: Value, handler: String = "menu") -> Value {
-        evaluate(id, bundle: bundle, handler: handler, arguments: [data], slot: "items") ?? .list([])
-    }
+    public static func rows(_ id: String, bundle: Bundle, data: Value, handler: String = "menu") -> Value { evaluate(id, bundle: bundle, handler: handler, arguments: [data], slot: "items") ?? .list([]) }
 
-    public static func evaluate(_ id: String, bundle: Bundle, handler: String, arguments: [Value], slot: String = "result") -> Value? {
-        guard let runtime = runtime(id, bundle: bundle), runtime.handle(handler, arguments) else { return nil }
-        return runtime.value(of: slot)
-    }
+    public static func evaluate(_ id: String, bundle: Bundle, handler: String, arguments: [Value], slot: String = "result") -> Value? { runtime(id, bundle: bundle)?.run(handler, arguments, reading: slot) }
 
     public static func items(_ id: String, bundle: Bundle, data: Value, handler: String = "menu", custom: (LoomRecord) -> [ContextMenuItem] = { _ in [] }, pick: @escaping (Value) -> Void) -> [ContextMenuItem] {
         items(rows(id, bundle: bundle, data: data, handler: handler), custom: custom, pick: pick)
@@ -134,9 +122,31 @@ public final class LoomMenuHost: ContextMenuSource {
 
     public static func menu(_ items: [ContextMenuItem], presentation: ColorPalette? = nil, betterInside: Bool = false, bottomAnchor: Bool = false, topWindow: PlatformWindow? = nil) -> LoomMenuHost {
         let menu = LoomMenuHost(options: Options(presentation: presentation, betterInside: betterInside, bottomAnchor: bottomAnchor))
-        menu.options.topWindow = topWindow
-        menu.items = items
+        (menu.options.topWindow, menu.items) = (topWindow, items)
         return menu
+    }
+
+    public static func editingItems(_ commands: [PlatformTextCommand]) -> [ContextMenuItem] {
+        commands.flatMap { command -> [ContextMenuItem] in
+            let title: String = switch command.kind {
+            case let .correction(word): word
+            case .ignoreSpelling: L.richTextEditor.menuIgnoreSpelling
+            case .learnSpelling: L.richTextEditor.menuLearnSpelling
+            case .cut: L.richTextEditor.menuCut
+            case .copy: L.richTextEditor.menuCopy
+            case .paste: L.richTextEditor.menuPaste
+            case .selectAll: L.richTextEditor.menuSelectAll
+            case .checkSpelling: L.generalSettings.spellingCheckWhileTyping
+            case .correctSpelling: L.generalSettings.spellingCheckSpellingAutomatically
+            }
+            let checked = command.kind == .checkSpelling(isOn: true) || command.kind == .correctSpelling(isOn: true)
+            let row = ContextMenuItem(title, handler: command.perform, state: checked ? .on : nil)
+            switch command.kind {
+            case .ignoreSpelling, .checkSpelling: return [ContextMenuItem.separator(), row]
+            case .learnSpelling: return [row, ContextMenuItem.separator()]
+            default: return [row]
+            }
+        }
     }
 
     public static func items(_ rows: Value, custom: (LoomRecord) -> [ContextMenuItem] = { _ in [] }, pick: @escaping (Value) -> Void) -> [ContextMenuItem] {
@@ -144,44 +154,29 @@ public final class LoomMenuHost: ContextMenuSource {
     }
 
     static func items(_ rows: Value, natives: [String: Any], images: LoomImageSource?, custom: (LoomRecord) -> [ContextMenuItem] = { _ in [] }, pick: @escaping (Value) -> Void) -> [ContextMenuItem] {
-        var out: [ContextMenuItem] = []
-        for row in rows.asList ?? [] {
-            guard case let .record(fields) = row else {
-                if case .string = row { out.append(ContextMenuItem(row.text)) }
-                continue
-            }
-            if fields["separator"]?.isTruthy == true {
-                out.append(ContextMenuItem.separator())
-            } else if let kind = fields["custom"], kind != .null {
-                out.append(contentsOf: custom(fields))
-            } else {
-                let entry = item(fields, natives: natives, images: images, custom: custom, pick: pick)
-                if fields["omitEmpty"]?.isTruthy != true || entry.documentSubmenu?.items.isEmpty == false {
-                    out.append(entry)
-                }
-            }
+        (rows.asList ?? []).flatMap { row -> [ContextMenuItem] in
+            if case let .string(title) = row { return [ContextMenuItem(title)] }
+            guard case let .record(fields) = row else { return [] }
+            if fields["separator"]?.isTruthy == true { return [ContextMenuItem.separator()] }
+            if let kind = fields["custom"], kind != .null { return custom(fields) }
+            let entry = item(fields, natives: natives, images: images, custom: custom, pick: pick)
+            return fields["omitEmpty"]?.isTruthy == true && entry.documentSubmenu?.items.isEmpty != false ? [] : [entry]
         }
-        return out
     }
 
     private static func returnKeyModifiers(_ key: String) -> PlatformModifierFlags? {
         guard key.count > 1, key.hasSuffix("↩") else { return nil }
+        let flags: [Character: PlatformModifierFlags] = ["⌃": .control, "⌥": .option, "⇧": .shift, "⌘": .command]
         var modifiers: PlatformModifierFlags = []
         for symbol in key.dropLast() {
-            switch symbol {
-            case "⌃": modifiers.insert(.control)
-            case "⌥": modifiers.insert(.option)
-            case "⇧": modifiers.insert(.shift)
-            case "⌘": modifiers.insert(.command)
-            default: return nil
-            }
+            guard let flag = flags[symbol] else { return nil }
+            modifiers.insert(flag)
         }
         return modifiers
     }
 
     static func item(_ fields: LoomRecord, natives: [String: Any] = [:], images: LoomImageSource? = nil, custom: (LoomRecord) -> [ContextMenuItem], pick: @escaping (Value) -> Void) -> ContextMenuItem {
-        let title = fields["title"]?.text ?? ""
-        let id = fields["id"] ?? .null
+        let title = fields["title"]?.text ?? "", id = fields["id"] ?? .null
         let shortcut = fields["key"]?.asString ?? ""
         let key = ContextMenuItem.KeyEquiavalent(rawValue: shortcut) ?? .none
         let wrap = fields["wrap"]?.asInt ?? 0
@@ -193,8 +188,7 @@ public final class LoomMenuHost: ContextMenuSource {
         let state: ContextMenuItem.State? = fields["checked"]?.isTruthy == true ? .on : nil
         let removeTail = (fields["tail"].map { $0 == .null || $0.isTruthy } ?? true) && subtitle == nil
         let width = wrap > 0 ? CGFloat(wrap) : nil
-        let locked = fields["lock"]?.isTruthy == true
-        let destructive = fields["destructive"]?.isTruthy == true
+        let locked = fields["lock"]?.isTruthy == true, destructive = fields["destructive"]?.isTruthy == true
         let icon = fields["icon"]?.asString
         let item: ContextMenuItem = display.isEmpty && images == nil
             ? ContextMenuItem(shown, handler: handler, state: state, destructive: destructive, itemImage: icon, keyEquivalent: key, removeTail: removeTail, overrideWidth: width, titleSpans: titleSpans, locked: locked)
@@ -221,14 +215,14 @@ public final class LoomMenuHost: ContextMenuSource {
 
     static let itemKeys: Set<String> = ["title", "id", "destructive", "icon", "key", "wrap", "tail", "subtitle", "checked", "enabled", "lock", "items", "separator", "custom", "full", "loadMore", "betterInside", "omitEmpty"]
 
-    private static func runtime(_ id: String, bundle: Bundle) -> LoomRuntime? {
+    private static func runtime(_ id: String, bundle: Bundle) -> LoomRule? {
         let key = Key(id: id, bundle: ObjectIdentifier(bundle))
         #if !DEBUG
         if let runtime = readers[key] { return runtime }
         #endif
         guard let latest = try? LoomScreenSource.bundled(id: id, bundle: bundle).bundledDocument() else { return nil }
         if let runtime = readers[key], runtime.document == latest { return runtime }
-        let runtime = LoomRuntime(document: latest, environment: LoomStrings.shared, trust: .app)
+        let runtime = LoomRule(document: latest, environment: LoomStrings.shared, trust: .app)
         readers[key] = runtime
         return runtime
     }
@@ -287,8 +281,7 @@ open class LoomMenuHostLiveItem: ContextMenuItem, LoomMenuHostImages {
     public func update(_ data: Value, handler name: String = "menu", natives: [String: Any] = [:], custom: (LoomRecord) -> [ContextMenuItem] = { _ in [] }, pick: @escaping (Value) -> Void) -> LoomRecord {
         guard case let .record(fields) = rows(data, name).asList?.first ?? .null else { return LoomRecord() }
         setDisplay(fields, natives: natives)
-        let title = fields["title"]?.text ?? ""
-        let id = fields["id"] ?? .null
+        let title = fields["title"]?.text ?? "", id = fields["id"] ?? .null
         itemImage = fields["icon"]?.asString
         handler = id == .null ? nil : { pick(id) }
         state = fields["checked"]?.isTruthy == true ? .on : .off

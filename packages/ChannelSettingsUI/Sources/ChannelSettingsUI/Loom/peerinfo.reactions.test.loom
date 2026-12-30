@@ -90,3 +90,78 @@ test "group picker syncs builtin and custom reactions and rejects paid items" {
     handle("done")
     expectCall("peers.setReactions", args: ["100", ["allowed": [["custom": "55"]]]], count: 1)
 }
+
+test "saving tells what the page had when it was opened" {
+    set(peer: "100", mode: "group", allowed: ["chat": "some", "ids": ["👍", "👎"]], catalog: [["id": "👍", "isEnabled": true], ["id": "👎", "isEnabled": true]])
+    tap("👎")
+    handle("done")
+    expectCall("ui.request", args: [["opened", [["builtin": "👍"], ["builtin": "👎"]], nil, nil]], count: 1)
+    expectCall("peers.setReactions", args: ["100", ["allowed": [["builtin": "👍"]]]], count: 1)
+}
+
+test "changed group reactions count as unsaved until they are saved" {
+    scenario("some")
+    set(peer: "100")
+    expect(!hasDraft())
+    tap("👍")
+    expect(hasDraft())
+    expectCall("ui.unsaved", args: [true])
+    tap("👍")
+    expect(!hasDraft())
+    tap("none")
+    expect(hasDraft())
+    tap("some")
+    expect(!hasDraft())
+    tap("all")
+    expect(hasDraft())
+    handle("done")
+    advance(1)
+    expectCall("navigate.back", count: 1)
+    expect(!hasDraft())
+}
+
+test "changed group reactions stay unsaved while they are being saved" {
+    scenario("slow")
+    handle("appear")
+    tap("none")
+    handle("done")
+    expect(saving && hasDraft())
+    advance(500)
+    expectCall("ui.info", count: 1)
+    expect(!saving && hasDraft())
+    handle("done")
+    advance(499)
+    expect(saving && hasDraft())
+    advance(1)
+    expectCall("navigate.back", count: 1)
+    expect(!hasDraft())
+}
+
+test "reactions that are saved at once never count as unsaved" {
+    scenario("channel")
+    set(peer: "100")
+    tap("👍")
+    expectCall("peers.setReactions", count: 1)
+    expect(!hasDraft())
+}
+
+
+test "group reactions recovers at the save deadline" {
+    scenario("saveDeadline")
+    handle("open", args: ["none"])
+    handle("done")
+    advance(29999)
+    expect(saving && saveState.loading)
+    expectCall("ui.info", count: 0)
+    advance(1)
+    expect(!saving && saveState.enabled && hasDraft() && chatChoice() == "none")
+    expectCall("ui.info", count: 1)
+    expectCall("navigate.back", count: 0)
+    handle("done")
+    advance(0)
+    expectCall("peers.setReactions", args: ["100", ["allowed": "empty"]], count: 2)
+    expectCall("navigate.back", count: 1)
+    advance(15000)
+    expectCall("ui.info", count: 1)
+    expectCall("navigate.back", count: 1)
+}

@@ -28,6 +28,7 @@ state edgeMotion = false
 state edgeBlur = false
 state hideTitle = false
 state header = nil
+state menuMotion = nil
 state layerListHeight = 0
 state fitLayer = false
 state headerH = modalHeaderHeight
@@ -163,7 +164,11 @@ func letterSpot(b) {
 func placedButton(b) = b != nil && b.kind == "letter" ? mergeRecord(b, ["spot": letterSpot(b)]) : b
 func hasClose() = header.left.close == true || header.right.close == true
 func liftsDone() = doneInFooter && placement.kind == "modal" && footer == nil && header.right.kind == "text"
-func actionBar() = liftsDone() ? ["height": modalFooterHeight, "accept": header.right.title, "label": header.right.label, "cancel": cancelTitle, "subtitle": "", "extra": "", "enabled": true] : footer
+func actionBar() {
+    let button = header.right
+    return liftsDone() ? ["height": modalFooterHeight, "accept": button.title, "label": button.label, "cancel": cancelTitle, "subtitle": "", "extra": "",
+        "enabled": button.enabled ?? true, "loading": button.loading == true, "busyLabel": l10n("VoiceOver.Common.Loading")] : footer
+}
 
 on accept() {
     if liftsDone() { emit("headerButton", "right") } else { emit("footerAccept") }
@@ -179,7 +184,7 @@ on cancel() {
     }
 }
 
-func placedHeader(h, corner) = mergeRecord(h, ["hasActions": actionBar() != nil && !footer.footerView && actionBar().subtitle == "", "slide": titleSlide, "restart": titleRun, "corner": corner, "left": placedButton(h.left), "right": liftsDone() ? nil : placedButton(h.right)])
+func placedHeader(h, corner) = mergeRecord(h, ["subtitle": menuMotion.open == true ? "" : h.subtitle, "hasActions": actionBar() != nil && !footer.footerView && actionBar().subtitle == "", "slide": titleSlide, "restart": titleRun, "corner": corner, "left": placedButton(h.left), "right": liftsDone() || h.right == nil ? nil : mergeRecord(placedButton(h.right), ["menuMotion": menuMotion])])
 
 func sheetWidth() = full ? bw : requested == nil ? w : requested[0]
 
@@ -230,7 +235,7 @@ component ModalBox(w, h) {
             ModalContentSlot(width: w, height: h, corner: corner, fade: fade, duration: edgeDuration, curve: motionStyle.resizeCurve)
         } else {
             ModalChromeClip(width: w, height: h, corner: corner) {
-                if header != nil { ModalChromeHeader(header: placedHeader(header, corner), height: headerH, titleOpacity: hideTitle && !active ? 0 : 1).aboveNatives().zIndex(1) }
+                if header != nil { ModalChromeHeader(header: placedHeader(header, corner), height: headerH, titleOpacity: menuMotion.open == true || (hideTitle && !active) ? 0 : 1).aboveNatives().zIndex(1) }
                 ModalContentSlot(width: w, height: h, corner: corner, fade: fade, duration: edgeDuration, curve: motionStyle.resizeCurve)
                 if header != nil && !masked {
                     EdgeFade(width: w, height: headerH, fill: "listBackground", alpha: 0.7, blur: edgeBlur ? 8 : 0)

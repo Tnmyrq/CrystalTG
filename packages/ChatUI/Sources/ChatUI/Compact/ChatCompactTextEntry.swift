@@ -2,7 +2,6 @@ import Foundation
 import ChatCore
 import ChatHistoryModel
 import ChatModeTypes
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import TelegramContext
@@ -11,58 +10,50 @@ import TelegramTheme
 import TelegramUtils
 
 enum ChatCompactTextEntry {
-    static func blocks(_ message: Message, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
+    static func blocks(_ message: EngineRawMessage, entry: ChatHistoryEntry, interaction: ChatInteraction, presentation: TelegramPresentationTheme,
                               incoming: Bool, bubbled: Bool, syntax: Bool) -> ChatTextSpans.Blocks {
         let chat = presentation.chat
         let context = interaction.interactionContext
         let messageIncoming = message.isIncoming(context.account, bubbled)
-        let textColor = chat.bubble(incoming, bubbled).text
-        let fontSize = presentation.fontSize
-        let isDark = presentation.colors.isDark
         let syntaxData = entry.additionalData.codeSyntaxData
         let load = interaction.interactionEnqueueCodeSyntax
         return ChatTextSpans.Blocks(quote: chat.blockColor(context.peerNameColors, message: message, isIncoming: incoming, bubbled: bubbled),
-                                    code: theme.chat.bubble(messageIncoming, bubbled).activity, pre: chat.bubble(incoming, bubbled).monospacedPre,
-                                    isDark: theme.colors.isDark, syntax: !syntax ? nil : { text, range, language in
-            codeSyntaxColors(text, range, language, message: message, isIncoming: messageIncoming, bubbled: bubbled, isDark: isDark, textColor: textColor, fontSize: fontSize, cached: syntaxData, load: load)
+                                    code: chat.bubble(messageIncoming, bubbled).activity, pre: chat.bubble(incoming, bubbled).monospacedPre,
+                                    isDark: presentation.colors.isDark, syntax: !syntax ? nil : { text, range, language in
+            codeSyntaxColors(text, range, language, messageId: message.id, isIncoming: messageIncoming, bubbled: bubbled, look: presentation, cached: syntaxData, load: load)
         })
     }
 
     static func eligible(_ entry: ChatHistoryEntry, interaction: ChatInteraction, context: any AccountContextProtocol) -> Bool {
-        guard case let .MessageEntry(message, _, _, renderType, itemType, _, data) = entry else { return false }
-        let scheduled = interaction.mode == .scheduled
-        let business = businessInput(interaction.mode)
-        guard scheduled || business ? interaction.chatLocation.threadMsgId == nil : ChatCompactChrome.supportsHistory(message, interaction: interaction, threadRoot: true),
-              business || interaction.mode.customChatContents == nil || ChatCompactChrome.localConversation(interaction.mode),
+        guard case let .MessageEntry(message, _, _, _, _, _, data) = entry else { return false }
+        let editor = businessInput(interaction.mode) || interaction.mode.customChatContents?.kind == .welcomeMessages
+        guard interaction.mode == .scheduled || editor ? interaction.chatLocation.threadMsgId == nil : ChatCompactChrome.supportsHistory(message, interaction: interaction, threadRoot: true),
               !interaction.isGlobalSearchMessage, !interaction.isMemberTagPreview,
               admitsMessageId(message, mode: interaction.mode), message.adAttribute == nil,
-              ChatCompactChrome.chat(message, interaction: interaction, text: true) != nil,
-              !ChatCompactChrome.hasTopicLink(message, renderType: renderType, itemType: itemType, interaction: interaction) else { return false }
+              ChatCompactChrome.chat(message, interaction: interaction, text: true) != nil else { return false }
         let restricted = message.restrictedText(context.contentSettings) != nil
         let richDocument = self.richDocument(message, entry: entry) != nil
-        guard message.media.isEmpty || editedOriginal(message, entry: entry, interaction: interaction) != nil || webpage(message, entry: entry, interaction: interaction) != nil || ChatHistoryReply.isExpiredStoryMessage(message) || isLoadingStory(message, context: context),
+        guard message.media.isEmpty || editedOriginal(message, entry: entry, interaction: interaction) != nil || webpage(message, entry: entry, interaction: interaction) != nil || ChatHistoryReply.isExpiredStoryMessage(EngineMessage(message)) || isLoadingStory(message, context: context),
               ChatCompactForward.supports(message, psa: true),
               !message.text.isEmpty || restricted || richDocument || hasNoBody(message, loading: isLoadingStory(message, context: context)),
               !richDocument || !restricted,
-              !message.flags.contains(.Sending) || message.flags.contains(.Unsent) || ChatCompactVisibilityBadge.hasPrivateNamespace(message) else { return false }
+              !message.flags.contains(.Sending) || message.flags.contains(.Unsent) || ChatMessageEligibility.hasPrivateNamespace(message.id) else { return false }
         return (data.additionData.eventLog == nil || interaction.isLogInteraction) && !data.isFakeMessage
     }
 
-    static func admitsMessageId(_ message: Message, mode: ChatMode) -> Bool {
-        let scheduled = mode == .scheduled
-        let business = businessInput(mode)
-        if scheduled { return message.isScheduledMessage }
-        if business { return message.id.namespace == Namespaces.Message.QuickReplyCloud }
-        return message.id.namespace == Namespaces.Message.Cloud || ChatCompactVisibilityBadge.hasPrivateNamespace(message) || secret(message) || ChatCompactChrome.localMessage(message, mode: mode)
+    static func admitsMessageId(_ message: EngineRawMessage, mode: ChatMode) -> Bool {
+        if mode == .scheduled { return message.isScheduledMessage }
+        if businessInput(mode) { return message.id.namespace == Namespaces.Message.QuickReplyCloud }
+        return message.id.namespace == Namespaces.Message.Cloud || ChatMessageEligibility.hasPrivateNamespace(message.id) || secret(message) || ChatCompactChrome.localMessage(message, mode: mode)
             || (message.id.namespace == Namespaces.Message.Local && (!message.flags.isDisjoint(with: [.Unsent, .Failed]) || typingDraft(message)))
             || AppUpdateMessage.text(of: message) != nil
     }
 
-    static func typingDraft(_ message: Message) -> Bool {
+    static func typingDraft(_ message: EngineRawMessage) -> Bool {
         message.attributes.contains(where: { $0 is TypingDraftMessageAttribute })
     }
 
-    static func editedOriginal(_ message: Message, entry: ChatHistoryEntry, interaction: ChatInteraction) -> TelegramMediaWebpageLoadedContent? {
+    static func editedOriginal(_ message: EngineRawMessage, entry: ChatHistoryEntry, interaction: ChatInteraction) -> TelegramMediaWebpageLoadedContent? {
         guard interaction.isLogInteraction, message.media.count == 1, let webpage = message.media.first as? TelegramMediaWebpage,
               case let .Loaded(content) = webpage.content, content.type == "edited", content.image == nil, content.file == nil,
               content.story == nil, content.instantPage == nil, content.title == nil, content.author == nil,
@@ -77,18 +68,18 @@ enum ChatCompactTextEntry {
         var draftGroups: [TypingDraftBlockGroup] = []
     }
 
-    private static let expandedMessages = Atomic<Set<MessageId>>(value: [])
+    private static let expandedMessages = Atomic<Set<EngineMessage.Id>>(value: [])
 
-    static func setExpanded(_ messageId: MessageId, _ value: Bool) {
+    static func setExpanded(_ messageId: EngineMessage.Id, _ value: Bool) {
         _ = expandedMessages.modify { value ? $0.union([messageId]) : $0.subtracting([messageId]) }
     }
 
-    static func richDocument(_ message: Message, entry: ChatHistoryEntry) -> RichDocument? {
+    static func richDocument(_ message: EngineRawMessage, entry: ChatHistoryEntry) -> RichDocument? {
         guard let attribute = message.attributes.compactMap({ $0 as? RichTextMessageAttribute }).first else { return nil }
         let draft = message.attributes.first(where: { $0 is TypingDraftMessageAttribute }) as? TypingDraftMessageAttribute
         let expanded = expandedMessages.with({ $0.contains(message.id) }) ? attribute.fullInstantPage : nil
         if case let .complete(language)? = entry.additionalData.translate {
-            let translated = message.translationAttribute(toLang: language)?.instantPage
+            let translated = message.attributes.translationAttribute(toLang: language)?.instantPage
             return .init(page: translated ?? expanded ?? attribute.instantPage, showsMore: false, streaming: draft != nil)
         }
         if let expanded {
@@ -103,16 +94,16 @@ enum ChatCompactTextEntry {
         case content(TelegramMediaWebpageLoadedContent)
     }
 
-    static func webpage(_ message: Message, entry: ChatHistoryEntry, interaction: ChatInteraction) -> Webpage? {
+    static func webpage(_ message: EngineRawMessage, entry: ChatHistoryEntry, interaction: ChatInteraction) -> Webpage? {
         let allowsPreview = entry.additionalData.canHighlightLinks || !message.isIncoming(interaction.interactionContext.account, entry.renderType == .bubble)
         return webpage(message, allowsPreview: allowsPreview && editedOriginal(message, entry: entry, interaction: interaction) == nil)
     }
 
     #if DEBUG
-    static var loadingStoryProbe: ((Message) -> Bool)?
+    static var loadingStoryProbe: ((EngineRawMessage) -> Bool)?
     #endif
 
-    static func isLoadingStory(_ message: Message, context: any AccountContextProtocol) -> Bool {
+    static func isLoadingStory(_ message: EngineRawMessage, context: any AccountContextProtocol) -> Bool {
         guard message.media.count == 1, let story = message.media.first as? TelegramMediaStory, !story.isMention else { return false }
         #if DEBUG
         if let loadingStoryProbe { return loadingStoryProbe(message) }
@@ -120,11 +111,11 @@ enum ChatCompactTextEntry {
         return ChatCompactStoryMentionItem.isLoading(message, story: story, context: context)
     }
 
-    static func hasNoBody(_ message: Message, loading: Bool) -> Bool {
-        message.text.isEmpty && (game(message) != nil || ChatHistoryReply.isExpiredStoryMessage(message) || loading)
+    static func hasNoBody(_ message: EngineRawMessage, loading: Bool) -> Bool {
+        message.text.isEmpty && (game(message) != nil || ChatHistoryReply.isExpiredStoryMessage(EngineMessage(message)) || loading)
     }
 
-    static func game(_ message: Message) -> TelegramMediaGame? {
+    static func game(_ message: EngineRawMessage) -> TelegramMediaGame? {
         message.media.count == 1 ? message.media.first as? TelegramMediaGame : nil
     }
 
@@ -134,7 +125,7 @@ enum ChatCompactTextEntry {
                                           image: game.image, file: game.file, story: nil, attributes: [], instantPage: nil)
     }
 
-    static func webpage(_ message: Message, allowsPreview: Bool) -> Webpage? {
+    static func webpage(_ message: EngineRawMessage, allowsPreview: Bool) -> Webpage? {
         if let game = game(message), message.adAttribute == nil {
             return allowsPreview ? .content(gameContent(game)) : .ignored
         }
@@ -145,27 +136,25 @@ enum ChatCompactTextEntry {
 
     static func businessInput(_ mode: ChatMode) -> Bool {
         switch mode.customChatContents?.kind {
-        case .quickReplyMessageInput, .greetingMessageInput, .awayMessageInput:
-            return true
-        default:
-            return false
+        case .quickReplyMessageInput, .greetingMessageInput, .awayMessageInput: return true
+        default: return false
         }
     }
 
-    static func secret(_ message: Message) -> Bool {
+    static func secret(_ message: EngineRawMessage) -> Bool {
         message.id.peerId.namespace == Namespaces.Peer.SecretChat && (message.id.namespace == Namespaces.Message.Local || message.id.namespace == Namespaces.Message.SecretIncoming)
     }
 
-    static func replacementText(_ message: Message, entry: ChatHistoryEntry) -> (text: String, entities: [MessageTextEntity])? {
+    static func replacementText(_ message: EngineRawMessage, entry: ChatHistoryEntry) -> (text: String, entities: [MessageTextEntity])? {
         if case let .complete(language)? = entry.additionalData.summarize,
-           let summary = message.summarizeAttribute?.summaryForLang(language), !summary.text.isEmpty {
+           let summary = message.attributes.summarizeAttribute?.summaryForLang(language), !summary.text.isEmpty {
             return (summary.text, summary.entities)
         }
         guard case let .complete(language)? = entry.additionalData.translate else { return nil }
-        return message.translatedText(toLang: language)
+        return message.attributes.translatedText(toLang: language)
     }
 
-    static func hasBlocks(_ message: Message, replacement: (text: String, entities: [MessageTextEntity])?) -> Bool {
+    static func hasBlocks(_ message: EngineRawMessage, replacement: (text: String, entities: [MessageTextEntity])?) -> Bool {
         replacement.map { $0.entities.contains(where: blockEntity) } ?? hasBlocks(message)
     }
 
@@ -175,7 +164,7 @@ enum ChatCompactTextEntry {
         return false
     }
 
-    static func previewEligible(_ entry: ChatHistoryEntry, message: Message, context: any AccountContextProtocol) -> Bool {
+    static func previewEligible(_ entry: ChatHistoryEntry, message: EngineRawMessage, context: any AccountContextProtocol) -> Bool {
         guard entry.renderType == .bubble || entry.renderType == .list,
               !message.text.isEmpty, message.media.isEmpty, message.forwardInfo == nil, message.groupingKey == nil,
               message.adAttribute == nil, message.activeEphemeralReplacementMessage == nil,
@@ -196,7 +185,7 @@ enum ChatCompactTextEntry {
         }
     }
 
-    static func newsPreviewEligible(_ message: Message, contentSettings: ContentSettings?) -> Bool {
+    static func newsPreviewEligible(_ message: EngineRawMessage, contentSettings: ContentSettings?) -> Bool {
         guard !message.text.isEmpty, message.media.isEmpty,
               message.adAttribute == nil, message.activeEphemeralReplacementMessage == nil,
               message.timestamp != scheduleWhenOnlineTimestamp,
@@ -240,7 +229,7 @@ enum ChatCompactTextEntry {
         }
     }
 
-    static func hasBlocks(_ message: Message) -> Bool {
+    static func hasBlocks(_ message: EngineRawMessage) -> Bool {
         message.textEntitiesAttribute.map { $0.entities.contains(where: blockEntity) } ?? false
     }
 }

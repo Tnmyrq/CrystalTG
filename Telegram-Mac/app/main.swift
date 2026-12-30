@@ -1,7 +1,6 @@
 import AppWiring
 import InputDataUI
 import ChatListUI
-import FeatureNavigation
 import ImageDecodeXPC
 import Cocoa
 import LoomAssetHelper
@@ -19,7 +18,6 @@ import GalleryUI
 import GroupCallScreenUI
 import HTMLBubbles
 import WidgetEngineXPC
-import MediaRecorder
 import AssistantStudio
 #if !APP_STORE
 import SettingsUI
@@ -34,7 +32,12 @@ MacPlatform.install()
 LoomDeveloperMCPLaunch.runIfRequested()
 #endif
 
-if CGSessionCopyCurrentDictionary() == nil {
+#if DEBUG
+let headlessStress = LoomHeadless.enabled && ApiEnvironment.isolatedTestProfile != nil && ProcessInfo.processInfo.environment["TG_OFFLINE_SEED_STRESS"] != nil
+#else
+let headlessStress = false
+#endif
+if !headlessStress, CGSessionCopyCurrentDictionary() == nil {
     fputs("Telegram can't open its windows here: this process has no access to the Mac's window session, for example inside an agent's sandbox. Open the app with `open -a Telegram`.\n", stderr)
     exit(1)
 }
@@ -61,6 +64,12 @@ if let value = getenv("MallocSpaceEfficient"), String(cString: value) == "1" {
 
 MediaDecodeClient.shared.prewarm()
 
+#if DEBUG || SAMPLE_ACCOUNT
+if ApiEnvironment.isolatedTestProfile != nil, ProcessInfo.processInfo.environment["TG_OFFLINE_SEED_STRESS"] != nil,
+   let root = ProcessInfo.processInfo.environment["TG_OFFLINE_SEED_STRESS_ROOT"] {
+    ApiEnvironment.ownFolder = URL(fileURLWithPath: root, isDirectory: true)
+}
+#endif
 SharedCore.initializeOpenSSL()
 #if DEBUG
 ApiEnvironment.removeFreshLoginFolders()
@@ -114,8 +123,6 @@ let hookInstallers: [() -> Void] = [
         WidgetEngineXPC.install()
         HTMLWidgetSnapshot.previewHostFactory = { WidgetEngineXPC.makePreviewHost(html: $0, theme: $1, width: $2, options: $3, renderer: $4) }
     },
-    installChatHistoryUIHooks,
-    installChatInputUIHooks,
     installChatUIHooks,
     installEntertainment,
     {
@@ -125,7 +132,7 @@ let hookInstallers: [() -> Void] = [
         }
     },
     installChatListActions,
-    installPeerInfoUIHooks,
+    AppHooks.installProfile,
     installAIAssistantHooks,
     installLoomEngines,
     installInterfaceDirection,
@@ -137,7 +144,7 @@ setenv("TG_RUST_UI", "1", 0)
 hookInstallers.forEach { $0() }
 #if DEBUG
 LaunchTimeline.mark("main.hooksInstalled")
-GalleryHooks.previewLoomFile = LoomDebugPreview.open
+GalleryHooks.openLoomSource = LoomDebugEditor.open(source:fileName:)
 DispatchQueue.main.async { LoomDebugEditor.install(); DevInspector.install(); Mockups.install() }
 #endif
 

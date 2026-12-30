@@ -19,11 +19,44 @@ test "the minus button of a blocked user is found by its row and named for them"
     expectCall("blockedPeers.unblock", count: 1)
 }
 
+test "clearing the blocked list leaves edit mode" {
+    scenario("editing")
+    set(data: ["ids": [], "loading": false, "canLoadMore": false, "total": 0, "peers": []])
+    handle("change", args: ["data"])
+    expect(!editing)
+    expect(bar[0].hidden && bar[0].title == "Navigation.Edit")
+    set(data: ["ids": ["7"], "loading": false, "canLoadMore": false, "total": 1, "peers": [["id": "7", "title": "Ann"]]])
+    handle("change", args: ["data"])
+    expect(!editing && !bar[0].hidden && bar[0].title == "Navigation.Edit")
+    expect(!element("remove:7").exists)
+}
+
 test "failure restores the row" {
     scenario("failure")
     handle("remove", args: ["42"])
+    advance(1)
     expect(removing == [])
     expectCall("ui.info", count: 1)
+}
+
+test "a missing reply restores the blocked row after 30 seconds" {
+    scenario("slowReply")
+    handle("remove", args: ["42"])
+    advance(29999)
+    expect(removing == ["42"] && element("42").exists)
+    expectCall("ui.info", count: 0)
+    advance(1)
+    expect(removing == [] && element("42").exists)
+    expectCall("ui.info", args: ["An error occurred, please try again later."], count: 1)
+    handle("remove", args: ["42"])
+    expectCall("blockedPeers.unblock", args: ["42"], count: 2)
+    advance(15000)
+    expect(removing == ["42"] && element("42").exists)
+    expectCall("ui.info", count: 1)
+    advance(1000)
+    expect(removing == [])
+    set(data: [...data, "ids": ["99"], "peers": [["id": "99", "title": "Kai"]]])
+    expect(!element("42").exists && element("99").exists)
 }
 
 test "Block user picks a person who is not blocked yet and asks before blocking" {

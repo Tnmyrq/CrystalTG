@@ -114,8 +114,16 @@ test "Proxy row commands dispatch the selected server only" {
     handle("proxyAction", args: [["id": "p1", "edit": true]])
     expectCall("proxy.edit", args: ["p1"], count: 1)
     handle("proxyAction", args: [["id": "p2", "edit": false]])
-    expectCall("proxy.remove", args: ["p2"], count: 1)
+    expectCall("ui.ask", count: 1)
+    expectCall("proxy.remove", count: 0)
     expectCall("proxy.connect", count: 0)
+}
+
+test "a proxy is deleted after a yes" {
+    scenario("confirmed")
+    handle("proxyAction", args: [["id": "p2", "edit": false]])
+    expectCall("ui.ask", args: [["title": "149.154.167.51:443", "text": "This action can't be undone", "ok": "Delete", "cancel": "Cancel", "destructive": true]])
+    expectCall("proxy.remove", args: ["p2"], count: 1)
 }
 
 test "connection state takes precedence over a background probe only while active" {
@@ -216,4 +224,26 @@ test "the lines between the servers are as long as the line above them" {
     expect(!element("line").exists || element("line:p1").frame.x == element("line").frame.x && element("line:p1").frame.width == element("line").frame.width)
     expect(!element("line").exists || element("line:p2").frame.x == element("line").frame.x && element("line:p2").frame.width == element("line").frame.width)
     expect(!element("line:p3").exists)
+}
+
+test "delete all spares a new active proxy that was absent from the question" {
+    scenario("mtproto")
+    handle("proxyMore", args: ["removeAll"])
+    set(known: ["saved": [[...known.saved[0], "active": false, "selected": false]], "active": [...known.active, "id": "p4", "host": "new.example.com"]])
+    handle("removeConfirmed")
+    expectCall("proxy.remove", args: ["p4"], count: 0)
+    expectCall("proxy.remove", args: ["p2"], count: 1)
+    handle("removeConfirmed")
+    expectCall("proxy.remove", count: 1)
+}
+
+test "a replacement saved proxy needs its own confirmation" {
+    scenario("mtproto")
+    handle("proxyMore", args: ["removeAll"])
+    set(known: ["saved": [[...known.saved[0], "id": "p5", "host": "new.example.com", "active": false, "selected": false]], "active": nil])
+    handle("removeConfirmed")
+    expectCall("proxy.remove", count: 0)
+    handle("proxyMore", args: ["removeAll"])
+    handle("removeConfirmed")
+    expectCall("proxy.remove", args: ["p5"], count: 1)
 }

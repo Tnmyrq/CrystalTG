@@ -14,6 +14,7 @@ import messages
 import media
 import account
 import ui
+import searchField from "telegram:searchfield"
 
 state searchButton = ["image": "theme:Icon_TouchBar_Search:accentIcon", "label": "VoiceOver.Common.Search"]
 state headed = mediaSendDialog != 1
@@ -22,14 +23,17 @@ state expanded = []
 state picks = []
 state pickedTracks = []
 state comment = ""
+state unsaved = false from ui.unsaved(hasDraft())
 state limits = nil from account.limits()
 state showSearch = false
 state query = ""
+state mark = nil
 state source = ""
 state browse = ["saved": [], "shared": nil, "savedLoading": true] from messages.audioTracks(source)
 state results = nil from messages.searchAudio(source, query)
 state playback = nil from media.audio()
 
+func hasDraft() = count(picks) > 0 || comment != ""
 func searching() = query != ""
 func captionLimit() = limits != nil ? limits.current.captionLength : 1024
 func waiting() = searching() && (results.query != query || results.tracks == nil)
@@ -53,11 +57,23 @@ func collapsedMusic(scope, size) {
 }
 func chatMatches() = clamp(results.chatCount ?? count(results.tracks), 0, count(results.tracks))
 func collapseChats() { expanded = filter(expanded, scope => scope != "chats") }
-on key(name) {
+func shownTracks(tracks, scope) = collapsedMusic(scope, count(tracks)) ? slice(tracks, 0, 10) : tracks
+func foundTracks() = !searching() || waiting() ? [] : mediaSendDialog != 1 ? results.tracks
+    : shownTracks(slice(results.tracks, 0, chatMatches()), "chats") + shownTracks(slice(results.tracks, chatMatches(), count(results.tracks)), "global")
+
+on key(name, modifiers, repeated) {
     if name == "escape" && query != "" {
         query = ""
     } else {
-        ui.pass()
+        let hit = searchField.pressResult(name, modifiers, repeated, focusedField == "search" ? map(foundTracks(), "id") : [], mark, query)
+        if hit == nil {
+            ui.pass()
+        } else if hit.open != nil {
+            emit("sendTrack", hit.open)
+        } else if hit.mark != nil {
+            mark = hit.mark
+            ui.revealMinimal(mark.id, hit.edge)
+        }
     }
 }
 on loadMore(id) {
@@ -69,7 +85,17 @@ on loadMore(id) {
         messages.loadAudio(source, searching())
     }
 }
-on filesSelected(paths) { if count(paths) > 0 { ui.done(["paths": paths]) } }
+on dismiss(result) {
+    if hasDraft() {
+        let discard = await ui.confirm(l10n("ChatList.Filter.Discard.Header"), l10n("ChatList.Filter.Discard.Text"), l10n("ChatList.Filter.Discard.OK"))
+        if !discard {
+            if comment != "" { ui.focus("caption") }
+            return
+        }
+    }
+    ui.done(result)
+}
+on filesSelected(paths) { if count(paths) > 0 { emit("dismiss", ["paths": paths]) } }
 func pickOf(track) = find(pickedTracks, picked => picked.resource == track.resource && contains(picks, picked.id))?.id
 func chosen(track) = pickOf(track) != nil
 func toggled(ids, id) = contains(ids, id) ? filter(ids, x => x != id) : count(ids) < 100 ? ids + [id] : ids
@@ -100,7 +126,7 @@ component Track(track, separator) {
     let title = trackTitle(track)
     let subtitle = trackSubtitle(track) ?? ""
     let current = playback.resource == track.resource && playback.phase != "stopped"
-    ZStack(alignment: .bottom) {
+    Surface(role: searchField.marksResult(mark, query, track.id) ? "selection" : "plain") { ZStack(alignment: .bottom) {
         HStack(spacing: 10) {
             AudioTrackCover(artwork: track.artworkResource != nil ? "send-audio-artwork:\(track.id):\(track.artworkResource)" : nil, state: current ? (playback.phase == "playing" ? .playing : .paused) : .idle)
                 .id("\(track.id)_preview")
@@ -118,7 +144,7 @@ component Track(track, separator) {
         if separator {
             Separator().padding(leading: 64).fillWidth()
         }
-    }.id(track.id)
+    } }.id(track.id)
         .accessibility(title, value: subtitle, role: "button")
         .onTap { emit("sendTrack", track.id) }
         .onMenu { ui.menu("sendTrack", [["title": l10n("SendAudio.Send"), "id": track.id, "icon": "menu_send_now"]]) }
@@ -158,10 +184,10 @@ component MusicTracks(tracks, scope, title) {
     Label(text: title, role: .rowMedium, tone: .accent)
         .padding(leading: 17, top: top + 7, trailing: 17, bottom: 9).alignSelf(.leading)
     List(spacing: 0) {
-        for track in (collapsed ? slice(tracks, 0, 10) : tracks) key track.id {
+        for track in shownTracks(tracks, scope) key track.id {
             let active = playback.resource == track.resource && playback.phase == "playing"
             let subtitle = trackSubtitle(track) ?? ""
-            PressRow {
+            Surface(role: searchField.marksResult(mark, query, track.id) ? "selection" : "plain") { PressRow {
                 HStack(spacing: 10) {
                     AudioTrackCover(artwork: track.artworkResource != nil ? "send-audio-artwork:\(track.id):\(track.artworkResource)" : nil, state: active ? .playing : .idle)
                         .id("\(track.id)_preview").onTap { ui.publish(track.id) }
@@ -171,7 +197,7 @@ component MusicTracks(tracks, scope, title) {
                     }.fillWidth()
                     if count(picks) > 0 { Checkbox(selected: chosen(track)) }
                 }.padding(leading: 17, top: 7, trailing: 10, bottom: 6).fillWidth().frame(height: 49)
-            }.id(track.id)
+            } }.id(track.id)
                 .accessibility(trackTitle(track), role: "button", value: subtitle)
                 .onTap { emit("sendTrack", track.id) }
                 .onMenu { ui.menu("sendTrack", [["title": l10n(chosen(track) ? "AudioPicker.Deselect" : "Message.Context.Select"), "id": track.id, "icon": "menu_select_messages"]]) }
@@ -186,7 +212,7 @@ if mediaSendDialog == 1 {
         HStack(spacing: 0) {
             Label(text: l10n("PeerMedia.Music"), role: .coverName)
             Spacer()
-            SheetIconButton(image: "icon.glassClose").accessibility(l10n("VoiceOver.Common.Close"), role: "button").id("dismiss").onTap { ui.done(nil) }
+            SheetIconButton(image: "icon.glassClose").accessibility(l10n("VoiceOver.Common.Close"), role: "button").id("dismiss").onTap { emit("dismiss", nil) }
         }.padding(leading: 24, trailing: 10).fillWidth().frame(height: 48)
         AudioSearchInput(text: $query).id("search").onChange(of: query) { collapseChats() }.margin(h: 17)
         Separator().fillWidth()
@@ -240,7 +266,7 @@ if mediaSendDialog == 1 {
         }
         HStack(spacing: 6) {
             Spacer()
-            ActionButton(title: l10n("Modal.Cancel"), variant: .dialog).id("cancel").onTap { ui.done(nil) }
+            ActionButton(title: l10n("Modal.Cancel"), variant: .dialog).id("cancel").onTap { emit("dismiss", nil) }
             if count(picks) > 0 {
                 ActionButton(title: l10n("Modal.Send"), variant: .dialog).id("send").onTap { emit("submitMusic", false) }
                     .onMenu { ui.menu("submitMusic", [["title": l10n("Chat.Send.WithoutSound"), "id": true, "icon": "menu_mute"]]) }
@@ -286,7 +312,14 @@ ZStack {
         BusyIndicator(variant: .standard).frame(width: 30, height: 30).id("search_loading")
     } else {
         if empty() {
-            Media("lottie:duck_empty").frame(width: 100, height: 100).id("empty")
+            VStack(spacing: 8, alignment: .center) {
+                Media("lottie:duck_empty").frame(width: 100, height: 100).accessibility(role: "none").id("empty")
+                if searching() {
+                    SearchEmptyWords(query: query).id("empty_label")
+                } else {
+                    Label(text: l10n("AudioPicker.Empty"), role: .secondary).textAlign(.center).padding(h: 24, top: 8).fillWidth().id("empty_label")
+                }
+            }.fillWidth()
         }
     }
 }

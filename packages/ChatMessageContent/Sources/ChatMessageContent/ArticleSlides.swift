@@ -3,12 +3,12 @@ import PlatformServices
 import InstantPageRendering
 import LoomUI
 import InputDataUI
-import Postbox
 import TelegramContext
+import TelegramCore
 
 public final class ArticleSlides {
     private typealias Slide = ArticleAttachment<any ChatMediaHostView>
-    public typealias Configuration = (Media, CGSize, Int, Bool) -> (parent: Message, parameters: ChatMediaLayoutParameters)?
+    public typealias Configuration = (EngineMedia, CGSize, Int, Bool) -> (parent: EngineMessage, parameters: ChatMediaLayoutParameters)?
 
     private static let mounted = NSMapTable<LoomView, ArticleSlides>.weakToWeakObjects()
 
@@ -30,7 +30,7 @@ public final class ArticleSlides {
         guard let view = screen?.view else { return nil }
         slides.view = view
         mounted.setObject(slides, forKey: view)
-        view.horizontalScrollClaim = { [weak view] _ in view?.runtime.value(of: "canPage")?.isTruthy == true }
+        view.horizontalScrollClaim = { [weak view] _ in view?.value(of: "canPage")?.isTruthy == true }
         return view
     }
 
@@ -39,11 +39,11 @@ public final class ArticleSlides {
     }
 
     public var cornerRadius: CGFloat = 8 {
-        didSet { view?.runtime.set("radius", .double(cornerRadius)) }
+        didSet { view?.set("radius", .double(cornerRadius)) }
     }
 
     public var currentMedia: InstantPageMedia? {
-        guard let page = view?.runtime.value(of: "page")?.asInt, medias.indices.contains(page) else { return nil }
+        guard let page = view?.value(of: "page")?.asInt, medias.indices.contains(page) else { return nil }
         return medias[page]
     }
 
@@ -56,11 +56,11 @@ public final class ArticleSlides {
         var previous = slides
         slides.removeAll()
         medias = next.filter { media in
-            guard let (parent, parameters) = config(media.media, size, media.index, false) else { return false }
+            guard let (parent, parameters) = config(EngineMedia(media.media), size, media.index, false) else { return false }
             let slide = previous.removeValue(forKey: media.index) ?? ChatMessageContentHooks.makeMediaView(CGRect(origin: .zero, size: size)).map {
                 Slide($0.view, $0, followsAncestorMotion: true, clean: { $0.clear() })
             }
-            slide?.content.update(with: media.media, size: size, context: context, parent: parent, parameters: parameters,
+            slide?.content.update(with: EngineMedia(media.media), size: size, context: context, parent: parent, parameters: parameters,
                                   spoiler: parameters.forceSpoiler, payAmount: nil, squareCorners: cornerRadius <= 0, isFile: false)
             slide?.content.view.setFrameSize(size)
             slides[media.index] = slide

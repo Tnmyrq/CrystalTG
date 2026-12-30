@@ -5,8 +5,6 @@ import Foundation
 import InputDataUI
 import InputView
 import Localization
-import LoomCore
-import LoomUI
 import PlatformServices
 import Postbox
 import SwiftSignalKit
@@ -14,20 +12,14 @@ import TelegramContext
 import TelegramCore
 import TelegramUtils
 
-public final class ShareFilesObject: ShareObject {
+public final class ShareFilesObject: ShareChatPicker {
     public let urls: [URL]
 
-    public init(_ context: any AccountContextProtocol, urls: [URL]) {
-        self.urls = urls
-        super.init(context, limit: 1)
-    }
+    public init(_ context: any AccountContextProtocol, urls: [URL]) { self.urls = urls; super.init(context, limit: 1) }
 
     public override var multipleSelection: Bool { false }
     public override var mutableSelection: Bool { false }
     public override var hasInteraction: Bool { false }
-    public override var hasFolders: Bool { false }
-    public override var hasCaptionView: Bool { false }
-    public override var blockCaptionView: Bool { true }
     public override var selectTopics: Bool { false }
     public override var messagesCount: Int { urls.count }
 
@@ -35,25 +27,19 @@ public final class ShareFilesObject: ShareObject {
 
     public override func perform(to peerIds: [PeerId], threadId: Int64?, comment: ChatTextInputState? = nil, sendPaidMessageStars: [PeerId: StarsAmount] = [:]) -> Signal<Never, String> {
         guard let peerId = peerIds.first else { return .complete() }
-        let context = self.context
-        let sizes = urls.compactMap { url in (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber).map { (url.path, $0.int64Value) } }
-        guard let largest = sizes.map(\.1).max() else {
-            return .fail(translate(key: "AIAssistant.ChatContents.CouldNotReadFile", [urls.map(\.lastPathComponent).joined(separator: ", ")]))
-        }
-        return Signal { subscriber in
-            let fits = sizes.filter { AppActions.perform(.featureFileSizeLimitExceed, context, $0.1) ?? true }.map(\.0)
-            if fits.isEmpty {
-                AppActions.perform(.featureShowPremiumLimit, context, (.uploadFile(Int(largest)), nil))
-            } else {
-                context.openChat(.peer(peerId), action: .files(list: fits, behavior: .automatic))
+        return pickedFiles(urls) |> deliverOnMainQueue |> castError(String.self) |> mapToSignal { [context, urls] files in
+            let read = files.compactMap { $0 }.filter { !$0.isEmpty }
+            if read.isEmpty { return .fail(refusedFilesTexts(Array(zip(urls, files))).joined(separator: "\n")) }
+            guard read.contains(where: { AppActions.perform(.featureFileSizeLimitExceed, context, $0.size) != false }) else {
+                return .fail(translate(key: "App.MaxFileSizeNew", [String.prettySized(with: context.limit(.uploadBytes), afterDot: 0, round: true)]))
             }
-            subscriber.putCompletion()
-            return EmptyDisposable
-        } |> runOn(.mainQueue())
+            var busy = false
+            context.openChat(.peer(peerId), action: .files(list: urls.map(\.path), behavior: .automatic), onBusy: { busy = true })
+            return busy ? .fail(translate(key: "Share.ChatBusy", [])) : .complete()
+        }
     }
 
-    @discardableResult
-    public static func present(_ urls: [URL], in context: any AccountContextProtocol, window: PlatformWindow? = nil) -> Bool {
+    @discardableResult public static func present(_ urls: [URL], in context: any AccountContextProtocol, window: PlatformWindow? = nil) -> Bool {
         guard !urls.isEmpty else { return false }
         return LoomScreens.present("share.modal", context: context, native: ["share": ShareFilesObject(context, urls: urls)], window: window ?? context.window) != nil
     }

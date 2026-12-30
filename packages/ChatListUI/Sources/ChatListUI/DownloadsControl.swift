@@ -1,15 +1,10 @@
 import SwiftSignalKit
-import Postbox
 import TelegramCore
-import TelegramMedia
 import TelegramContext
-import TelegramUtils
 import TelegramMediaImages
 
 import InputDataUI
 import LoomCore
-import LoomUI
-
 
 final class DownloadsControl {
     private let unseenDisposable = MetaDisposable()
@@ -29,16 +24,15 @@ final class DownloadsControl {
     func update(_ state: DownloadsSummary.State, context: any AccountContextProtocol, screen: LoomEmbeddedScreen, animated: Bool) {
         let snapshot: Value
         switch state {
-        case let .downloading(loaded, total, messages):
-            snapshot = .record(["mode": "active", "count": .int(messages.count), "loaded": .double(loaded), "total": .double(total)])
-        case let .hasUnseen(messages):
-            let sizes = messages.map { Value.int(Int(($0.anyMedia as? TelegramMediaFile)?.size ?? 0)) }
-            snapshot = .record(["mode": "unseen", "count": .int(messages.count), "sizes": .list(sizes)])
+        case let .downloading(loaded, total, count):
+            snapshot = .record(["mode": "active", "count": .int(count), "loaded": .double(loaded), "total": .double(total)])
+        case let .hasUnseen(sizes):
+            snapshot = .record(["mode": "unseen", "count": .int(sizes.count), "sizes": .list(sizes.map { .int($0) })])
         case .empty:
             snapshot = .record(["mode": "empty", "count": 0])
         }
         let scale = screen.view.window?.backingScaleFactor ?? context.window.backingScaleFactor
-        screen.view.runtime.handle("update", [snapshot, .double(Double(scale)), .bool(animated)])
+        screen.view.dispatch("update", [snapshot, .double(Double(scale)), .bool(animated)])
     }
 
 }
@@ -50,17 +44,17 @@ public final class DownloadsSummary {
     
     public enum State: Equatable {
         case empty
-        case downloading(bytesLoaded: Double, totalBytes: Double, messages: [Message])
-        case hasUnseen([Message])
+        case downloading(bytesLoaded: Double, totalBytes: Double, count: Int)
+        case hasUnseen(sizes: [Int])
         
         public var isEmpty: Bool {
             switch self {
             case .empty:
                 return true
-            case let .downloading(bytesLoaded, totalBytes, msgs):
-                return msgs.isEmpty || bytesLoaded == totalBytes
-            case let .hasUnseen(msgs):
-                return msgs.isEmpty
+            case let .downloading(bytesLoaded, totalBytes, count):
+                return count == 0 || bytesLoaded == totalBytes
+            case let .hasUnseen(sizes):
+                return sizes.isEmpty
             }
         }
     }
@@ -70,7 +64,7 @@ public final class DownloadsSummary {
         return stateValue.get() |> deliverOnMainQueue
     }
     
-    private static func messageId(_ entry: FetchManagerEntrySummary) -> MessageId? {
+    private static func messageId(_ entry: FetchManagerEntrySummary) -> EngineMessage.Id? {
         switch entry.id.locationKey {
         case let .messageId(messageId):
             return messageId
@@ -96,7 +90,7 @@ public final class DownloadsSummary {
                     var entry: FetchManagerEntrySummary
                     var isRemoved: Bool = false
                     var statusDisposable: Disposable?
-                    var status: MediaResourceStatus?
+                    var status: EngineMediaResource.FetchStatus?
                     
                     init(entry: FetchManagerEntrySummary) {
                         self.entry = entry
@@ -122,14 +116,8 @@ public final class DownloadsSummary {
                         self.entryContexts.removeAll()
                     } else {
                         for entry in entries {
-                            let context: EntryContext
-                            if let current = self.entryContexts[entry.id] {
-                                context = current
-                            } else {
-                                context = EntryContext(entry: entry)
-                                self.entryContexts[entry.id] = context
-                            }
-                            
+                            let context = self.entryContexts[entry.id] ?? EntryContext(entry: entry)
+                            self.entryContexts[entry.id] = context
                             context.entry = entry
                             
                             if context.isRemoved {
@@ -146,7 +134,7 @@ public final class DownloadsSummary {
                             }
                             
                             if context.statusDisposable == nil {
-                                context.statusDisposable = (engine.downloadResourceStatus(context.entry.resourceReference.resource)
+                                context.statusDisposable = (engine.resources.status(resource: EngineMediaResource(context.entry.resourceReference.resource))
                                 |> deliverOn(self.queue)).start(next: { [weak self, weak context] status in
                                     guard let strongSelf = self, let context = context else {
                                         return
@@ -165,43 +153,25 @@ public final class DownloadsSummary {
                 
                 func notifyUpdatedIfReady() {
                     var result: [(entry: FetchManagerEntrySummary, progress: Double)] = []
-                    loop: for (_, context) in self.entryContexts {
-                        guard let status = context.status else {
-                            return
-                        }
-                        let progress: Double
-                        switch status {
-                        case .Local:
-                            progress = 1.0
-                        case .Remote:
-                            if context.isRemoved {
-                                continue loop
-                            }
-                            progress = 0.0
-                        case let .Paused(value):
-                            progress = Double(value)
-                        case let .Fetching(_, value):
-                            progress = Double(value)
+                    for (_, context) in self.entryContexts {
+                        guard let status = context.status else { return }
+                        if case .Remote = status, context.isRemoved { continue }
+                        let progress: Double = switch status {
+                        case .Local: 1.0
+                        case .Remote: 0.0
+                        case let .Paused(value), let .Fetching(_, value): Double(value)
                         }
                         result.append((context.entry, progress))
                     }
                     self.state.set(.single(result))
                 }
             }
-            let holder = QueueLocalObject<StateHolder>(queue: queue, generate: {
-                return StateHolder(queue: queue)
-            })
+            let holder = QueueLocalObject<StateHolder>(queue: queue, generate: { StateHolder(queue: queue) })
             let entriesDisposable = self.fetchManager.entriesSummary.start(next: { entries in
-                holder.with { holder in
-                    holder.update(engine: engine, entries: entries)
-                }
+                holder.with { $0.update(engine: engine, entries: entries) }
             })
             let holderStateDisposable = MetaDisposable()
-            holder.with { holder in
-                holderStateDisposable.set(holder.state.get().start(next: { state in
-                    subscriber.putNext(state)
-                }))
-            }
+            holder.with { holderStateDisposable.set($0.state.get().start(next: subscriber.putNext)) }
             
             return ActionDisposable {
                 entriesDisposable.dispose()
@@ -214,7 +184,7 @@ public final class DownloadsSummary {
 
         let source = LoomScreenSource.bundled(id: "chatlist.downloads-policy", bundle: .module)
         guard let document = try? source.bundledDocument() else { return }
-        let policy = LoomRuntime(document: document, trust: .app)
+        let policy = LoomRule(document: document, trust: .app)
         let downloadingMessages = entries.get()
         |> map { Set($0.compactMap { DownloadsSummary.messageId($0.entry) }) }
         |> distinctUntilChanged
@@ -225,19 +195,18 @@ public final class DownloadsSummary {
             let resources: [Value] = entries.map { item in
                 ["size": item.entry.resourceReference.resource.size.map { .int(Int($0)) } ?? .null, "progress": .double(item.progress)]
             }
-            policy.handle("summary", [.list(resources), .list(recent.map { .bool($0.isSeen) })])
-            guard case let .record(summary) = policy.value(of: "result") else { return nil }
+            guard case let .record(summary) = policy.run("summary", [.list(resources), .list(recent.map { .bool($0.isSeen) })], reading: "result") else { return nil }
             switch summary["mode"]?.asString {
             case "active":
                 let ids = entries.compactMap { DownloadsSummary.messageId($0.entry) }
                 guard Set(ids) == downloading.ids, let loaded = summary["loaded"]?.asDouble, let total = summary["total"]?.asDouble else { return nil }
-                return .downloading(bytesLoaded: loaded, totalBytes: total, messages: ids.compactMap { downloading.messages[$0] })
+                return .downloading(bytesLoaded: loaded, totalBytes: total, count: ids.filter { downloading.messages[$0] != nil }.count)
             case "unseen":
-                let messages = (summary["indices"]?.asList ?? []).compactMap { value -> Message? in
+                let sizes = (summary["indices"]?.asList ?? []).compactMap { value -> Int? in
                     guard let index = value.asInt, recent.indices.contains(index) else { return nil }
-                    return recent[index].message
+                    return Int((recent[index].message.anyMedia as? TelegramMediaFile)?.size ?? 0)
                 }
-                return .hasUnseen(messages)
+                return .hasUnseen(sizes: sizes)
             default:
                 return .empty
             }

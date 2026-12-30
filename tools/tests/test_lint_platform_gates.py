@@ -56,6 +56,24 @@ class LintPlatformGatesTests(unittest.TestCase):
             self.assertEqual(code, 1, text)
             self.assertIn(MAC + " stands whole", output)
 
+    def test_imports_can_span_lines_outside_a_gate(self):
+        for header in ("import // module\n Foundation", "@preconcurrency\nimport Foundation", "import struct\nFoundation.Date",
+                       "import Foundation; import /* note\n*/ class Foundation.NSObject", "import`Foundation`",
+                       "import Foundation\n; import Foundation", "import Foundation; // comment; let shared = 1"):
+            with self.subTest(header=header):
+                self.write(MAC, header + "\n#if os(macOS)\nstruct MacOnly {}\n#endif\n")
+                code, output = self.run_lint("--ci")
+                self.assertEqual(code, 1)
+                self.assertIn(MAC + " stands whole", output)
+
+    def test_a_shared_declaration_after_an_import_still_counts(self):
+        self.write(MAC, "import Foundation; import struct Foundation.Date; struct Shared {}\n#if os(Linux)\nfunc work() {}\n#endif\n")
+        self.assertEqual(self.run_lint("--ci")[0], 0)
+        self.write(OTHER, "let other = 1\n#if os(Windows)\nstruct Shared {}\n#endif\n")
+        code, output = self.run_lint("--ci")
+        self.assertEqual(code, 1)
+        self.assertIn("Feature/Shared is defined twice", output)
+
     def test_a_type_defined_twice_with_a_gate_fails(self):
         self.write(MAC, "let shared = 1\n#if canImport(Metal)\npublic final class Picture {}\n#endif\n")
         self.write(OTHER, "struct Picture {}\nlet text = \"\"\"\n#if os(Linux)\nstruct Text {}\n#endif\n\"\"\"\nstruct Text {}\n")
@@ -146,6 +164,28 @@ class LintPlatformGatesTests(unittest.TestCase):
     def test_local_types_inside_functions_are_not_module_duplicates(self):
         self.write(MAC, "struct Holder {\n    func run() {\n#if os(Linux)\n        struct Temp {}\n#endif\n    }\n    func other() {\n        struct Temp {}\n    }\n}\n")
         self.assertEqual(self.run_lint("--ci")[0], 0)
+
+    def test_unrelated_private_type_does_not_hide_gated_duplicates(self):
+        self.write(MAC, "let x0 = 0\n#if os(Linux)\nprivate struct Helper {}\n#endif\n")
+        self.write(OTHER, "let x1 = 0\n#if os(macOS)\nprivate struct Helper {}\n#endif\n")
+        self.assertIn("Feature/Helper is defined twice", self.run_lint("--ci")[1])
+        self.write("packages/Feature/Sources/Feature/Shared.swift", "private struct Helper {}\n")
+        code, output = self.run_lint("--ci")
+        self.assertEqual(code, 1)
+        self.assertIn("Feature/Helper is defined twice", output)
+
+    def test_portable_name_and_dependency_are_not_exclusions(self):
+        for manifest, expected in (
+            ('let package = Package(name: "Portable", targets: [.target(name: "Feature")])\n', False),
+            ('.target(name: "Feature", dependencies: ["Portable"])\n', False),
+            ('// exclude: ["Portable"]\n', False),
+            ('exclude: ["Portable"]\n', True),
+            ('exclude: [\n    "Other",\n    "Portable",\n]\n', True),
+        ):
+            with self.subTest(manifest=manifest):
+                lint.leaves_out_portable.cache_clear()
+                self.write("packages/Feature/Package.swift", manifest)
+                self.assertEqual(lint.leaves_out_portable(self.root, "Feature"), expected)
 
 
 if __name__ == "__main__":

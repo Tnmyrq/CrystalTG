@@ -21,10 +21,7 @@ final class AppNotificationsTests: XCTestCase {
     private var isKeyWindow = false, isLocked = false, waiting: [() -> Void] = [], opened: [[String: Any]] = []
     private var windowChecks = 0, attention = 0, rewrites = false, reported: [String] = []
 
-    override class func setUp() {
-        super.setUp()
-        setDefaultTheme()
-    }
+    override class func setUp() { super.setUp(); setDefaultTheme() }
 
     override func setUpWithError() throws {
         let texts = ["LockedPreview": "New message", "MarkAsRead": "Mark as Read", "Reply": "Reply", "Input.Reply": "Write a reply"]
@@ -59,10 +56,8 @@ final class AppNotificationsTests: XCTestCase {
     }
 
     override func tearDown() {
-        follow([])
-        DeliveredNotifications.queue.sync {}
-        change { _ in }
-        Postbox.sharedQueue.sync {}
+        follow([]); DeliveredNotifications.queue.sync {}
+        change { _ in }; Postbox.sharedQueue.sync {}
         HiddenChatsContext.remove(accountId: offline.account.id)
         (listener, notifications, offline) = (nil, nil, nil)
         Platform.install(previous)
@@ -90,20 +85,27 @@ final class AppNotificationsTests: XCTestCase {
         return center.posted
     }
 
-    private func respond(_ response: PlatformNotificationResponse, to message: MessageId, source: MessageId? = nil, account: Int64? = nil) {
+    private func respond(_ response: PlatformNotificationResponse, to message: EngineMessage.Id, source: EngineMessage.Id? = nil, account: Int64? = nil) {
         var userInfo: [String: Any] = ["accountId": account ?? offline.account.id.int64, "timestamp": Int32(1)]
         setNotificationMessageId(message, for: "reply", in: &userInfo)
         if let source { setNotificationMessageId(source, for: "source", in: &userInfo) }
         center.delegate?.platformNotification(PlatformDeliveredNotification(identifier: "shown", userInfo: userInfo), didReceive: response)
     }
 
-    private func store(_ id: Int32, in chat: Peer, threadId: Int64? = nil, flags: StoreMessageFlags = [.Incoming], attributes: [MessageAttribute] = []) -> MessageId {
-        let messageId = MessageId(peerId: chat.id, namespace: Namespaces.Message.Cloud, id: id)
+    private func store(_ id: Int32, in chat: Peer, threadId: Int64? = nil, flags: StoreMessageFlags = [.Incoming], attributes: [MessageAttribute] = []) -> EngineMessage.Id {
+        let messageId = EngineMessage.Id(peerId: chat.id, namespace: Namespaces.Message.Cloud, id: id)
         change { transaction in
             _ = transaction.addMessages([StoreMessage(id: messageId, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: threadId, timestamp: id, flags: flags, tags: [], globalTags: [], localTags: [],
                                                       forwardInfo: nil, authorId: chat.id, text: "Question", attributes: attributes, media: [])], location: .UpperHistoryBlock)
         }
         return messageId
+    }
+
+    @discardableResult private func react(to id: Int32, in chat: Peer, isUnseen: Bool = true) -> EngineMessage.Id {
+        let message = store(id, in: chat, flags: [])
+        change { [ann, bob, guide] in $0.replaceContactPeerIds(Set([ann, bob, guide].map(\.id))) }
+        server.react("❤", to: message, isUnseen: isUnseen)
+        return message
     }
 
     private func sent(to chat: Peer) -> [Message] {
@@ -116,9 +118,31 @@ final class AppNotificationsTests: XCTestCase {
         server.send("Hello", from: ann.id, id: 1)
         let shown = try XCTUnwrap(shown().first)
         XCTAssertEqual([shown.title, shown.body, shown.categoryIdentifier, shown.dismissButtonTitle], ["Ann", "Hello", "reply", "Mark as Read"])
-        XCTAssertEqual(NotificationOpening(shown.userInfo), .message(offline.account.id, MessageId(peerId: ann.id, namespace: Namespaces.Message.Cloud, id: 1), source: nil, thread: nil))
+        XCTAssertEqual(NotificationOpening(shown.userInfo), .message(offline.account.id, EngineMessage.Id(peerId: ann.id, namespace: Namespaces.Message.Cloud, id: 1), source: nil, thread: nil))
         XCTAssertEqual(center.categories.map(\.identifier), ["reply"])
         XCTAssertEqual(center.categories.first?.reply?.placeholder, "Write a reply")
+    }
+
+    func testASavedSoundIsFetchedBeforeTheNotificationPlaysIt() {
+        let resource = CloudDocumentMediaResource(datacenterId: 1, fileId: 7, accessHash: 0, size: 3, fileReference: nil, fileName: nil), key = ValueBoxKey(MemoryBuffer(data: Data(count: 8)))
+        let file = TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.CloudFile, id: 7), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "audio/mp4", size: 3, attributes: [], alternativeRepresentations: [])
+        let saved = TelegramPeerNotificationSettings(muteState: .default, messageSound: .cloud(fileId: 7), displayPreviews: .default, storySettings: .default), ann = ann.id, mediaBox = offline.account.postbox.mediaBox
+        change {
+            $0.putItemCacheEntry(id: ItemCacheEntryId(collectionId: Namespaces.CachedItemCollection.notificationSoundList, key: key), entry: CodableEntry(NotificationSoundList(hash: 1, sounds: [.init(file: file)]))!)
+            $0.updateCurrentPeerNotificationSettings([ann: saved])
+        }
+        var loading: Subscriber<MediaResourceDataFetchResult, MediaResourceDataFetchError>?
+        mediaBox.fetchResource = { asked, _, _ in
+            Signal { subscriber in
+                Queue.mainQueue().async { if asked.id == resource.id { loading = subscriber } }
+                return EmptyDisposable
+            }
+        }
+        server.send("Hello", from: ann, id: 1)
+        wait("the sound is asked for") { loading != nil }
+        XCTAssertEqual(center.posted.count, 0)
+        loading?.putNext(.dataPart(resourceOffset: 0, data: Data([1, 2, 3]), range: 0 ..< 3, complete: true))
+        XCTAssertEqual(shown().first?.soundName, "Played \(mediaBox.resourceStoragePath(resource))")
     }
 
     func testAMessageThatMustNotDisturbIsNotShown() {
@@ -191,11 +215,13 @@ final class AppNotificationsTests: XCTestCase {
     func testNothingIsLostWhileAPictureLoadsAndWhatIsReadDeletedOrSwitchedOffStaysHidden() {
         let photo = TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 1, height: 1), resource: LocalFileMediaResource(fileId: 1), progressiveSizes: [], immediateThumbnailData: nil)
         change { [ann] in $0.updatePeersInternal([ann.withUpdatedPhoto([photo])]) { $1 } }
+        react(to: 5, in: ann)
+        server.readContents([5])
         for (index, chat) in [ann, bob, bob, guide].enumerated() {
             server.send("Private", from: chat.id, id: Int32(index + 1))
             wait("the message") { unread(chat) > 0 }
         }
-        change { [bob] in $0.applyIncomingReadMaxId(MessageId(peerId: bob.id, namespace: Namespaces.Message.Cloud, id: 2)) }
+        change { [bob] in $0.applyIncomingReadMaxId(EngineMessage.Id(peerId: bob.id, namespace: Namespaces.Message.Cloud, id: 2)) }
         server.delete([4])
         var isSaved = false
         _ = (updateInAppNotificationSettingsInteractively(accountManager: offline.manager) { $0.with(\.displayPreviews, false) } |> deliverOnMainQueue).start(completed: { isSaved = true })
@@ -238,7 +264,7 @@ final class AppNotificationsTests: XCTestCase {
     func testAReplyToACommentGoesToItsGroupAndTheAppMayChangeIt() {
         let comment = store(2, in: family)
         rewrites = true
-        respond(.replied("Thanks"), to: MessageId(peerId: bob.id, namespace: Namespaces.Message.Cloud, id: 5), source: comment)
+        respond(.replied("Thanks"), to: EngineMessage.Id(peerId: bob.id, namespace: Namespaces.Message.Cloud, id: 5), source: comment)
         wait("the reply") { sent(to: family).map(\.text) == ["Thanks!"] }
         XCTAssertTrue(sent(to: bob).isEmpty)
         XCTAssertEqual(reported, ["Thanks!"])
@@ -310,7 +336,7 @@ final class AppNotificationsTests: XCTestCase {
                 transaction.setMessageHistoryThreadInfo(peerId: bot, threadId: threadId, info: CodableEntry(data).map { StoredMessageHistoryThreadInfo(data: $0, summary: .init(totalUnreadCount: unread, isMarkedUnread: false, mutedUntil: nil, maxOutgoingReadId: 0)) })
             }
         }
-        for (message, expected) in [(liked, [1, 5, 1]), (shown, [1, 4, 0]), (other, [0, 4, 0]), (newest, [0, 0, 0])] as [(MessageId, [Int])] {
+        for (message, expected) in [(liked, [1, 5, 1]), (shown, [1, 4, 0]), (other, [0, 4, 0]), (newest, [0, 0, 0])] as [(EngineMessage.Id, [Int])] {
             var left: [Int] = []
             respond(.dismissedWithButton, to: message)
             wait("\(message.id) leaves \(expected)") {
@@ -342,15 +368,82 @@ final class AppNotificationsTests: XCTestCase {
         wait("removed") { center.removed == ["reaction"] }
     }
 
+    func testASeenReactionTakesOnlyItsNotificationAwayAndSoDoesTheNextOne() {
+        let messages = [ann, bob, guide].enumerated().map { react(to: Int32($0 + 1), in: $1, isUnseen: $1 !== guide) }
+        server.send("Hello", from: ann.id, id: 4)
+        let seen = NotificationKey.deliveredMessage(messages[0], accountId: offline.account.id)
+        XCTAssertEqual(shown(4).map(\.title).sorted(), ["Ann", "Ann", "Bob", "Guide"])
+        server.readContents([1])
+        wait("removed") { !center.removed.isEmpty }
+        change { _ in }
+        XCTAssertEqual(center.removed, [seen])
+        center.removed = []
+        server.react("🔥", to: messages[0])
+        XCTAssertEqual(shown(5).last?.identifier, seen)
+        change { _ in }
+        XCTAssertEqual(center.removed, [])
+        offline.account.viewTracker.updateMarkReactionsAndVotesSeenForMessageIds(messageIds: [messages[0]])
+        wait("removed again") { center.removed == [seen] }
+    }
+
+    func testAReactionThatComesWhileTheSeenOneIsTakenAwayStays() {
+        react(to: 1, in: ann)
+        var next = shown()[0], asked = 0
+        next.userInfo["reaction"] = "the next one"
+        center.whenAskedForPending = { [center] in (asked, center.posted) = (asked + 1, [next]) }
+        server.readContents([1])
+        wait("the request") { asked > 0 }
+        change { _ in }
+        XCTAssertEqual(center.removed, [])
+    }
+
     func testReadingOnAnotherDeviceClearsTheNotificationsOfAnAccountInTheBackground() {
+        react(to: 3, in: guide)
+        let reaction = shown()[0].identifier
         listener.updateAccounts((nil, [(offline.account.id, offline.account)]))
         server.send("Hello", from: ann.id, id: 1)
         server.send("Kept", from: bob.id, id: 2)
-        let shown = shown(2), ann = ann.id
-        change { $0.applyIncomingReadMaxId(MessageId(peerId: ann, namespace: Namespaces.Message.Cloud, id: 1)) }
+        let posted = shown(3), ann = ann.id
+        change { $0.applyIncomingReadMaxId(EngineMessage.Id(peerId: ann, namespace: Namespaces.Message.Cloud, id: 1)) }
         wait("removed") { !center.removed.isEmpty }
         change { _ in }
-        XCTAssertEqual(center.removed, [shown[0].identifier])
+        XCTAssertEqual(center.removed, [posted[1].identifier])
+        server.readContents([3])
+        wait("the reaction") { center.removed == [posted[1].identifier, reaction] }
+    }
+
+    func testATopicReadOnAnotherDeviceTakesItsNotificationAway() {
+        let club = TelegramChannel(id: testPeerId(Namespaces.Peer.CloudChannel, 6), accessHash: .personal(1), title: "Club", username: nil, photo: [], creationDate: 0, version: 0, participationStatus: .member, info: .group(.init(flags: [])), flags: [.isForum], restrictionInfo: nil, adminRights: nil, bannedRights: nil, defaultBannedRights: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, emojiStatus: nil, approximateBoostLevel: nil, subscriptionUntilDate: nil, verificationIconFileId: nil, sendPaidMessageStars: nil, linkedMonoforumId: nil)
+        change { transaction in
+            transaction.updatePeersInternal([club]) { $1 }
+            transaction.updatePeerChatListInclusion(club.id, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
+            transaction.resetIncomingReadStates([club.id: [Namespaces.Message.Cloud: .idBased(maxIncomingReadId: 0, maxOutgoingReadId: 0, maxKnownId: 13, count: 2, markedUnread: false)]])
+        }
+        var topics = 0
+        let markers = (DeliveredNotifications.topicMarkers(offline.account.id, offline.account.postbox) |> deliverOnMainQueue).start(next: { topics = $0.count })
+        defer { markers.dispose() }
+        for (id, threadId) in [(Int32(12), Int64(7)), (13, 8)] {
+            var userInfo: [String: Any] = ["accountId": offline.account.id.int64]
+            setNotificationMessageId(store(id, in: club, threadId: threadId), for: "reply", in: &userInfo)
+            notifications.deliver(PlatformNotificationRequest(identifier: "topic \(threadId)", title: "Club", body: "Question", userInfo: userInfo))
+        }
+        change { transaction in
+            for threadId in [Int64(7), 8] {
+                let data = MessageHistoryThreadData(creationDate: 0, isOwnedByMe: false, author: club.id, info: .init(title: "Topic", icon: nil, iconColor: 0), incomingUnreadCount: 1, isMarkedUnread: false, maxIncomingReadId: 10, maxKnownMessageId: 13, maxOutgoingReadId: 0, isClosed: false, isHidden: false, notificationSettings: .defaultSettings, isMessageFeeRemoved: false)
+                transaction.setMessageHistoryThreadInfo(peerId: club.id, threadId: threadId, info: CodableEntry(data).map { StoredMessageHistoryThreadInfo(data: $0, summary: .init(totalUnreadCount: 1, isMarkedUnread: false, mutedUntil: nil, maxOutgoingReadId: 0)) })
+            }
+        }
+        _ = shown(2); change { _ in }; DeliveredNotifications.queue.sync {}
+        wait("both topic observers") { topics == 2 }
+        server.readTopic(7, in: club.id, upTo: 12)
+        wait("the topic is read") {
+            var read: Int32 = 0
+            change { read = $0.getMessageHistoryThreadInfo(peerId: club.id, threadId: 7)?.data.get(MessageHistoryThreadData.self)?.maxIncomingReadId ?? 0 }
+            return read == 12
+        }
+        wait("removed") { center.removed == ["topic 7"] && topics == 1 }
+        server.readTopic(8, in: club.id, upTo: 13)
+        wait("all topic observers released") { center.removed == ["topic 7", "topic 8"] && topics == 0 }
     }
 
     func testOpeningAndAnUnknownAccountStayWithTheApp() {

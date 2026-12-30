@@ -6,6 +6,7 @@ import Foundation
 import InAppSettings
 import InputDataUI
 import LoomCore
+import LoomTelegramAPI
 import LoomUI
 import NetworkPrimitives
 import PlatformServices
@@ -13,6 +14,7 @@ import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
+import TelegramEngineBackend
 import TelegramTheme
 import XCTest
 @testable import SettingsUI
@@ -27,6 +29,22 @@ final class SettingsRootDataTests: XCTestCase {
         AccountManager<TelegramAccountManagerTypes>.sharedQueue.sync {}
         Postbox.sharedQueue.sync { try? FileManager.default.removeItem(atPath: root) }
         super.tearDown()
+    }
+
+    func testLeavingSettingsEndsTheWaitForAPrivacySearchResult() throws {
+        let context = try openContext(), data = SettingsRootData(context: context)
+        let root = SettingsRootLoom(context: context, data: data)
+        let catalog = (settingsSearchableItems(context: context) |> take(1) |> deliverOnMainQueue).start(next: { data.catalog = $0 })
+        defer { catalog.dispose() }
+        wait { !data.catalog.isEmpty }
+        let lastSeen = try XCTUnwrap(data.catalog.first { $0.id == .privacy(2) })
+        _ = try XCTUnwrap(lastSeen.load)
+        var replied = false
+        let call = LoomCall(token: LoomCallToken { _ in replied = true }, send: { _, _ in })
+        SettingsAgentSearch.openResult(context: context, data: data, id: lastSeen.id.index, index: nil, call: call)
+        XCTAssertFalse(replied)
+        root.viewWillDisappear()
+        wait { replied }
     }
 
     func testPrivacySettingsDoNotWaitForTheServerAfterARefresh() throws {
@@ -111,12 +129,77 @@ final class SettingsRootDataTests: XCTestCase {
         XCTAssertEqual(shown.first, themeThumbnailPalette(theme.colors))
     }
 
+    func testDoneSendsOnlyTheTitleAndLinkChangedInTheThemeEditor() throws {
+        let context = try openContext(), backend = LoomAppDataAccountBackend(engine: context.engine, hooks: LoomAppDataAccountHooks(visibility: .complete()))
+        let file = TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.CloudFile, id: 1), partialReference: nil, resource: EmptyMediaResource(), previewRepresentations: [], videoThumbnails: [],
+                                     immediateThumbnailData: nil, mimeType: "application/x-tgtheme-macos", size: 1, attributes: [], alternativeRepresentations: [])
+        let cloud = TelegramTheme(id: 1, accessHash: 2, slug: "nightsea", emoticon: nil, title: "Night Sea", file: file, settings: nil, isCreator: true, isDefault: false, installCount: nil)
+        let editor = LoomScreenArguments(account: context, native: ["theme": cloud, "initial": theme])
+        let page = try XCTUnwrap(AppearanceThemeDraft(editor))
+        func done(_ title: String, _ slug: String) throws {
+            XCTAssertTrue(page.write(try XCTUnwrap(LoomWriteRequest(.updateTheme, [.string(title), .string(slug)])), LoomCall(trust: .app) { _, _ in }, backend))
+        }
+        var updates: [Data] { server.sent.filter { $0.starts(with: [0xcc, 0x0c, 0xf4, 0x2b]) } }
+
+        try done("Night Sea", "nightsea")
+        try done("Night Sea", "nightsky")
+        wait { !updates.isEmpty }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+        XCTAssertEqual(updates.map { $0[4] }, [1], "one update, with the link alone")
+        XCTAssertNil(updates.first?.range(of: Data("Night Sea".utf8)))
+    }
+
     private func wait(line: UInt = #line, _ condition: () -> Bool) {
         let deadline = Date(timeIntervalSinceNow: 10)
         while !condition() {
             guard Date() < deadline else { return XCTFail("Nothing came in 10 seconds", line: line) }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
         }
+    }
+
+    func testANotificationToneFarOverTheLimitIsNotReadWholeInTheWindow() throws {
+        let context = try openContext(), panels = StandInPanels(), previous = Platform.current
+        let tone = URL(fileURLWithPath: root + "/tone.mp3")
+        XCTAssertTrue(FileManager.default.createFile(atPath: tone.path, contents: nil))
+        let file = try FileHandle(forWritingTo: tone)
+        try file.truncate(atOffset: 1 << 31)
+        try file.close()
+        panels.answer = tone
+        Platform.install(Platform.headless(filePanels: panels))
+        defer { Platform.install(previous) }
+        let page = try XCTUnwrap(NotificationPage(LoomScreenArguments(account: context)))
+        var replied = false, ticked = false
+        let call = LoomCall(token: LoomCallToken { _ in replied = true }, send: { _, _ in }), start = Date()
+        DispatchQueue.main.async { ticked = true }
+        page.write(try XCTUnwrap(LoomWriteRequest(.uploadNotificationTone, [])), call: call)
+        wait { ticked }
+        let held = Date().timeIntervalSince(start)
+        print("window held for \(held) s")
+        XCTAssertLessThan(held, 0.3)
+        wait { replied }
+    }
+
+    func testAChosenPaletteFileIsAppliedToTheThemeBeingEdited() throws {
+        let context = try openContext(), panels = StandInPanels(), previous = Platform.current
+        let file = URL(fileURLWithPath: root + "/night.palette")
+        try theme.colors.toString.write(to: file, atomically: true, encoding: .utf8)
+        panels.answer = file
+        Platform.install(Platform.headless(filePanels: panels))
+        defer { Platform.install(previous) }
+        let cloud = TelegramTheme(id: 1, accessHash: 0, slug: "mine", emoticon: nil, title: "Mine", file: nil, settings: nil, isCreator: true, isDefault: false, installCount: nil)
+        let draft = try XCTUnwrap(AppearanceThemeDraft(LoomScreenArguments(account: context, native: ["theme": cloud, "initial": theme])))
+        var replies: [String] = []
+        draft.choosePalette(LoomCall(token: LoomCallToken { replies.append("\($0)") }, send: { _, _ in }))
+        wait { !replies.isEmpty }
+        XCTAssertTrue(replies[0].hasPrefix("success"), replies[0])
+    }
+
+    func testPickedPrivacyExceptionsKeepTheListedOrderAndLeaveOutUnknownPeers() throws {
+        let chats = try PrivateChats(), ids = [3, 9, 3, 2].map { EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value($0)) }
+        defer { chats.close() }
+        let merged = try chats.value(chats.engine.mergePrivacyExceptionPeers([], picked: ids))
+        XCTAssertEqual(merged.map(\.peer.id), [ids[0], ids[3]])
+        XCTAssertEqual(try chats.value(chats.engine.mergePrivacyExceptionPeers(merged, picked: [ids[3], ids[0]])), merged)
     }
 
     private func openContext() throws -> OfflineContext {
@@ -136,9 +219,11 @@ private final class SilentServer: OfflineServer {
         }
     }
     private var waiting: [NetworkEngineRequest] = []
+    private(set) var sent: [Data] = []
 
     override func add(_ request: NetworkEngineRequest) -> Disposable {
         DispatchQueue.main.async { [self] in
+            sent.append(request.payload)
             if let days { answer(request, days) } else { waiting.append(request) }
         }
         return EmptyDisposable
@@ -159,7 +244,7 @@ private final class SilentServer: OfflineServer {
 }
 
 private final class OfflineContext: AccountContextProtocol, SharedAccountContextProtocol {
-    let account: Account, accountManager: AccountManager<TelegramAccountManagerTypes>, cancelGlobalSearch = ValuePromise<Bool>(false), globalPeerHandler = Promise<ChatLocation?>(nil), globalForumId = ValuePromise<PeerId?>(nil)
+    let account: Account, accountManager: AccountManager<TelegramAccountManagerTypes>, cancelGlobalSearch = ValuePromise<Bool>(false)
     lazy var engine = TelegramEngine(account: account)
     lazy var starsContext = engine.payments.peerStarsContext()
     lazy var tonContext = engine.payments.peerTonContext()
@@ -168,11 +253,11 @@ private final class OfflineContext: AccountContextProtocol, SharedAccountContext
     var contentConfig = ContentSettingsConfiguration.default, isInGlobalSearch = false, callStatusBarMenuItems: (() -> [ContextMenuItem])?
     init(_ account: Account, _ manager: AccountManager<TelegramAccountManagerTypes>) { (self.account, accountManager) = (account, manager) }
 
-    var sharedContext: OfflineContext { self }; var peerId: PeerId { account.peerId }; var myPeer: Peer? { nil }; var hostWindow: PlatformWindow { fatalError() }; var bindings: AccountContextBindings { fatalError() }
+    var sharedContext: OfflineContext { self }; var peerId: EnginePeer.Id { account.peerId }; var myPeer: Peer? { nil }; let hostWindow: PlatformWindow = settingsTestWindow(); var bindings: AccountContextBindings { fatalError() }
     var isPremium: Bool { false }; var isSupport: Bool { false }; var isExternal: Bool { true }; var isFrozen: Bool { false }; var debug: Bool { false }; var premiumIsBlocked: Bool { false }; var hasActiveCall: Bool { false }
     var timeDifference: TimeInterval { 0 }; var timestamp: Int32 { 0 }; var appConfiguration: AppConfiguration { .defaultValue }; var limitConfiguration: LimitsConfiguration { .defaultValue }; var peerNameColors: PeerNameColors { .defaultValue }
     var meUrlPrefix: String { "" }; var meUrlDisplayPrefix: String { "" }; var meUrlHost: String { "" }; var layout: SplitViewState { .dual }; var layoutValue: Signal<SplitViewState, NoError> { .single(.dual) }; var isKeyWindow: Signal<Bool, NoError> { .single(true) }
-    var contentSettings: ContentSettings { .default }; var recentlyUserPeerIds: Signal<[PeerId], NoError> { .single([]) }; var cloudThemeList: Signal<[TelegramTheme], NoError> { .single([]) }; var globalLocationId: ChatLocation? { nil }
+    var contentSettings: ContentSettings { .default }; var recentlyUserPeerIds: Signal<[EnginePeer.Id], NoError> { .single([]) }; var cloudThemeList: Signal<[TelegramTheme], NoError> { .single([]) }
     var peerChannelMemberCategoriesContextsManager: PeerChannelMemberCategoriesContextsManager { fatalError() }; var premiumLimits: PremiumLimitConfig { PremiumLimitConfig(appConfiguration: .defaultValue) }; var premiumOrder: PremiumPromoOrder { fatalError() }
     var autoplayMedia: AutoplayMediaPreferences { .defaultSettings }; var stickerSettings: StickerSettings { .defaultSettings }; var emojiGameInfo: EmojiGameInfo { fatalError() }; var audioTranscriptionTrial: AudioTranscription.TrialState { .defaultValue }
     var giftAuctionsManager: GiftAuctionsManager { fatalError() }; var premiumProductsAndPrice: ([PremiumGiftProduct], (Int64, NSDecimalNumber)) { ([], (0, 0)) }; var inAppPurchaseManager: any InAppPurchaseManagerProtocol { fatalError() }
@@ -181,10 +266,10 @@ private final class OfflineContext: AccountContextProtocol, SharedAccountContext
     var activeAccountsWithInfo: Signal<(primary: AccountRecordId?, accounts: [AccountWithInfo]), NoError> { .single((nil, [])) }
     var baseSettings: BaseApplicationSettings { .defaultSettings }; var baseApplicationSettings: Signal<BaseApplicationSettings, NoError> { .single(.defaultSettings) }
     func chatLocationInput(for location: ChatLocation, contextHolder: Atomic<ChatLocationContextHolder?>) -> ChatLocationInput { fatalError() }
-    func chatLocationOutgoingReadState(for location: ChatLocation, contextHolder: Atomic<ChatLocationContextHolder?>) -> Signal<MessageId?, NoError> { .single(nil) }
+    func chatLocationOutgoingReadState(for location: ChatLocation, contextHolder: Atomic<ChatLocationContextHolder?>) -> Signal<EngineMessage.Id?, NoError> { .single(nil) }
     func chatLocationUnreadCount(for location: ChatLocation, contextHolder: Atomic<ChatLocationContextHolder?>) -> Signal<Int, NoError> { .single(0) }
-    func applyMaxReadIndex(for location: ChatLocation, contextHolder: Atomic<ChatLocationContextHolder?>, messageIndex: MessageIndex) {}
-    func addRecentlyUsedPeer(peerId: PeerId) {}; func currencyContext(_ currency: CurrencyAmount.Currency) -> StarsContext { fatalError() }; func isLite(_ key: LiteModeKey) -> Bool { false }
+    func applyMaxReadIndex(for location: ChatLocation, contextHolder: Atomic<ChatLocationContextHolder?>, messageIndex: EngineMessage.Index) {}
+    func addRecentlyUsedPeer(peerId: EnginePeer.Id) {}; func currencyContext(_ currency: CurrencyAmount.Currency) -> StarsContext { fatalError() }; func isLite(_ key: LiteModeKey) -> Bool { false }
     func beginNewAuth(testingEnvironment: Bool) {}; func switchToAccount(id: AccountRecordId, action: LaunchNavigation?) {}; func updateStatusBarImage(_ image: LoomPixelImage?, isTemplate: Bool) {}
     func endCurrentCall() -> Signal<Bool, NoError> { .single(true) }; func endGroupCall(terminate: Bool) -> Signal<Bool, NoError> { .single(true) }
 }

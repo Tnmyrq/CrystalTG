@@ -1,12 +1,12 @@
 import InstantPageCore; import LoomCore; import Colors; import Foundation; import LoomUI
 import PlatformServices
-import Postbox
+import TelegramCore
 import SwiftMath
 #if canImport(MacPixels)
 import MacPixels
 #endif
 
-protocol InstantPageStoredFormula: Media, InstantPageFormula {
+protocol InstantPageStoredFormula: EngineCustomMedia, InstantPageFormula {
     func attachment(fontSize: CGFloat, textColor: PlatformColor) -> InstantPageMathAttachment?
 }
 
@@ -20,12 +20,6 @@ public struct InstantPageMathRenderResult {
     public let size: CGSize
     public let ascent: CGFloat
     public let descent: CGFloat
-    public init(image: LoomImage, size: CGSize, ascent: CGFloat, descent: CGFloat) {
-        self.image = image
-        self.size = size
-        self.ascent = ascent
-        self.descent = descent
-    }
 }
 
 public final class InstantPageMathAttachment {

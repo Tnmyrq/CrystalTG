@@ -12,7 +12,7 @@ let albumTargets: [Target] = [
 let messageRules: [Target.Dependency] = [
     "SharedCore", "TelegramContext", "TelegramLinks",
     .product(name: "ChatPermissions", package: "ChatModeTypes"), .product(name: "MessageTypes", package: "ChatModeTypes"),
-    .product(name: "LoomCore", package: "Loom"), .product(name: "TextDetection", package: "LoomTelegramAPI"),
+    .product(name: "LoomCore", package: "Loom"), .product(name: "TextDetection", package: "LoomTelegramAPI"), .product(name: "TelegramRust", package: "TelegramRust"),
 ]
 
 #if os(macOS)
@@ -64,7 +64,7 @@ package = Package(
     ]
 )
 } else {
-package = Package(name: "ChatCore", products: [.library(name: "AlbumGeometry", targets: ["AlbumGeometry"])], dependencies: [.package(path: "../PlatformServices"), .package(name: "TelegramRust", path: "../TelegramRust")], targets: albumTargets + [
+package = Package(name: "ChatCore", products: [.library(name: "AlbumGeometry", targets: ["AlbumGeometry"])], dependencies: [.package(path: "../PlatformServices"), .package(path: "../TelegramRust")], targets: albumTargets + [
     .target(name: "HistoryPointer", dependencies: ["PlatformServices"]), .testTarget(name: "HistoryPointerTests", dependencies: ["HistoryPointer", "PlatformServices"]),
 ])
 }

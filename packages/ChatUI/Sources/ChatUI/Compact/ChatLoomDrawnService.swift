@@ -3,7 +3,6 @@ import ChatCore
 import InlineStickerLayer
 import LoomCore
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -339,12 +338,12 @@ final class ChatLoomDrawnServiceAssets: LoomLayeredImageSource {
 
     func animatedTemplate(_ id: Int64) -> Bool? { animatedTopics.value(forKey: id) }
 
-    static func topic(_ row: HostedRowItem?) -> (id: Int64, info: Message.AssociatedThreadInfo)? {
+    static func topic(_ row: HostedRowItem?) -> (id: Int64, info: EngineRawMessage.AssociatedThreadInfo)? {
         guard let row = row as? ChatLoomHistoryTopicItem, case let .topicSeparator(_, .topic(id, info), _, _) = row.entry else { return nil }
         return (id, info)
     }
 
-    private static func avatar(_ row: HostedRowItem?) -> (Peer, Account, LoomFont)? {
+    private static func avatar(_ row: HostedRowItem?) -> (EngineRawPeer, Account, LoomFont)? {
         if let row = row as? ChatLoomHistoryTopicItem, let context = row.context,
            case let .topicSeparator(_, .peer(peer), _, _) = row.entry {
             return (peer._asPeer(), context.account, .avatar(10))
@@ -377,15 +376,11 @@ final class ChatLoomDrawnServiceAssets: LoomLayeredImageSource {
         return rowForKey(key)
     }
 
-    private static func applicationIcon(size: CGSize, scale: CGFloat) -> LoomPixelImage? {
-        return Platform.current.application.icon?.bitmap(pixelSize: CGSize(width: size.width * scale, height: size.height * scale))?.cgImage
-    }
-
     func owns(_ name: String) -> Bool { name == Self.applicationIconName || name.hasPrefix(Self.prefix) }
 
     func loadOwn(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
         if name == Self.applicationIconName {
-            update(Self.applicationIcon(size: size, scale: scale), false)
+            update(Platform.current.application.icon?.bitmap(pixelSize: CGSize(width: size.width * scale, height: size.height * scale))?.cgImage, false)
             return nil
         }
         let token = name.dropFirst(Self.prefix.count).split(separator: ":", maxSplits: 1)

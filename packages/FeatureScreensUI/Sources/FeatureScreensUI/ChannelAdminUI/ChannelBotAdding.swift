@@ -1,7 +1,5 @@
-import InputDataUI
 import LoomCore
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import TelegramEngineBackend
 import TelegramContext
@@ -13,11 +11,9 @@ public func stringForRight(right: TelegramChatAdminRightsFlags, isGroup: Bool, d
                   "restricted": .bool(defaultBannedRights?.flags.contains(.banAddMembers) == true)])
 }
 
-public func addBotAsMember(context: any AccountContextProtocol, peer: Peer, to group: Peer) -> Signal<Never, String> {
-    if group.isGroup {
-        return context.engine.peers.addGroupMember(peerId: group.id, memberId: peer.id)
-        |> mapError { _ in L.unscoped.unknownError } |> ignoreValues
-    }
-    return context.peerChannelMemberCategoriesContextsManager.addMembers(peerId: group.id, memberIds: [peer.id])
-    |> mapError { adminMessage(["error": .string($0.code)]) } |> ignoreValues
+public func addBotAsMember(context: any AccountContextProtocol, botId: EnginePeer.Id, to groupId: EnginePeer.Id) -> Signal<Never, String> {
+    let added: Signal<Never, AddChannelMemberError> = groupId.namespace == Namespaces.Peer.CloudGroup
+        ? context.engine.peers.addGroupMember(peerId: groupId, memberId: botId) |> mapError(\.channelError) |> ignoreValues
+        : context.peerChannelMemberCategoriesContextsManager.addMembers(peerId: groupId, memberIds: [botId]) |> ignoreValues
+    return added |> mapError { adminMessage(["error": .string($0.code)]) }
 }

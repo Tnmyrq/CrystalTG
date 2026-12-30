@@ -3,7 +3,6 @@ import Foundation
 import PlatformServices; import FoundationUtils
 import TelegramCore
 import SwiftSignalKit
-import Postbox
 import TelegramTheme
 import TelegramUtils
 import InAppSettings
@@ -23,7 +22,7 @@ enum ChatInputActionsShared {
         return keyboard.toggle != oldKeyboard.toggle || keyboard.shown != oldKeyboard.shown
     }
 
-    static func toggleMute(_ chatInteraction: ChatInteraction) { FastSettings.toggleChannelMessagesMuted(chatInteraction.peerId) }
+    static func toggleMute(_ chatInteraction: ChatInteraction) { FastSettings.toggleChannelMessagesMuted(chatInteraction.peerId, account: chatInteraction.context.peerId) }
 
     static func keyboardClosed(_ value: ChatPresentationInterfaceState) -> Bool {
         guard let keyboardMessage = value.keyboardButtonsMessage else { return false }
@@ -45,7 +44,7 @@ final class ChatInputActionsModel {
     }
     private struct Settings: LoomEncodableRecord {
         let assistant: Bool, language: Int, theme: Int?
-        let custom, hasSidebar, hasClosedKeyboard, canSetTimer, hasTimer, secretChat, emoji, keyboardClosed, muted: Bool, timerDuration: Int32?
+        let custom, hasSidebar, canSetTimer, hasTimer, secretChat, emoji, keyboardClosed, muted: Bool, timerDuration: Int32?
     }
     private struct Popover: LoomEncodableRecord {
         let above: CGFloat?, windowHeight: CGFloat, hover, custom, sidebar: Bool
@@ -56,6 +55,7 @@ final class ChatInputActionsModel {
     var onPlaceholderUpdate: (() -> Void)?
     private var document: ChatInputDocumentHost? { screen.documentHost }
     private var entertainmentPopover: LoomPopoverHandle?
+    private var pressedPopover: LoomPopoverHandle?
     private let hover = MetaDisposable()
     private var scrollGestureUntil: TimeInterval = 0
     private var inputMonitor: PlatformObservation?
@@ -109,7 +109,10 @@ final class ChatInputActionsModel {
         case "toggleSidebar":
             self.closeEntertainment()
             self.chatInteraction.toggleSidebar()
-        case "openEntertainment": self.showEntertainment()
+        case "openEntertainment":
+            if let open = pressedPopover, open.isActive { return open.close() }
+            self.showEntertainment()
+            pressedPopover = entertainmentPopover
         case "setKeyboardClosed": ChatInputActionsShared.setKeyboardClosed(payload["closed"] == .bool(true), self.chatInteraction)
         case "toggleMute":
             ChatInputActionsShared.toggleMute(self.chatInteraction)
@@ -171,10 +174,10 @@ final class ChatInputActionsModel {
         return Settings(
             assistant: chatInteraction.mode.customChatContents?.kind.isAIAssistant == true, language: ObjectIdentifier(appCurrentLanguage).hashValue,
             theme: screen.theme?.identity, custom: chatInteraction.mode.customChatContents != nil, hasSidebar: chatInteraction.context.bindings.panes?.offersEmoji == true,
-            hasClosedKeyboard: presentation.interfaceState.messageActionsState.closedButtonKeyboardMessageId != nil, canSetTimer: chatInteraction.hasSetDestructiveTimer,
+            canSetTimer: chatInteraction.hasSetDestructiveTimer,
             hasTimer: presentation.messageSecretTimeout != nil, secretChat: chatInteraction.peerId.namespace == Namespaces.Peer.SecretChat,
             emoji: presentation.isEmojiSection || presentation.state == .editing, keyboardClosed: ChatInputActionsShared.keyboardClosed(presentation),
-            muted: FastSettings.isChannelMessagesMuted(chatInteraction.peerId), timerDuration: presentation.messageSecretTimeout?.timeout?.effectiveValue
+            muted: FastSettings.isChannelMessagesMuted(chatInteraction.peerId, account: chatInteraction.context.peerId), timerDuration: presentation.messageSecretTimeout?.timeout?.effectiveValue
         ).loomValue
     }
 
@@ -192,7 +195,7 @@ final class ChatInputActionsModel {
 
     func showTimerMenu(_ items: [LoomMenuItem], anchor: InteractionContentAnchor.Region?, fromPress: Bool, pick: @escaping (Value) -> Void) {
         guard !items.isEmpty, let view = screen.menuView,
-              let event = screen.menuEvent ?? (fromPress ? screen.pressEvent(rect: anchor?.rect ?? view.bounds, acceptsClick: view.runtime.isHandlingDirectInput) : Platform.current.input.currentEvent),
+              let event = screen.menuEvent ?? (fromPress ? screen.pressEvent(rect: anchor?.rect ?? view.bounds, acceptsClick: view.isHandlingDirectInput) : Platform.current.input.currentEvent),
               let context = (chatInteraction.context as? LoomUIContextProviding)?.loomUI.context else { return }
         let options = LoomMenuOptions(event: event, anchor: anchor?.view ?? view)
         view.withMenu(options) {

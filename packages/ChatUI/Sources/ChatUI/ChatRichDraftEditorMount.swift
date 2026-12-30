@@ -10,7 +10,6 @@ import Localization
 import LoomCore
 import PlatformServices
 import LoomUI
-import Postbox
 import RichTextEditorCore
 import RichTextEditorViews
 import TelegramCore
@@ -23,18 +22,18 @@ final class ChatRichDraftEditorMount: ChatInputRichDraftPreview {
     private let editor = RichTextEditorView(frame: .zero)
     private var presentationTheme = theme
     private weak var chatInteraction: ChatInteraction?
-    private var mediaCache: [String: Media] = [:]
+    private var mediaCache: [String: EngineMedia] = [:]
     private var configured = false
     private var publishedViewport: Value = .null
 
-    var maxContentHeight: CGFloat = ChatRichDraftPreviewDefaults.maximumHeight
+    var maxContentHeight: () -> CGFloat = { 180 }
     var onSend: (() -> Void)?
     var onEditorHeightChange: (() -> Void)?
     var onEditorContentChange: (() -> Void)?
 
     var editorResponder: AnyObject? { editor.inputResponder }
     var isInlineEditing: Bool { true }
-    var richDraftVInset: CGFloat { CGFloat(screen.view.runtime.value(of: "verticalInset")?.asDouble ?? 0) }
+    var richDraftVInset: CGFloat { CGFloat(screen.view.value(of: "verticalInset")?.asDouble ?? 0) }
 
     init?() {
         let control = LoomHostedControl(editor.view)
@@ -49,8 +48,8 @@ final class ChatRichDraftEditorMount: ChatInputRichDraftPreview {
     }
 
     func currentOutgoing() -> [RichTextOutgoingBlock]? { editor.canvas.outgoingBlocks() }
-    func currentMedia() -> [String: Media] { mediaCache }
-    func reseedEditorOnNextUpdate() { _ = screen.view.runtime.handle("requestReseed", []) }
+    func currentMedia() -> [String: EngineMedia] { mediaCache }
+    func reseedEditorOnNextUpdate() { _ = screen.view.dispatch("requestReseed", []) }
     func undoInline() { editor.canvas.undoManager?.undo() }
     func redoInline() { editor.canvas.undoManager?.redo() }
 
@@ -63,14 +62,13 @@ final class ChatRichDraftEditorMount: ChatInputRichDraftPreview {
             configure()
         }
         editor.canvas.editorAppearance = presentationTheme.colors.richTextEditorAppearance
-        let runtime = screen.view.runtime
-        if runtime.handle("prepareSeed", [.double(width), .double(editor.view.frame.height)]),
-           let size = runtime.value(of: "seedSize")?.asList,
+        if screen.view.dispatch("prepareSeed", [.double(width), .double(editor.view.frame.height)]),
+           let size = screen.view.value(of: "seedSize")?.asList,
            size.count == 2, let width = size[0].asDouble, let height = size[1].asDouble {
             editor.view.setFrameSize(NSSize(width: width, height: height))
         }
         let focused = screen.view.hostWindow?.hasFocus(in: editor.view) == true
-        if runtime.handle("receiveDraft", [.bool(focused)]), let seed = runtime.value(of: "seed")?.asString, seed != "keep" {
+        if screen.view.dispatch("receiveDraft", [.bool(focused)]), let seed = screen.view.value(of: "seed")?.asString, seed != "keep" {
             let (blocks, media) = richTextOutgoing(from: instantPage)
             mediaCache = media
             editor.setOutgoingBlocks(blocks)
@@ -81,9 +79,8 @@ final class ChatRichDraftEditorMount: ChatInputRichDraftPreview {
     }
 
     func relayout(width: CGFloat) -> CGFloat {
-        let runtime = screen.view.runtime
-        guard runtime.handle("layoutDraft", [.double(width), .double(editor.contentHeight), .double(maxContentHeight)]),
-              let viewport = runtime.value(of: "viewport"),
+        guard screen.view.dispatch("layoutDraft", [.double(width), .double(editor.contentHeight), .double(maxContentHeight())]),
+              let viewport = screen.view.value(of: "viewport"),
               case let .record(metrics) = viewport else { return 0 }
         if viewport != publishedViewport {
             publishedViewport = viewport
@@ -102,6 +99,10 @@ final class ChatRichDraftEditorMount: ChatInputRichDraftPreview {
             defer { presentation.end() }
             self?.chatInteraction?.excludeRichTextDraftAnalytics()
             paste()
+        }
+        editor.canvas.hostPasteFallback = { [weak self] in
+            guard let chat = self?.chatInteraction else { return }
+            _ = InputPasteboardParser.proccess(pasteboard: Platform.current.pasteboard, chatInteraction: chat, window: chat.interactionContext.window)
         }
         editor.canvas.onReturnKey = { [weak self] in
             guard let self, let event = Platform.current.input.currentEvent, FastSettings.checkSendingAbility(for: event) else { return false }
@@ -124,10 +125,10 @@ final class ChatRichDraftEditorMount: ChatInputRichDraftPreview {
         if let interaction = chatInteraction {
             let context = interaction.interactionContext
             RichTextEditorCoordinator.installMediaTiles(on: editor, context: context, allowsBlank: false, media: { [weak self] in
-                self?.mediaCache[$0]
+                self?.mediaCache[$0]?._asMedia()
             })
             editor.registerMediaGroupSliderProvider { [weak self] mediaIDs, _, width, _ in
-                RichTextEditorCoordinator.makeSliderView(mediaIDs: mediaIDs, width: width, media: { self?.mediaCache[$0] }, context: context)
+                RichTextEditorCoordinator.makeSliderView(mediaIDs: mediaIDs, width: width, media: { self?.mediaCache[$0]?._asMedia() }, context: context)
             }
         }
 

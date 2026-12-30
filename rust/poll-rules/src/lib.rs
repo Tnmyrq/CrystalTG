@@ -2,7 +2,7 @@
 
 mod percent;
 
-pub use percent::nice_percent;
+pub use percent::{nice_percent, nice_percent_i64};
 use std::collections::{HashMap, HashSet};
 
 pub struct Voter<'a> {
@@ -174,7 +174,10 @@ impl<'a> Rules<'a> {
 
     pub fn is_button_enabled(&self) -> bool {
         !self.vote.is_pending
-            && (!self.poll.is_multiple || self.has_selected() || self.answers.iter().any(|answer| answer.is_picked))
+            && (self.poll.is_closed
+                || !self.poll.is_multiple
+                || self.has_selected()
+                || self.answers.iter().any(|answer| answer.is_picked))
     }
 
     pub fn button(&self) -> Tap<'a> {

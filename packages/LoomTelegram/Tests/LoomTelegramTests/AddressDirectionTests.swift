@@ -5,12 +5,12 @@ import XCTest
 import LoomTelegram
 
 final class AddressDirectionTests: XCTestCase {
-    private func root(_ source: String, rightToLeft: Bool) throws -> LoomRuntime {
-        let runtime = LoomRuntime(document: try LoomCompiler.compile("ZStack(alignment: .topLeading) { \(source) }", prelude: LoomPrelude.telegram))
+    private func root(_ source: String, rightToLeft: Bool) throws -> LoomRustSession {
+        let runtime = LoomRustSession(document: try LoomCompiler.compile("ZStack(alignment: .topLeading) { \(source) }", prelude: LoomPrelude.telegram))
         _ = runtime.flush()
-        let engine = LayoutEngine(measurer: FixedMeasurer())
+        let engine = FixedMeasurer()
         engine.rightToLeft = rightToLeft
-        engine.layout(runtime.root, in: CGSize(width: 400, height: 400))
+        engine.layout(runtime, in: CGSize(width: 400, height: 400))
         XCTAssertEqual(runtime.root.rightToLeft, rightToLeft)
         return runtime
     }

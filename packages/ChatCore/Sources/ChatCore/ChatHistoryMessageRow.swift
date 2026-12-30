@@ -1,18 +1,18 @@
 import Foundation
-import Postbox
+import TelegramCore
 import HostedRows; import LoomUI
 import ChatHistoryModel
 import TelegramTheme
 import TelegramContext
 
 public protocol ChatHistoryMessageRow: ChatHistoryEntryRow {
-    var peer: Peer? { get }
+    var peer: EngineRawPeer? { get }
     var chatInteraction: ChatInteraction { get }
     var entry: ChatHistoryEntry { get }
-    var message: Message? { get }
-    var messages: [Message] { get }
-    var firstMessage: Message? { get }
-    var lastMessage: Message? { get }
+    var message: EngineRawMessage? { get }
+    var messages: [EngineRawMessage] { get }
+    var firstMessage: EngineRawMessage? { get }
+    var lastMessage: EngineRawMessage? { get }
     var isIncoming: Bool { get }
     var renderType: ChatItemRenderType { get }
     var itemType: ChatItemType { get }
@@ -32,13 +32,16 @@ public protocol ChatHistoryMessageRow: ChatHistoryEntryRow {
 }
 
 public extension ChatHistoryMessageRow {
-    var peer: Peer? { chatInteraction.peer }
-    var message: Message? { firstMessage }
-    var lastMessage: Message? { firstMessage }
-    var messages: [Message] { firstMessage.map { [$0] } ?? [] }
+    var peer: EngineRawPeer? { chatInteraction.peer }
+    var message: EngineRawMessage? { firstMessage }
+    var lastMessage: EngineRawMessage? { firstMessage }
+    var messages: [EngineRawMessage] { firstMessage.map { [$0] } ?? [] }
     var context: any AccountContextProtocol { chatInteraction.interactionContext }
     var renderType: ChatItemRenderType { entry.renderType }
     var isBubbled: Bool { renderType == .bubble }
+    var hasBubble: Bool { false }
+    var isSharable: Bool { false }
+    var canHasFloatingPhoto: Bool { false }
     var isSelectedMessage: Bool { !messages.isEmpty && messages.allSatisfy { chatInteraction.presentation.isSelectedMessageId($0.id) } }
     var compactReply: ChatCompactReply? { nil }
     var historyEffectContentSize: CGSize { .zero }

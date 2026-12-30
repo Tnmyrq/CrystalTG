@@ -104,7 +104,7 @@ public final class ScreenSections {
         guard let document = try? LoomScreenSource.bundled(id: "ui.section-lifecycle", bundle: .module).bundledDocument() else { preconditionFailure("Missing section lifecycle") }
         return document
     }()
-    private let plan = LoomRuntime(document: ScreenSections.document, trust: .app)
+    private let plan = LoomRule(document: ScreenSections.document, trust: .app)
     private let readiness = MetaDisposable()
     private let reuse: Bool
     private var insets = NSEdgeInsets()
@@ -149,7 +149,7 @@ public final class ScreenSections {
     }
 
     private func run(_ handler: String, _ args: [Value], _ items: [LoomScreenHost] = []) {
-        guard plan.handle(handler, args), case let .record(result)? = plan.value(of: "plan") else { return }
+        guard case let .record(result)? = plan.run(handler, args, reading: "plan") else { return }
         for case let .record(step) in result["steps"]?.asList ?? [] {
             guard let i = step["page"]?.asInt else { continue }
             let animated = step["animated"]?.isTruthy == true
@@ -190,12 +190,12 @@ public final class ScreenSections {
         }
     }
 
-    public func appear(_ animated: Bool, on page: LoomScreenHost?) {
+    public func appear(_ animated: Bool, on page: LoomScreenHost?, onTab: ((Bool, Int) -> Void)? = nil) {
         send("visible", nil, animated)
         window = pager.view.window as? HandlerWindow
         window?.set(.Tab, nil, with: pager.view, priority: .high) { [weak self, weak page] event in
-            guard let self, let window, LoomModals.recordsKey(event, for: pager.view), !window.hasTextResponder || page.map({ window.hasFocus(in: $0.view) }) == true else { return .rejected }
-            send("tab", nil, true); return .invoked
+            guard let self, let window, LoomModals.recordsKey(event, for: pager.view), page.map({ window.hasFocus(in: $0.view) }) == true || !window.hasTextResponder && window.contentHost.map(window.hasFocus(in:)) != true else { return .rejected }
+            onTab?(event.modifiers.intersection([.shift, .control, .option, .command]) == .shift, pager.selectedIndex) ?? send("tab", nil, true); return .invoked
         }
         window?.set(.scroll, with: pager.view, priority: .modal) { [weak pager] in pager?.handleScrollEvent($0) == true ? .invoked : .rejected }
     }
@@ -215,10 +215,12 @@ extension LoomScreenController {
     private var sectionsValue: Value? { sectionsSlot.flatMap(slotValue) }
     private var sectionsSpec: LoomSectionsSpec? { LoomSectionsSpec.parse(sectionsValue) }
     var hostsSections: Bool { sectionsSlot != nil && (!sectionControllers.isEmpty || sectionControllerProvider != nil) }
-    var contentSectionsBar: LoomSectionsBar? { sectionsBar?.contentHeight == nil ? nil : sectionsBar }
+    var contentSectionsBar: LoomSectionsBar? { contentBarFrame(.zero) == nil ? nil : sectionsBar }
+    var sizingTab: LoomScreenController? { sectionControllerProvider == nil ? sections?.selected as? LoomScreenController : nil }
 
-    private func contentBarFrame(_ size: NSSize) -> NSRect? {
-        contentSectionsBar?.contentHeight.map { NSRect(x: 0, y: containerContentInsets.top, width: size.width, height: $0) }
+    func contentBarFrame(_ size: NSSize) -> NSRect? {
+        if let bar = sectionsBar, bar.content == nil { return navigationController?.hidesBarChrome(of: self) == true ? NSRect(x: 0, y: contentTopInset, width: size.width, height: bar.view.frame.height) : nil }
+        return sectionsBar?.contentHeight.map { NSRect(x: 0, y: containerContentInsets.top, width: size.width, height: $0) }
     }
 
     func sectionsSearchBandFrame(_ size: NSSize) -> NSRect? { contentBarFrame(size).flatMap { contentSectionsBar?.content?.searchBandFrame($0) } }
@@ -235,7 +237,8 @@ extension LoomScreenController {
         return contentSectionsBar?.content?.contentFrame(frame) ?? frame
     }
 
-    func layoutContentSectionsBar(_ size: NSSize) {
+    func layoutSections(_ size: NSSize) {
+        sections?.pager.view.frame = sectionsFrame(size)
         if let bar = contentSectionsBar, let frame = contentBarFrame(size), bar.view.frame != frame { bar.view.frame = frame }
     }
 
@@ -260,6 +263,7 @@ extension LoomScreenController {
         }
         state.ids = spec.ids
         sections = state
+        for case let page as LoomScreenController in items where contentSectionsBar != nil && sizingTab != nil { (page.isEmbeddedPage, page.onContentHeight) = (true, { [weak self] _ in self.map { $0.onContentHeight?($0.listHeight) } }) }
         state.updateInsets(sectionsContainerInsets)
         let container = state.pager
         container.view.update(context: environment.context)
@@ -268,7 +272,7 @@ extension LoomScreenController {
         container.view.autoresizingMask = [.width, .height]
         view.addSubview(container.view, positioned: .above, relativeTo: loomView)
         if let bar = contentSectionsBar {
-            layoutContentSectionsBar(view.bounds.size)
+            layoutSections(view.bounds.size)
             view.addSubview(bar.view, positioned: .above, relativeTo: container.view)
             bar.content?.attach(sections: container.view)
         }
@@ -296,7 +300,7 @@ extension LoomScreenController {
             bar.set(label: spec.label.map(localize))
         }
         sectionsBar = bar
-        return bar.contentHeight == nil ? bar.view : nil
+        return contentSectionsBar == nil ? bar.view : nil
     }
 
     func syncSections() {
@@ -354,8 +358,8 @@ extension LoomScreenController {
 
     private func writeSection(_ index: Int) {
         sections?.requested = index
-        guard let slot = sectionsSlot, let view = loomView, case let .record(current)? = view.runtime.value(of: slot), current["selected"]?.asInt != index else { return }
-        view.runtime.set(slot, LoomSectionsSpec.selecting(index, in: .record(current)))
+        guard let slot = sectionsSlot, let view = loomView, case let .record(current)? = view.value(of: slot), current["selected"]?.asInt != index else { return }
+        view.set(slot, LoomSectionsSpec.selecting(index, in: .record(current)))
         handle("section", [.int(index)])
     }
 

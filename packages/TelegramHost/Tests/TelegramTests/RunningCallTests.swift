@@ -21,14 +21,9 @@ final class RunningCallTests: AccountPageTestCase {
 
     func testACallAndThePlayerStayWhenTheAccountChanges() throws {
         guard ProcessInfo.processInfo.environment["TELEGRAM_TEST_ALONE"] != nil else { return try runAlone("testACallAndThePlayerStayWhenTheAccountChanges") }
-        let usual = Platform.current, presenter = LoomPresentedWindow.presenter, folder = FileManager.default.temporaryDirectory.appendingPathComponent("telegram-" + UUID().uuidString)
-        defer {
-            Platform.install(usual)
-            LoomPresentedWindow.presenter = presenter
-            try? FileManager.default.removeItem(at: folder)
-        }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        Platform.install(Platform.headless(capturePermissions: HeadlessCapturePermissions(statuses: [.audio: .granted])))
+        let presenter = LoomPresentedWindow.presenter, folder = try newFolder()
+        defer { LoomPresentedWindow.presenter = presenter }
+        install(Platform.headless(capturePermissions: HeadlessCapturePermissions(statuses: [.audio: .granted])))
         LoomPictureBackends.current = BlankInkBackend()
         let start = try TelegramStart(folder: folder.appendingPathComponent("root"), size: TelegramStart.size, warn: { _ in })
         Self.start = start
@@ -37,13 +32,22 @@ final class RunningCallTests: AccountPageTestCase {
         let context = try XCTUnwrap(StartContext.current), shared = context.sharedContext, first = context.account.id
         LoomPresentedWindow.presenter = windows
 
+        let sound = APSingleWrapper(resource: LocalFileMediaResource(fileId: 9_002), name: "Sound", performer: nil, duration: 1, id: "sound")
+        let music = APSingleResourceController(context: context, wrapper: sound, streamable: false)
+        music.show()
+        music.start()
+        XCTAssertTrue(Self.wait { shared.getAudioPlayer()?.state.status == .playing })
+        (Platform.current.captureDevices as? HeadlessCaptureDevices)?.microphones = [HeadlessMicrophoneInput(uniqueID: "microphone")]
         let starting = ChatNavigationHooks.startPhoneCall(context, AccountMediaTests.friend, false)
         defer { starting.dispose() }
         XCTAssertTrue(Self.wait { shared.hasActiveCall && shown.count == 1 && hasBar })
         let call = try XCTUnwrap(shared.getCrossAccountCallSession())
-        let sound = APSingleWrapper(resource: LocalFileMediaResource(fileId: 9_002), name: "Sound", performer: nil, duration: 1, id: "sound")
-        APSingleResourceController(context: context, wrapper: sound, streamable: false).show()
         XCTAssertTrue(hasPlayer)
+        XCTAssertEqual(shared.getAudioPlayer()?.state.status, .paused)
+        shared.removeCall(call)
+        XCTAssertTrue(Self.wait { shared.getAudioPlayer()?.state.status == .playing })
+        shared.showCall(with: call)
+        XCTAssertTrue(Self.wait { shared.getAudioPlayer()?.state.status == .paused && hasBar })
 
         shared.beginNewAuth(testingEnvironment: true)
         let second = try XCTUnwrap(value(shared.openAccounts.signIns) { $0 != nil } ?? nil).account

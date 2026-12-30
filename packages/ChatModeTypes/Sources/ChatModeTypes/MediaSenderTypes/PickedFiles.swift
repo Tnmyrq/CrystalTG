@@ -1,29 +1,63 @@
 import Foundation
 import Localization
+import SwiftSignalKit
+import TelegramRust
 
-public func readableFiles(_ urls: [URL], refused: @escaping (String) -> Void) -> [URL] {
-    let readable = urls.filter { url in
-        let path = url.resolvingSymlinksInPath().path, type = (try? FileManager.default.attributesOfItem(atPath: path))?[.type] as? FileAttributeType
-        return (type == .typeRegular || type == .typeDirectory) && FileManager.default.isReadableFile(atPath: path)
-    }
-    let names = urls.filter { !readable.contains($0) }.map(\.lastPathComponent)
-    if !names.isEmpty { let text = translate(key: "AIAssistant.ChatContents.CouldNotReadFile", [names.prefix(3).joined(separator: ", ") + (names.count > 3 ? ", …" : "")]); DispatchQueue.main.async { refused(text) } }
-    return readable
+public struct PickedFile: Equatable {
+    public let url: URL, size: Int64, isFolder: Bool
+    public var isEmpty: Bool { size == 0 && !isFolder }
+    public init(url: URL, size: Int64, isFolder: Bool) { (self.url, self.size, self.isFolder) = (url, size, isFolder) }
 }
 
-public func pickedFiles(_ urls: [URL], movedInto temporary: URL = FileManager.default.temporaryDirectory, refused: @escaping (String) -> Void = { _ in }) -> [URL] {
-    let manager = FileManager.default
-    return readableFiles(urls, refused: refused).compactMap { url -> URL? in
-        guard url.path.contains("/T/TemporaryItems/") else { return url }
-        let folder = temporary.appendingPathComponent(UUID().uuidString)
-        let file = folder.appendingPathComponent(url.lastPathComponent)
-        do {
-            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-            try manager.moveItem(at: url, to: file)
-            return file
-        } catch {
-            try? manager.removeItem(at: folder)
-            return nil
-        }
+public enum FileChecks {
+    public static var look: (URL) -> PickedFile? = { url in
+        let path = Array(url.path.utf8)
+        var answer = [UInt8](repeating: 0, count: 9)
+        guard telegram_file_check(0, path, path.count, &answer, answer.count) == TELEGRAM_RUST_DONE else { return nil }
+        return PickedFile(url: url, size: Int64(clamping: answer[1...].reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) }), isFolder: answer[0] == 1)
     }
+
+    fileprivate static let checks: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        return queue
+    }()
+}
+
+public func pickedFiles(_ urls: [URL], temporaryDropRoot: URL? = nil) -> Signal<[PickedFile?], NoError> {
+    Signal { subscriber in
+        let work = BlockOperation()
+        work.addExecutionBlock { [weak work] in
+            var files: [PickedFile?] = []
+            for url in urls {
+                guard work?.isCancelled == false else { return }
+                files.append(FileChecks.look(url).flatMap { moved($0, in: temporaryDropRoot) })
+            }
+            guard work?.isCancelled == false else { return }
+            subscriber.putNext(files)
+            subscriber.putCompletion()
+        }
+        FileChecks.checks.addOperation(work)
+        return ActionDisposable { work.cancel() }
+    }
+}
+
+public func refusedFilesTexts(_ refused: [(url: URL, file: PickedFile?)]) -> [String] {
+    [("AIAssistant.ChatContents.CouldNotReadFile", false), ("Chat.Send.EmptyFile", true)].compactMap { key, isEmpty in
+        let names = refused.filter { ($0.file?.isEmpty == true) == isEmpty }.map(\.url.lastPathComponent)
+        return names.isEmpty ? nil : translate(key: key, [names.prefix(3).joined(separator: ", ") + (names.count > 3 ? ", …" : "")])
+    }
+}
+
+private func moved(_ picked: PickedFile, in temporary: URL?) -> PickedFile? {
+    guard !picked.isEmpty, let temporary, picked.url.path.contains("/TemporaryItems/") else { return picked }
+    let items = temporary.resolvingSymlinksInPath().appendingPathComponent("TemporaryItems", isDirectory: true)
+    guard picked.url.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents.starts(with: items.pathComponents) else { return picked }
+    let folder = temporary.appendingPathComponent(UUID().uuidString), file = folder.appendingPathComponent(picked.url.lastPathComponent)
+    guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)) != nil else { return nil }
+    if (try? FileManager.default.moveItem(at: picked.url, to: file)) != nil {
+        return PickedFile(url: file, size: picked.size, isFolder: picked.isFolder)
+    }
+    try? FileManager.default.removeItem(at: folder)
+    return nil
 }

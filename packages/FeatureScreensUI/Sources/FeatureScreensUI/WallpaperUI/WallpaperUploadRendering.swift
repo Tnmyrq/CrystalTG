@@ -49,8 +49,8 @@ enum WallpaperUploadRendering {
             }
             func save(_ image: LoomPixelImage, size: CGSize) -> Disposable {
                 putToTemp(image: image, compress: false).start(next: { path in
-                    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return subscriber.putCompletion() }
-                    let images = storeWallpaper(account.postbox, data, size: size, thumbnail: prepareWallpaperThumbnail(image, size: image.backingSize))
+                    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return }
+                    let images = storeWallpaper(account, data, size: size, thumbnail: prepareWallpaperThumbnail(image, size: image.backingSize))
                     if case let .file(slug, file, settings, _, _) = wallpaper, let resource = images.last?.resource {
                         var attributes = file.attributes
                         if let i = attributes.firstIndex(where: { if case .ImageSize = $0 { true } else { false } }) {
@@ -59,8 +59,7 @@ enum WallpaperUploadRendering {
                         let updated = file.withUpdatedPreviewRepresentations(images).withUpdatedResource(resource).withUpdatedAttributes(attributes)
                         subscriber.putNext(.file(slug: slug, file: updated, settings: settings, isPattern: false, gift: nil))
                     } else { subscriber.putNext(.image(images, settings: wallpaper.settings)) }
-                    subscriber.putCompletion()
-                })
+                }, completed: subscriber.putCompletion)
             }
             let source: LoomPixelImage?, dimensions: CGSize, size: CGSize
             switch wallpaper {

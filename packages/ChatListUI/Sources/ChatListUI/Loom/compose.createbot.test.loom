@@ -131,7 +131,7 @@ test "a late refusal names the submitted username and leaves both fields ready f
     expectCall("ui.info", args: ["@weather_helperbot\n\nThis username is already taken."], count: 1)
     expectCall("ui.done", count: 0)
     expect(!button.loading && canCreate())
-    type("bot_username", "s")
+    handle("input", args: ["bot_username", "weather_helpe"])
     type("bot_name", " News")
     expect(username.available && hasDraft())
     handle("primary")
@@ -191,6 +191,9 @@ test "a refusal cannot appear over the page behind Create Bot" {
     expectCall("peers.createBot", count: 1)
     expectCall("ui.info", count: 0)
     expectCall("ui.done", count: 0)
+    handle("willAppear")
+    handle("primary")
+    expectCall("peers.createBot", count: 2)
 }
 
 test "Configured endings are normalized and the longest typed ending wins" {
@@ -216,7 +219,39 @@ test "a name of a new bot counts as unsaved until it is put back" {
     set(botUsername: "weather")
     expect(hasDraft())
     set(submitting: true)
+    expect(hasDraft())
+}
+
+test "a new bot stays unsaved until it is created" {
+    scenario("slow")
+    set(suggested: ["", ""])
+    handle("appear")
+    handle("primary")
+    handle("willDisappear")
+    expect(button.loading && hasDraft())
+    advance(499)
+    expect(hasDraft())
+    advance(1)
+    expectCall("peers.createBot", count: 1)
+    expectCall("ui.done", count: 0)
     expect(!hasDraft())
+}
+
+test "the cross asks before a changed name of a new bot is dropped" {
+    handle("appear")
+    set(botName: botName + " Weather")
+    tap("dismiss")
+    expectCall("ui.confirm", count: 1)
+    expectCall("ui.done", count: 0)
+    handle("discarded")
+    expectCall("ui.done", count: 1)
+}
+
+test "the cross closes a new bot that wasn't changed at once" {
+    handle("appear")
+    tap("dismiss")
+    expectCall("ui.confirm", count: 0)
+    expectCall("ui.done", count: 1)
 }
 
 test "Only locally valid and eligible names are checked" {

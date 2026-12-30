@@ -29,17 +29,12 @@ final class HostedGlassTests: XCTestCase {
         return try mountTestView(testView(source, 300, 200, context: context), windows: &windows)
     }
 
-    private func element(_ view: LoomView, id: String) -> Element? { view.element(id: id) }
     private func slot(_ view: LoomView, _ id: String) throws -> LoomHostedGlassSlot {
-        try XCTUnwrap((element(view, id: id)?.renderObject as? LoomLayer)?.surface?.hostedGlass)
+        try XCTUnwrap(view.glassLayer(id: id)?.surface?.hostedGlass)
     }
-    private func event(_ view: LoomView, _ type: NSEvent.EventType, _ p: CGPoint) -> NSEvent {
-        NSEvent.mouseEvent(with: type, location: view.convert(p, to: nil), modifierFlags: [], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-    }
-
     func testPlacementClippingPinningHitTestingAndSpecs() throws {
         let view = try makeView("VStack { ZStack { Text(\"Hi\") }.frame(width: 120, height: 40).glass(radius: 999).id(\"g\") }")
-        let layer = try XCTUnwrap(element(view, id: "g")?.renderObject as? LoomLayer), sl = try slot(view, "g")
+        let layer = try XCTUnwrap(view.glassLayer(id: "g")), sl = try slot(view, "g")
         XCTAssertNil(layer.surface?.glass)
         let host = try XCTUnwrap(made[0].view.superview)
         XCTAssertTrue(host.superview === view && host.layer === sl.layer && layer.sublayers?.first === sl.layer)
@@ -55,7 +50,7 @@ final class HostedGlassTests: XCTestCase {
         XCTAssertTrue(sl.layer?.superlayer === layer && other.superview === view)
 
         let clipped = try makeView("VStack { ZStack { Text(\"Hi\") }.frame(width: 154, height: 40).glass(radius: 20, clip: true).id(\"c\") ImageButton(image: \"x\", width: 40, height: 40).glass(radius: 999).id(\"b\") }")
-        let cl = try XCTUnwrap(element(clipped, id: "c")?.renderObject as? LoomLayer), ch = try XCTUnwrap(cl.surface?.hostedGlass?.layer)
+        let cl = try XCTUnwrap(clipped.glassLayer(id: "c")), ch = try XCTUnwrap(cl.surface?.hostedGlass?.layer)
         XCTAssertTrue(ch.masksToBounds && ch.cornerRadius == 20 && !cl.masksToBounds)
         XCTAssertFalse(try XCTUnwrap(slot(clipped, "b").layer).masksToBounds)
 
@@ -76,9 +71,9 @@ final class HostedGlassTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(made.last?.specs.last?.tint?.components)[2], 0.3, accuracy: 0.000001)
 
         let noFac = try makeView("VStack { ZStack {}.frame(width: 120, height: 40).glass(radius: 999).id(\"g\") }", factory: false)
-        let nl = try XCTUnwrap(element(noFac, id: "g")?.renderObject as? LoomLayer)
+        let nl = try XCTUnwrap(noFac.glassLayer(id: "g"))
         XCTAssertTrue(nl.surface?.hostedGlass == nil && nl.surface?.glass != nil)
-        XCTAssertEqual(Renderer.glassTint(LoomGlassSpecPolicy(["tint": [0.25, 0.5, 0.75]], cornerRadius: 0, darkTheme: false, backgroundLightness: 1), theme: .light)?.components ?? [], [0.25, 0.5, 0.75, 1])
+        XCTAssertEqual(LoomPipelineHost.glassTint(LoomGlassSpecPolicy(["tint": [0.25, 0.5, 0.75]], cornerRadius: 0, darkTheme: false, backgroundLightness: 1), theme: .light)?.components ?? [], [0.25, 0.5, 0.75, 1])
 
         made = []
         let chrome = try makeView("VStack { ZStack {}.frame(width: 36, height: 36).glass(radius: 999, appearance: \"chrome\").id(\"g\") }")
@@ -107,16 +102,16 @@ final class HostedGlassTests: XCTestCase {
         XCTAssertEqual(sg.sizes.last, CGSize(width: 150, height: 40))
         XCTAssertTrue(sg.transitions.allSatisfy { $0 == nil })
 
-        let wasLazy = Renderer.lazyHostedGlass
-        Renderer.lazyHostedGlass = true
-        defer { Renderer.lazyHostedGlass = wasLazy }
+        let wasLazy = LoomHostedGlassSlot.lazyHostedGlass
+        LoomHostedGlassSlot.lazyHostedGlass = true
+        defer { LoomHostedGlassSlot.lazyHostedGlass = wasLazy }
         let lv = try makeView("ScrollView { List { for i in range(100) key i { ZStack {}.frame(width: 100, height: 30).glass(radius: 12).id(\"glass\\(i)\") } } }.frame(width: 200, height: 150).id(\"scroll\")")
         let sc = try XCTUnwrap(lv.element(id: "scroll"))
-        func hosted(_ i: Int) -> Bool { (lv.element(id: "glass\(i)")?.renderObject as? LoomLayer)?.surface?.hostedGlass != nil }
+        func hosted(_ i: Int) -> Bool { lv.glassLayer(id: "glass\(i)")?.surface?.hostedGlass != nil }
         XCTAssertTrue(hosted(0) && hosted(8))
         lv.scroll(sc, toOffset: 2400, animated: false)
         XCTAssertTrue(hosted(80) && !hosted(0) && (0..<100).filter(hosted).count < 20)
-        Renderer.lazyHostedGlass = wasLazy
+        LoomHostedGlassSlot.lazyHostedGlass = wasLazy
 
         made = []
         let rec = try makeView("state on = true\nVStack { if on { ZStack {}.frame(width: 120, height: 40).glass(radius: 999).id(\"g\") } else { ZStack {}.frame(width: 80, height: 40).glass(radius: 10).id(\"h\") } }")
@@ -160,32 +155,33 @@ final class HostedGlassTests: XCTestCase {
 
     func testInteractivePressStretchComposeAndNonInteractive() throws {
         let view = try makeView("VStack(spacing: 0) { ZStack {}.frame(width: 40, height: 40).glass(radius: 999, interactive: true).pressScale(1.03).onTap { }.id(\"g\") }")
-        let e = try XCTUnwrap(element(view, id: "g")), layer = try XCTUnwrap(e.renderObject as? LoomLayer)
+        let e = try XCTUnwrap(view.element(id: "g")), layer = try XCTUnwrap(view.glassLayer(id: "g"))
         let c = CGPoint(x: e.frame.midX, y: e.frame.midY)
-        view.mouseDown(with: event(view, .leftMouseDown, c))
+        view.mouseDown(with: glassEvent(view, .leftMouseDown, c))
         XCTAssertEqual(try XCTUnwrap(layer.pressTransform).m11, 1.1, accuracy: 0.0001)
         XCTAssertNotNil(layer.animation(forKey: LoomGlassTouch.key))
-        view.mouseDragged(with: event(view, .leftMouseDragged, CGPoint(x: c.x + 30, y: c.y + 8)))
+        view.mouseDragged(with: glassEvent(view, .leftMouseDragged, CGPoint(x: c.x + 30, y: c.y + 8)))
         let right = try XCTUnwrap(layer.pressTransform)
         XCTAssertTrue(right.m11 > right.m22 && right.m41 > 0 && right.m42 > 0)
-        view.mouseDragged(with: event(view, .leftMouseDragged, CGPoint(x: c.x - 4, y: c.y - 30)))
+        view.mouseDragged(with: glassEvent(view, .leftMouseDragged, CGPoint(x: c.x - 4, y: c.y - 30)))
         let up = try XCTUnwrap(layer.pressTransform)
         XCTAssertTrue(up.m22 > up.m11 && up.m41 < 0 && up.m42 < 0)
-        view.mouseUp(with: event(view, .leftMouseUp, CGPoint(x: c.x - 4, y: c.y - 30)))
+        view.mouseUp(with: glassEvent(view, .leftMouseUp, CGPoint(x: c.x - 4, y: c.y - 30)))
         XCTAssertTrue(layer.pressTransform == nil && CATransform3DIsIdentity(layer.transform))
 
         let comp = try makeView("state s = 1\nVStack { ZStack {}.frame(width: 40, height: 40).glass(radius: 999, interactive: true).scale(s).id(\"g\") }")
-        let cl = try XCTUnwrap(element(comp, id: "g")?.renderObject as? LoomLayer)
+        let cl = try XCTUnwrap(comp.glassLayer(id: "g"))
         LoomGlassTouch.apply(cl, CATransform3DMakeScale(1.1, 1.1, 1), spring: nil)
         comp.runtime.set("s", .double(2)); comp.updateNow()
-        XCTAssertEqual(cl.transform.m11, 2.2, accuracy: 0.0001)
+        comp.rustPage?.flushPendingSync()
+        XCTAssertEqual(cl.convert(cl.bounds, to: comp.layer).width / 40, 2.2, accuracy: 0.0001)
         LoomGlassTouch.apply(cl, nil, spring: nil)
-        XCTAssertEqual(cl.transform.m11, 2, accuracy: 0.0001)
+        XCTAssertEqual(cl.convert(cl.bounds, to: comp.layer).width / 40, 2, accuracy: 0.0001)
 
         let plain = try makeView("VStack(spacing: 0) { ZStack {}.frame(width: 40, height: 40).glass(radius: 999).pressScale(1.03).onTap { }.id(\"g\") }")
-        let pe = try XCTUnwrap(element(plain, id: "g")), pl = try XCTUnwrap(pe.renderObject as? LoomLayer)
-        plain.mouseDown(with: event(plain, .leftMouseDown, CGPoint(x: pe.frame.midX, y: pe.frame.midY)))
+        let pe = try XCTUnwrap(plain.element(id: "g")), pl = try XCTUnwrap(plain.glassLayer(id: "g"))
+        plain.mouseDown(with: glassEvent(plain, .leftMouseDown, CGPoint(x: pe.frame.midX, y: pe.frame.midY)))
         XCTAssertNil(pl.pressTransform)
-        plain.mouseUp(with: event(plain, .leftMouseUp, CGPoint(x: pe.frame.midX, y: pe.frame.midY)))
+        plain.mouseUp(with: glassEvent(plain, .leftMouseUp, CGPoint(x: pe.frame.midX, y: pe.frame.midY)))
     }
 }

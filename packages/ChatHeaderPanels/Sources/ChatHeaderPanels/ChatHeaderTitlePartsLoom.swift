@@ -4,12 +4,12 @@ import ChatCore
 import InlineStickerLayer
 
 import Colors; import FoundationUtils
-import Postbox
 import TelegramCore
 import SwiftSignalKit
 import TelegramTheme
 import TelegramUtils
 import TelegramMediaResources
+import TelegramMedia
 import LoomCore
 import LoomUI
 
@@ -19,9 +19,9 @@ final class ChatHeaderTitleLoomView: ChatHeaderLoomPanelView {
     private var topic: LoomAnimatedEmoji?
     private var topicId: Int64?
     private var topicFades = 0
-    private var ringShown: Bool?
+    private var ringShown: Bool?, videoPeer: EnginePeer?
     private(set) var drawsAvatar = false
-    private(set) var statusPeer: Peer?
+    private(set) var statusPeer: EnginePeer?
     private var published: LoomRecord?
     var leftStatusSize: CGSize? { (left.content as? PremiumStatusLayer)?.size }
     var rightStatusSize: CGSize? { (right.content as? PremiumStatusLayer)?.size }
@@ -50,8 +50,9 @@ final class ChatHeaderTitleLoomView: ChatHeaderLoomPanelView {
         push(.record(fields))
     }
 
-    override func hostedLayer(_ element: Element) -> LoomHostedLayer? {
-        switch element.style.image {
+    override func hostedLayer(_ element: any LoomMediaSlot) -> LoomHostedLayer? {
+        switch element.image {
+        case let name where name.hasPrefix("title:video:"): return videoPeer.map { LoomMediaPlayerLayer(context: chatInteraction.interactionContext, peer: $0._asPeer()) }
         case "title:left": return left
         case "title:right": return right
         case let name where name.hasPrefix("title:topic:"): return topic
@@ -59,12 +60,12 @@ final class ChatHeaderTitleLoomView: ChatHeaderLoomPanelView {
         }
     }
 
-    func updateStatus(_ peer: Peer?, animated: Bool) {
+    func updateStatus(_ peer: EnginePeer?, animated: Bool) {
         let context = chatInteraction.interactionContext
         for slot in [left, right] {
             let badge = peer.flatMap {
-                PremiumStatusLayer.layer($0, account: context.account, inlinePacksContext: context.inlinePacksContext,
-                                         left: slot === left, isSelected: false, cached: slot.content as? PremiumStatusLayer, animated: animated)
+                PremiumStatusLayer.layer($0._asPeer(), account: context.account, inlinePacksContext: context.inlinePacksContext,
+                                         left: slot === left, isSelected: false, cached: slot.content, animated: animated)
             }
             badge?.visibilityView = document?.view
             slot.replace(badge)
@@ -102,14 +103,14 @@ enum ChatHeaderTitleParts {
 }
 
 struct ChatHeaderTitleAvatarSpec {
-    let peer: Peer
+    let peer: EnginePeer
     let representation: TelegramMediaImageRepresentation?
     let nameColor: PeerNameColor?
     let letters: [String]
     let disableForum: Bool
 
     var deleted: Bool {
-        if let user = peer as? TelegramUser, user.firstName == nil && user.lastName == nil {
+        if case let .user(user) = peer, user.firstName == nil && user.lastName == nil {
             return true
         }
         return false
@@ -121,8 +122,8 @@ struct ChatHeaderTitleAvatarSpec {
         return "\(peer.id.toInt64()):\(photo):\(letters.joined(separator: ",")):\(color):\(disableForum ? 1 : 0):\(deleted ? 1 : 0)"
     }
 
-    static func plain(_ peer: Peer) -> ChatHeaderTitleAvatarSpec {
-        ChatHeaderTitleAvatarSpec(peer: peer, representation: peer.smallProfileImage, nameColor: peer.namePeerColor, letters: peerDisplayLetters(peer), disableForum: true)
+    static func plain(_ peer: EnginePeer) -> ChatHeaderTitleAvatarSpec {
+        ChatHeaderTitleAvatarSpec(peer: peer, representation: peer.smallProfileImage, nameColor: peer._asPeer().namePeerColor, letters: peerDisplayLetters(peer._asPeer()), disableForum: true)
     }
 }
 
@@ -211,7 +212,7 @@ final class ChatHeaderTitlePartsImages: LoomImageSource {
             let icon = theme.icons[.deletedAccount], colors = theme.colors.peerColors(Int(spec.peer.id.id._internalGetInt64Value() % 7))
             return .single((emptyAvatarImage(size, type: .icon(colors: (colors.top.cgColor, colors.bottom.cgColor), icon: icon, iconSize: icon.backingSize.aspectFitted(NSMakeSize(min(50, size.width - 20), min(size.height - 20, 50))), cornerRadius: nil), bubble: spec.peer.isMonoForum), false))
         }
-        let photo: PeerPhoto = .peer(spec.peer, spec.representation, spec.nameColor, spec.letters, nil, nil)
+        let photo: PeerPhoto = .peer(spec.peer._asPeer(), spec.representation, spec.nameColor, spec.letters, nil, nil)
         return peerAvatarImage(account: account, photo: photo, displayDimensions: size, scale: scale, font: .avatar(12), synchronousLoad: false, disableForum: spec.disableForum)
     }
 
@@ -264,12 +265,12 @@ struct ChatHeaderTitlePartsInput {
 }
 
 extension ChatHeaderTitleLoomView {
-    static func avatarSource(_ chatInteraction: ChatInteraction, peerView: PeerView?) -> ChatHeaderTitleAvatarSource? {
+    static func avatarSource(_ chatInteraction: ChatInteraction, peer: EnginePeer?, monoforumPeer: EnginePeer?) -> ChatHeaderTitleAvatarSource? {
         let context = chatInteraction.interactionContext
         if let avatarPeer = chatInteraction.mode.customChatContents?.avatarPeer {
-            return .peer(.plain(avatarPeer))
+            return .peer(.plain(EnginePeer(avatarPeer)))
         }
-        guard let peerView, let peer = peerViewMainPeer(peerView) else {
+        guard let peer else {
             return nil
         }
         if peer.id == repliesPeerId {
@@ -279,7 +280,7 @@ extension ChatHeaderTitleLoomView {
         } else if peer.id == context.peerId {
             return .icon("saved")
         }
-        if peer.isMonoForum, let main = peerViewMonoforumMainPeer(peerView) {
+        if peer.isMonoForum, let main = monoforumPeer?._asPeer() {
             return .peer(ChatHeaderTitleAvatarSpec(peer: peer, representation: main.smallProfileImage, nameColor: main.namePeerColor, letters: peerDisplayLetters(main), disableForum: !main.groupAccess.canManageDirect))
         }
         return .peer(.plain(peer))
@@ -299,7 +300,7 @@ extension ChatHeaderTitleLoomView {
     func fillParts(_ state: inout LoomRecord, _ input: ChatHeaderTitlePartsInput) {
         guard let parts = images as? ChatHeaderTitlePartsImages else { return }
         if let peer = statusPeer, peer.emojiStatus == nil || peer.isScam || peer.isFake,
-           let image = PremiumStatusControl.badge(peer)?.image(theme.colors.accent) {
+           let image = PremiumStatusControl.badge(peer._asPeer())?.image(theme.colors.accent) {
             let size = image.backingSize
             state["mark"] = .record([
                 "on": .bool(true),
@@ -318,9 +319,9 @@ extension ChatHeaderTitleLoomView {
     }
 
     private func avatarValue(_ input: ChatHeaderTitlePartsInput, parts: ChatHeaderTitlePartsImages) -> Value {
+        videoPeer = nil
         guard let source = input.avatar else {
-            drawsAvatar = false
-            ringShown = nil
+            (drawsAvatar, ringShown) = (false, nil)
             return ChatHeaderTitleParts.emptyAvatar
         }
         drawsAvatar = true
@@ -333,23 +334,21 @@ extension ChatHeaderTitleLoomView {
             fields["liveW"] = .double(Double(liveSize.width))
             fields["liveH"] = .double(Double(liveSize.height))
         }
-        if input.avatarHidden {
-            ringShown = nil
-            fields["mode"] = .string("none")
-            return .record(LoomRecord(fields))
-        }
+        fields["mode"] = .string(input.avatarHidden ? "none" : "drawn")
+        if input.avatarHidden { ringShown = nil; return .record(LoomRecord(fields)) }
         let story = input.story.flatMap { $0.items.isEmpty ? nil : $0 }
         let inset: CGFloat = story != nil ? 3 : 0
         let side = size - inset * 2
-        let image: String
         switch source {
         case let .peer(spec):
-            image = parts.avatar(spec)
+            fields["image"] = .string(parts.avatar(spec))
+            if spec.peer._asPeer().hasVideo && !chatInteraction.interactionContext.isLite(.animations) {
+                videoPeer = spec.peer
+                fields["video"] = .string(String(spec.peer.id.toInt64()))
+            }
         case let .icon(kind):
-            image = ChatHeaderTitlePartsImages.icon(kind, side: size)
+            fields["image"] = .string(ChatHeaderTitlePartsImages.icon(kind, side: size))
         }
-        fields["mode"] = .string("drawn")
-        fields["image"] = .string(image)
         fields["side"] = .double(Double(side))
         fields["inset"] = .double(Double(inset))
         let appear = ringShown == false && story != nil

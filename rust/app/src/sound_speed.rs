@@ -1,29 +1,21 @@
 use loom_bridge::{LoomBridgeAnswer, find, keep};
 use std::sync::Mutex;
-use telegram_sound_speed::{SoundSpeed, apply_gain};
+use telegram_sound_speed::SoundSpeed;
 
 type Kept = Mutex<(SoundSpeed, f64, f32)>;
 
 fn open(id: u64, input: &[u8]) -> LoomBridgeAnswer {
-    keep(
-        |_| 0,
-        || {
-            if id != 0 {
-                return None;
-            }
-            let Ok(bytes) = <&[u8; 16]>::try_from(input) else {
-                return None;
-            };
-            let rate = usize::try_from(u64::from_le_bytes(bytes[0..8].try_into().unwrap())).ok()?;
-            let channels =
-                usize::try_from(u64::from_le_bytes(bytes[8..16].try_into().unwrap())).ok()?;
-            Some(Mutex::new((
-                SoundSpeed::new(rate, channels)?,
-                1.0_f64,
-                1.0_f32,
-            )))
-        },
-    )
+    keep(|_| 0, || {
+        if id != 0 {
+            return None;
+        }
+        let Ok(bytes) = <&[u8; 16]>::try_from(input) else {
+            return None;
+        };
+        let rate = usize::try_from(u64::from_le_bytes(bytes[0..8].try_into().unwrap())).ok()?;
+        let channels = usize::try_from(u64::from_le_bytes(bytes[8..16].try_into().unwrap())).ok()?;
+        Some(Mutex::new((SoundSpeed::new(rate, channels)?, 1.0_f64, 1.0_f32)))
+    })
 }
 
 fn reset(id: u64, input: &[u8], output: &mut [u8]) -> bool {
@@ -47,9 +39,7 @@ fn input_len(id: u64, input: &[u8], output: &mut [u8]) -> bool {
     let Ok(place) = <&mut [u8; 8]>::try_from(output) else {
         return false;
     };
-    let Some(output_len) =
-        usize::try_from(u64::from_le_bytes(params[0..8].try_into().unwrap())).ok()
-    else {
+    let Some(output_len) = usize::try_from(u64::from_le_bytes(params[0..8].try_into().unwrap())).ok() else {
         return false;
     };
     let speed = f64::from_le_bytes(params[8..16].try_into().unwrap());
@@ -78,18 +68,6 @@ fn render(id: u64, input: &[u8], output: &mut [u8]) -> bool {
     true
 }
 
-fn gain(bits: u64, input: &[u8], output: &mut [u8]) -> bool {
-    let Ok(bits) = u32::try_from(bits) else {
-        return false;
-    };
-    if input.len() != output.len() {
-        return false;
-    }
-    output.copy_from_slice(input);
-    apply_gain(output, f32::from_bits(bits));
-    true
-}
-
 loom_bridge::border! {
     answer telegram_sound_speed_open = open;
 }
@@ -98,7 +76,6 @@ loom_bridge::border! {
     fill telegram_sound_speed_reset = reset;
     fill telegram_sound_speed_input_len = input_len;
     fill telegram_sound_speed_render = render;
-    fill telegram_sound_speed_apply_gain = gain;
 }
 
 #[cfg(test)]
@@ -108,7 +85,7 @@ mod tests {
     fn id(answer: LoomBridgeAnswer) -> Option<u64> {
         let text = format!("{answer:?}");
         let id = text.split(['{', ':', ',']).nth(2)?.trim().parse().ok();
-        id.filter(|_| text.ends_with("state: 0 }"))
+        id.filter(|_| answer.state == 0)
     }
 
     #[test]
@@ -135,11 +112,5 @@ mod tests {
         assert!(output.iter().all(|&b| b == 0));
         assert!(!reset(proc, &[1], &mut []));
         assert!(reset(proc, &[], &mut []));
-        let sample = 1000i16.to_le_bytes();
-        let mut scaled = [0u8; 2];
-        assert!(!gain(u64::from(u32::MAX) + 1, &sample, &mut scaled));
-        assert!(!gain(u64::from(0.5f32.to_bits()), &sample, &mut [0; 1]));
-        assert!(gain(u64::from(0.5f32.to_bits()), &sample, &mut scaled));
-        assert_eq!(i16::from_le_bytes(scaled), 500);
     }
 }

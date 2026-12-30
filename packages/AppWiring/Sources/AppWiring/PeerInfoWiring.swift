@@ -3,28 +3,22 @@ import AvatarEditorUI
 import CallsUI
 import ChatHistoryModel
 import ChatListUI
-import ChatUI
 import FeatureScreensUI
 import Foundation
 import GroupCallScreenUI
 import InputDataUI
 import InviteLinksUI
-import LoomUI
 import PeerInfoUI
 import PeerMediaUI
-import PeerModerationUI
 import PlatformServices
-import Postbox
 import StarsUI
 import StoriesUI
 import StatisticsUI
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import TelegramEngineBackend
 import TelegramHelpers
 import TelegramLinks
-import TelegramUtils
 
 extension GiftAlbumAssets: @retroactive PeerInfoGiftAlbums {}
 extension PeerInfoSession: @retroactive ChatListPeerInfoController {}
@@ -34,11 +28,10 @@ extension StoryMediaSession: @retroactive PeerMediaMyStoriesPage, @retroactive P
 public extension AppHooks {
     static func installProfile() {
         PeerInfoUIHooks.addBotAsMember = { context, bot, group, added, failed in
-            let request = addBotAsMember(context: context, peer: bot, to: group)
+            let request = addBotAsMember(context: context, botId: bot.id, to: group.id)
             _ = pendingToast(request, for: context.window).start(error: failed, completed: { added(group.id) })
         }
         PeerInfoUIHooks.openForum = { ForumUI.open($0, addition: $1, context: $2) }
-        PeerInfoUIHooks.selectReportReason = reportReasonSelector(context:)
         PeerInfoUIHooks.install()
         register(.peerInfoMakeInviteLinksManager, or: nil) { context, peerId in
             let store = InviteLinkStore.shared(context, peerId)
@@ -48,7 +41,7 @@ public extension AppHooks {
     }
 
     private static func installFragments() {
-        var loading = Set<PeerId>()
+        var loading = Set<EnginePeer.Id>()
         register(.peerInfoOpenFragment, or: ()) { context, input in
             let peerId = input.0
             guard loading.insert(peerId).inserted else { return }
@@ -65,7 +58,7 @@ public extension AppHooks {
                         LoomScreens.present("wallet.collectible", context: context, state: data.screenState)
                     } else {
                         let link = ShareLinkObject(context, link: "https://t.me/\(value)")
-                        LoomScreens.present("share.modal", context: link.context, state: ["collectible": data?.usernameDetails ?? .null], native: ["share": link], window: context.window)
+                        LoomScreens.present("share.modal", context: link.context, state: ["collectible": data.map { .record($0.purchase) } ?? .null], native: ["share": link], window: context.window)
                     }
                 case let .phoneNumber(value):
                     if let data {
@@ -79,12 +72,12 @@ public extension AppHooks {
     }
 }
 
-public func openVoiceChat(context: any AccountContextProtocol, peerId: PeerId, current: CachedChannelData.ActiveCall?, callJoinPeerId: PeerId?) {
+public func openVoiceChat(context: any AccountContextProtocol, peerId: EnginePeer.Id, current: CachedChannelData.ActiveCall?, callJoinPeerId: EnginePeer.Id?) {
     guard let activeCall = current else {
         createVoiceChat(context: context, peerId: peerId, canBeScheduled: true)
         return
     }
-    let join: (PeerId, Date?, Bool) -> Void = { joinAs, _, _ in
+    let join: (EnginePeer.Id, Date?, Bool) -> Void = { joinAs, _, _ in
         _ = requestOrJoinGroupCall(context: context, peerId: peerId, joinAs: joinAs, initialCall: activeCall, initialInfo: nil, joinHash: nil, reference: nil).start()
     }
     if let callJoinPeerId {
@@ -92,6 +85,6 @@ public func openVoiceChat(context: any AccountContextProtocol, peerId: PeerId, c
     } else { selectGroupCallJoiner(context: context, peerId: peerId, completion: join, waiting: peerInfoActionWait(link: true) ?? ambientInlineWait(context.window, bound: true)) }
 }
 
-func pushProfile<Context: AccountContextProtocol>(_ context: Context, _ peerId: PeerId, from screen: LoomScreenController? = nil, thread: ThreadInfo? = nil, stories: PeerExpiringStoryListContext? = nil, media: PeerMediaCollectionMode? = nil, album: Int32? = nil, reaction: MessageId? = nil, editing: Bool = false, origin: AnalyticsContext? = nil) {
+func pushProfile<Context: AccountContextProtocol>(_ context: Context, _ peerId: EnginePeer.Id, from screen: LoomScreenController? = nil, thread: ThreadInfo? = nil, stories: PeerExpiringStoryListContext? = nil, media: PeerMediaCollectionMode? = nil, album: Int32? = nil, reaction: EngineMessage.Id? = nil, editing: Bool = false, origin: AnalyticsContext? = nil) {
     PeerInfoSession.push(navigation: screen?.navigationController ?? context.bindings.rootNavigation(), context: context, peerId: peerId, threadInfo: thread, stories: stories, source: reaction.map { .reaction($0) } ?? .none, mediaMode: media, albumId: album, initialState: editing ? .Edit : .Normal, analyticsContext: origin)
 }

@@ -1,4 +1,6 @@
 title "AutoremoveMessages.Title"
+meta host = "SettingsUI.PrivacyFollowUpPage"
+meta navigationTitleState = "barTitle"
 meta presentation = "modal"
 meta button = "Modal.Done"
 meta buttonState = "button"
@@ -12,15 +14,19 @@ meta analytics = "chat.auto_delete"
 import peers
 import chats
 import ui
+import time
+import "telegram:refusals"
 import timer from "telegram:timer"
 import people from "telegram:people"
 
 state peerId = nil
 state onlyDelete = false
+state barTitle = ""
 state peer = nil from peers.peer(peerId)
 state chat = nil from peers.chat(peerId)
 state pickedTimeout = nil
 state pendingTimeout = nil
+state unsaved = false from ui.unsaved(pendingTimeout != nil)
 state clearing = false
 state button = ["loading": false]
 
@@ -41,12 +47,16 @@ func confirmText() = peer.isSelf ? l10n("peerInfo.Confirm.ClearHistory.SavedMess
     canClearForEveryone() || peer.kind == "secret" ? l10n("peerInfo.Confirm.ClearHistory.UserBothSides") :
     isUser() ? l10n("peerInfo.Confirm.ClearHistory.User") : l10n("peerInfo.Confirm.ClearHistory.Group")
 
+on appear() { barTitle = onlyDelete ? "AutoremoveMessages.Title.DeleteOnly" : "" }
+
+func keyForward(name, rightToLeft) = (name == "right") != rightToLeft
+
 on key(name, modifiers) {
     if count(modifiers ?? []) == 0 && (name == "left" || name == "right") {
         if canSetTimer() {
             let values = durations()
             let selected = findIndex(values, value => value == selectedTimeout())
-            emit("select", "timeout", clamp(selected + (name == "right" ? 1 : -1), 0, count(values) - 1))
+            emit("select", "timeout", clamp(selected + (keyForward(name, env.rtl) ? 1 : -1), 0, count(values) - 1))
         }
     } else { ui.pass() }
 }
@@ -65,15 +75,15 @@ on primary() {
         } else {
             pendingTimeout = selectedTimeout()
             button = ["loading": true]
-            try {
-                await chats.setAutoremove(peerId, pendingTimeout)
+            var reply = nil
+            try { reply = await race(chats.setAutoremove(peerId, pendingTimeout), time.sleep(saveReplyTimeout)) } catch err { reply = err }
+            let outcome = saveReplyOutcome(reply)
+            if outcome.saved {
                 ui.done()
-            } catch err {
-                if err != "cancelled" {
-                    pendingTimeout = nil
-                    button = ["loading": false]
-                    ui.info(l10n("UnknownError"))
-                }
+            } else if outcome.showError {
+                pendingTimeout = nil
+                button = ["loading": false]
+                ui.info(l10n("UnknownError"))
             }
         }
     }
@@ -95,7 +105,7 @@ on confirmed(forEveryone) {
 func canClear() = ready() && chat.canClearHistory && !onlyDelete
 
 SettingsPage(ready: ready(), sections: [
-    ["id": "clear", "gap": 0, "hidden": !canClear(), "rows": [["kind": "clear", "id": "clear"]]],
+    ["id": "clear", "gap": 10, "hidden": !canClear(), "rows": [["kind": "clear", "id": "clear"]]],
     ["id": "sticker", "gap": 0, "hidden": canClear()],
     ["id": "timer", "hidden": !canSetTimer(), "header": l10n("AutoremoveMessages.Header")]
 ]) {
@@ -123,7 +133,7 @@ SettingsPage(ready: ready(), sections: [
                 StepSliderRow(value: findIndex(values, value => value == selected), steps: map(values, value => timeoutTitle(value)), id: "timeout")
                     .id("timeout").accessibility(l10n("AutoremoveMessages.Header"))
             }
-            Header(text: l10n("AutoremoveMessages.Desc"))
+            Footer(text: l10n("AutoremoveMessages.Desc"))
         }
     }
 }

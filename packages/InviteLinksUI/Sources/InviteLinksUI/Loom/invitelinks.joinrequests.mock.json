@@ -5,6 +5,22 @@
     "peerId": "100"
   },
   "libraries": {
+    "ui.ask": {
+      "sequence": [
+        {
+          "delayMs": 100,
+          "value": {
+            "ok": false
+          }
+        },
+        {
+          "delayMs": 100,
+          "value": {
+            "ok": true
+          }
+        }
+      ]
+    },
     "peers.joinRequests": {
       "sequence": [
         {
@@ -116,6 +132,7 @@
     }
   },
   "scenarios": {
+    "wide": {"width": 936},
     "pageEnd": {"libraries": {"app.listDate": {"value": "10:42"}}},
     "channel": {
       "libraries": {

@@ -29,3 +29,16 @@ test "a pack search says nothing was found only once the answer is there" {
     set(results: ["query": "harbour", "packs": []])
     expect(contains(element("searchEmpty").text, "No Results Found") && contains(element("searchEmpty").text, "\"harbour\""))
 }
+
+test "the arrows and return open a found pack" {
+    set(searching: true, query: "cat", results: ["query": "cat", "items": [["id": "1", "title": "Cats"], ["id": "2", "title": "Catnip"]]])
+    key("down")
+    key("down")
+    key("return")
+    expectCall("stickers.previewEmojiPack", args: ["2", false], count: 1)
+}
+
+test "an emoji pack counts emoji, not stickers" {
+    set(installed: [["id": "71", "title": "Lab Emoji", "shortName": "labemoji", "count": 7, "stored": 7, "thumbnail": ""]])
+    expect(contains(element("71").text, "7 Emoji"))
+}

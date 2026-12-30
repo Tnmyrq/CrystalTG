@@ -1,7 +1,6 @@
 import LoomCore
 import Foundation; import LoomUI; import PlatformServices
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import LockdownDialogs
 import ChatPeerRules
@@ -13,8 +12,12 @@ extension ChatController {
     func installPeerSafetyActions() {
         let context = self.context
         let chatInteraction = self.chatInteraction
-        let peerId: PeerId = self.chatInteraction.peerId
-        let safety = ChatPeerSafety(context.engine, blocked: context.blockedPeersContext)
+        let peerId: EnginePeer.Id = self.chatInteraction.peerId
+        let safety = ChatPeerSafety(context.engine) { context.setBlocked($0) }
+        let leave = { [weak self] in
+            guard let navigation = self?.navigationController, context.openChatLocation?.peerId == peerId else { return }
+            navigation.back()
+        }
         chatInteraction.addContact = { [weak self] in
             if let peerId = self?.chatInteraction.presentation.mainPeer?.id {
                 LoomScreens.open("chat.newcontact", context: context, state: ["peerId": .string(String(peerId.toInt64()))], presentation: .modal)
@@ -28,8 +31,8 @@ extension ChatController {
                     if peer.isBot, chatInteraction.presentation.peerStatus?.peerStatusSettings?.botInviterId != nil {
                         self?.run(.report, (chatAsk(L.blockContact.title(peer.compactDisplayTitle), title: L.chat.controllerBlockBot, ok: L.chat.controllerBlockBot, cancel: L.modal.cancel, in: context)
                         |> filter { $0.ok }
-                        |> mapToSignal { _ -> Signal<Never, NoError> in
-                            return withLoomSpinner(safety.block(peer.id), progress: progress, window: nil)
+                        |> mapToSignal { _ in
+                            return withLoomSpinner(context.setBlocked(peer.id), progress: progress, window: nil)
                         }).start())
                         return
                     }
@@ -39,9 +42,7 @@ extension ChatController {
                         let report = result[0] == .bool(true), deleteChat = result[1] == .bool(true)
                         let perform = {
                             let signal = safety.block(peer.id, in: chatInteraction.peerId, report: report, deleteChat: deleteChat)
-                            _ = withLoomSpinner(signal, progress: progress, window: context.window).start(completed: {
-                                if deleteChat { context.bindings.rootNavigation().back() }
-                            })
+                            _ = withLoomSpinner(signal, progress: progress, window: context.window).start(next: { if deleteChat { leave() } })
                         }
                         if deleteChat {
                             confirmLockdownDestructiveAction(for: context.window, scope: .extended, title: L.confirm.delete, information: peer.compactDisplayTitle, action: L.confirm.delete) { if $0 { perform() } }
@@ -63,13 +64,13 @@ extension ChatController {
 
         chatInteraction.boostToUnrestrict = { source in
             let progress = LoomSpinnerBinding.current
-            let signal: Signal<(Peer, ChannelBoostStatus?, MyBoostStatus?)?, NoError> = context.engine.loadedChatPeer(peerId) |> mapToSignal { value in
+            let signal = context.engine.loadedChatPeer(peerId) |> mapToSignal { value in
                 return combineLatest(context.engine.peers.getChannelBoostStatus(peerId: value.id), context.engine.peers.getMyBoostStatus()) |> map {
                     (value, $0, $1)
                 }
             }
             _ = withLoomSpinner(signal |> take(1), progress: progress, window: context.window).start(next: { value in
-                if let value = value, let boosts = value.1 {
+                if let boosts = value.1 {
                     LoomScreens.present("boosts.overview", context: context, native: ["peer": value.0, "boosts": boosts, "myStatus": value.2 as Any, "source": source])
                 } else {
                     LoomAppUI.info(L.unscoped.unknownError, for: context.window)
@@ -81,7 +82,7 @@ extension ChatController {
             if let strongSelf = self {
                 let presentation = strongSelf.chatInteraction.presentation
                 if let peer = presentation.mainPeer {
-                    strongSelf.run(.unblock, withLoomSpinner(context.blockedPeersContext.remove(peerId: peer.id), progress: LoomSpinnerBinding.current, window: nil).start())
+                    strongSelf.run(.unblock, withLoomSpinner(context.setBlocked(peer.id, false), progress: LoomSpinnerBinding.current, window: nil).start())
                 }
             }
         }
@@ -114,12 +115,7 @@ extension ChatController {
             |> mapToSignal { _ in
                 return confirmLockdownDestructiveActionSignal(for: context.window, scope: .extended, title: L.chat.confirmReportSpamHeader, information: title, action: L.message.contextReport)
             }
-            |> filter { $0 }
-            |> mapToSignal { _ in
-                return safety.reportSpam(peerId)
-                }).start(next: { [weak self] in
-                    self?.navigationController?.back()
-                }))
+            |> filter { $0 }).start(next: { _ in _ = safety.reportSpam(peerId).start(next: leave) }))
         }
     }
 }

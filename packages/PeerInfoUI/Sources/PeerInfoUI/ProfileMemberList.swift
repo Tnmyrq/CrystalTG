@@ -105,9 +105,9 @@ final class ProfileMemberList<Context: AccountContextProtocol>: LoomScreenLibrar
             guard let id = Int64(inputPeerId).map(PeerId.init) else { return }
             let failed = { call.send(inputFailed, []) }
             let peer = engine.data.get(EngineItem.Peer.Peer(id: id))
-            let request: Signal<Void, NoError> = peerId.namespace == Namespaces.Peer.CloudChannel
+            let request = (peerId.namespace == Namespaces.Peer.CloudChannel
                 ? context.peerChannelMemberCategoriesContextsManager.updateMemberBannedRights(peerId: peerId, memberId: id, bannedRights: TelegramChatBannedRights(flags: [.banReadMessages], untilDate: Int32.max))
-                : engine.peers.removePeerMember(peerId: peerId, memberId: id) |> deliverOnMainQueue |> `catch` { _ -> Signal<Void, NoError> in
+                : engine.peers.removePeerMember(peerId: peerId, memberId: id)) |> deliverOnMainQueue |> `catch` { _ -> Signal<Void, NoError> in
                     failed()
                     return .complete()
                 }
@@ -263,7 +263,7 @@ final class ProfileMemberList<Context: AccountContextProtocol>: LoomScreenLibrar
             var member = Member(
                 peer: peer, presence: view.peerPresences[peer.id] as? TelegramUserPresence,
                 activity: Self.memberActivity(for: peer, activities[peer.id]), story: stories[peer.id],
-                basicParticipant: participant
+                rank: participant.rank, basicParticipant: participant
             )
             switch participant {
             case .creator:
@@ -359,16 +359,9 @@ final class ProfileMemberList<Context: AccountContextProtocol>: LoomScreenLibrar
         return (member.peer.id == context.peerId && channel.hasPermission(.editRank)) || channel.hasPermission(.manageRanks)
     }
 
-    private func canPromote(_ member: Member) -> Bool {
-        guard let channel = group as? TelegramChannel, member.channelParticipant != nil else { return false }
-        return member.peer.id != context.peerId && member.badge == .none && channel.hasPermission(.addAdmins)
-    }
-
-    private func canRestrict(_ member: Member) -> Bool {
-        guard let channel = group as? TelegramChannel, member.channelParticipant != nil,
-              member.peer.id != context.peerId, member.badge != .owner else { return false }
-        return channel.hasPermission(.banMembers)
-            && (member.badge == .none || member.promotedBy == context.peerId || channel.flags.contains(.isCreator))
+    private func canManage(_ member: Member, _ right: TelegramChannelPermission) -> Bool {
+        guard let channel = group as? TelegramChannel, member.channelParticipant != nil, member.peer.id != context.peerId, member.badge != .owner else { return false }
+        return channel.hasPermission(right) && (member.badge == .none || member.promotedBy == context.peerId || channel.flags.contains(.isCreator))
     }
 
     private func canRemove(_ member: Member) -> Bool {
@@ -380,7 +373,7 @@ final class ProfileMemberList<Context: AccountContextProtocol>: LoomScreenLibrar
             default: return false
             }
         }
-        return canRestrict(member)
+        return canManage(member, .banMembers)
     }
 
     func present(_ value: Value, screen: LoomScreenController?) {
@@ -407,16 +400,14 @@ final class ProfileMemberList<Context: AccountContextProtocol>: LoomScreenLibrar
             let tag = fields.count == 3 ? fields[2].text : ""
             guard !tag.isEmpty else { return }
             ChatNavigationHooks.showUserTagInfoObserved(context, tag, member.peer.compactDisplayTitle, group?.compactDisplayTitle ?? "", member.badge, analyticsContext: target)
-        case "promote" where canPromote(member), "restrict" where canRestrict(member):
+        case "promote" where canManage(member, .addAdmins), "restrict" where canManage(member, .banMembers):
             guard let participant = member.channelParticipant else { return }
             let promote = fields[1].text == "promote"
             var native: [String: Any] = ["peerId": peerId, "initialParticipant": participant.participant, "analyticsContext": target]
             native[promote ? "adminId" : "memberId"] = id
             if !promote {
                 native["updated"] = { [context, peerId] (rights: TelegramChatBannedRights) in
-                    _ = target.preservingPresentation(context.peerChannelMemberCategoriesContextsManager.updateMemberBannedRights(
-                        peerId: peerId, memberId: id, bannedRights: rights
-                    )).start()
+                    _ = target.preservingPresentation(context.setRights(rights, of: [id], in: peerId)).start()
                 }
             }
             if let controller = LoomScreens.modal(promote ? "channel.admin" : "peer.restricted", context: context, native: native) {

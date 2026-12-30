@@ -9,6 +9,7 @@ import FoundationUtils; import Colors
 import TelegramContext
 import TelegramCore
 import TelegramMedia; import OnDeviceSpeech
+import TelegramMediaImages; import TelegramMediaResources
 import TelegramTheme
 
 public final class ChatLoomMediaView: ChatMediaHostView {
@@ -92,13 +93,13 @@ public final class ChatLoomMediaView: ChatMediaHostView {
         }
     }
 
-    public func update(with media: Media, size: NSSize, context: any AccountContextProtocol, parent: Message? = nil,
+    public func update(with media: EngineMedia, size: NSSize, context: any AccountContextProtocol, parent: EngineMessage? = nil,
                        parameters: ChatMediaLayoutParameters? = nil, spoiler: Bool = false, payAmount: Int64? = nil,
                        squareCorners: Bool = false, isFile: Bool = false) {
-        request = Request(media: media, spoiler: spoiler || parameters?.forceSpoiler == true, context: context,
-                          parent: parent, parameters: parameters, payAmount: payAmount ?? parameters?.payAmount,
+        request = Request(media: media._asMedia(), spoiler: spoiler || parameters?.forceSpoiler == true, context: context,
+                          parent: parent?._asMessage(), parameters: parameters, payAmount: payAmount ?? parameters?.payAmount,
                           squareCorners: squareCorners, size: size)
-        kind = Self.kind(for: media, isFile: isFile)
+        kind = Self.kind(for: media._asMedia(), isFile: isFile)
         render()
     }
 
@@ -171,7 +172,7 @@ public final class ChatLoomMediaView: ChatMediaHostView {
         case .file, .music, .voice:
             if let file = request.media as? TelegramMediaFile {
                 value = artwork.audio(file, kind: kind, context: request.context, parent: request.parent, size: request.size,
-                                      presentation: presentation, runtime: loom.runtime)
+                                      presentation: presentation, page: loom)
             }
         case .none:
             break
@@ -274,15 +275,16 @@ final class ChatLoomMediaArtwork {
     }
 
     func audio(_ file: TelegramMediaFile, kind: ChatLoomMediaView.Kind, context: any AccountContextProtocol, parent: Message?, size: CGSize,
-               presentation: ChatMediaPresentation, runtime: LoomRuntime, packedBytes: Int64? = nil, passiveMusic: Bool = false) -> Value {
+               presentation: ChatMediaPresentation, page: LoomView, packedBytes: Int64? = nil, passiveMusic: Bool = false) -> Value {
         let color = ChatLoomTextBubble.color
+        let rendered = (file.resource as? LocalFileVideoMediaResource).map { PendingVideoRenders.shared.bytes(of: $0.path) }
         var fields: [String: Value] = [
             "kind": .string(kind.rawValue), "w": .double(Double(size.width)), "h": .double(Double(size.height)),
             "bg": .string(color(presentation.activityBackground)), "fg": .string(color(presentation.activityForeground)),
             "cut": .bool(presentation.cutsOut),
             "tc": .string(color(presentation.text)), "gc": .string(color(presentation.grayText)),
             "tr": .double(Double(CGFloat.cornerRadius)),
-            "duration": .int((file.duration ?? 0).wholeSeconds), "size": .int(Int(file.size ?? file.resource.size ?? packedBytes ?? 0)),
+            "duration": .int((file.duration ?? 0).wholeSeconds), "size": .int(Int(file.size ?? file.resource.size ?? rendered ?? packedBytes ?? 0)),
             "a": .list([Self.accessibilityFacts(file)]), "name": file.fileName.map(Value.string) ?? .null
         ]
         let icons = owner.images
@@ -300,8 +302,8 @@ final class ChatLoomMediaArtwork {
         default:
             fields["icon"] = .string(icons.admit([presentation.playThumb])?.first ?? "")
             fields["waveColor"] = .string(color(presentation.waveformBackground))
-            if runtime.handle("measureWaveform", [.double(Double(size.width))]),
-               let width = runtime.value(of: "waveWidth")?.asDouble, width > 0 {
+            if page.dispatch("measureWaveform", [.double(Double(size.width))]),
+               let width = page.value(of: "waveWidth")?.asDouble, width > 0 {
                 let peaks = ChatLoomDrawnWebpageMedia.waveformPeaks(voiceWaveform(file), width: CGFloat(width))
                 fields["peaks"] = peaks.map { .list($0.map { .double(Double($0)) }) } ?? .null
             }

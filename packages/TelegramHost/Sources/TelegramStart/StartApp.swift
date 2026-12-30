@@ -46,21 +46,18 @@ final class StartApp {
     private let stamp = AppStamp()
     private let signInDissolve = SignInDissolve()
     private let screenSigner: LoomOverrideSigner
-    private var memory: MemoryPressureMonitor?
-    private var presence: AccountPresence?
+    private var memory: MemoryPressureMonitor?, presence: AccountPresence?, renderingVisibility: RenderingVisibility?
     private lazy var spotlights = SpotlightAccounts(isLocked: { [shared] in shared.lock.refusesChanges })
     private lazy var searchRequests = SpotlightRequests(context: { [weak self] in self?.context })
-    private var signIn: SignIn?
+    private var signIn: SignIn?, session: StartContext?
     private var isSaved = false
-    private var session: StartContext?
     private(set) var context: StartContext?
-    private var restricted: RestrictedAccountPage?
+    private var restricted: RestrictedAccountPage?, notifications: StartNotifications?
     private(set) var main: MainWindow?
-    private var notifications: StartNotifications?
     #if DEBUG
     private var everyPage: StartPages?
     #endif
-    private var storyToOpen: PeerId?
+    private var storyToOpen: EnginePeer.Id?
     private var pages: LoomNavigationHost { main?.pages ?? navigation }
     private lazy var environment = LoomUIEnvironment(overrides: stamp.customizations(in: folder.url), signer: screenSigner, requireSignatures: true, themeKey: { ObjectIdentifier(theme) }, retheme: { $0.theme = AppTheme.loomTheme(theme) }) { [libraries] in libraries.context() }
 
@@ -97,12 +94,13 @@ final class StartApp {
         AppHooks.installAvatars()
         LoomCompilerClient.install()
         TelegramSkins.makesOwn = true
+        TelegramSkins.takeNewLook()
         if let accent = CrystalWinLink.accent() { TelegramSkins.inheritedAccents = ["day": accent, "night": accent] }
         screenUpdates.installWithSkins()
         screenUpdates.launch()
         shared.accountReady = { [weak self] in self?.screenUpdates.accountReady() }
         installChatListActions()
-        var openings = AppLinks(window: { [window] in window })
+        var openings = AppLinks(window: { [window] in window }, handlesPluginLinks: true)
         openings.accounts = { [weak self] in self?.context.map { [$0] } ?? [] }
         openings.loginCode = { [weak self] in self?.signIn?.applyExternalLoginCode($0) }
         openings.isClosed = { [chats] in $0.isExternal && !chats.isOpen($0) }
@@ -125,7 +123,8 @@ final class StartApp {
             DatabaseUpgradeOverlay.update(progress, upgrading: running, in: window)
         }
         let termination = NotificationCenter.default.observe([Platform.current.application.notification(.willTerminate)]) { [weak self] in self?.saveBeforeExit() }
-        subscriptions.add(ActionDisposable { termination.cancel() })
+        AppQuit.asking = { [weak self] quit in self.map { $0.leave($0.openWindows, then: quit) } ?? quit() }
+        subscriptions.add(ActionDisposable { termination.cancel(); AppQuit.asking = { $0() } })
         shared.observeSettings(); shared.followSkin()
         subscriptions.add(language.follow(shared.accountManager))
     }
@@ -142,10 +141,12 @@ final class StartApp {
     }
 
     private func openArrivals() {
+        if let quit = waitingQuit, !shared.lock.state.isLocked { waitingQuit = nil; leave(openWindows, then: quit) }
         guard !shared.lock.state.isPasscodeLocked, context != nil || signIn != nil && shared.openAccounts.state?.primary == nil else { return }
         if let (link, startsInteractively) = waitingLink {
             if let context {
                 waitingLink = nil
+                NotificationNavigation.uncoverChats()
                 window.makeKeyAndOrderFront(nil)
                 AppLinks.open(link, startsInteractively: startsInteractively, in: context)
             } else if AppLinks.openSignedOut(link, accountManager: shared.accountManager) {
@@ -160,6 +161,7 @@ final class StartApp {
             LoomAppUI.info("Sign in to Telegram first, then share the files again.", for: window)
             return
         }
+        NotificationNavigation.uncoverChats()
         if !ShareFilesObject.present(files, in: context, window: window) { warn("Not shared: the share window can't be loaded") }
     }
 
@@ -177,7 +179,7 @@ final class StartApp {
     }
 
     func start(first screen: String? = nil, state: [String: Value] = [:], sample: String? = nil, story: Int64? = nil) {
-        storyToOpen = story.map { PeerId($0) }
+        storyToOpen = story.map { EnginePeer.Id($0) }
         let accounts = shared.openAccounts!
         presence = AccountPresence(accounts, isLocked: { [shared] in shared.lock.state.isLocked })
         subscriptions.add((accounts.states |> deliverOnMainQueue).start(next: { [window] _ in DatabaseUpgradeOverlay.existing(in: window)?.dismiss() }))
@@ -193,10 +195,12 @@ final class StartApp {
         subscriptions.add((accounts.states |> deliverOnMainQueue).start(next: { [spotlights] in spotlights.show($0.accounts.map { $0.1 }, thumbnail: PlatformImage(theme.icons[.appUpdate])) }))
         Platform.current.searchIndex.onRequest = { [searchRequests, window] in
             Platform.current.application.activate(ignoringOtherApps: true)
+            NotificationNavigation.uncoverChats()
             window.makeKeyAndOrderFront(nil)
             searchRequests.open($0)
         }
         memory = MemoryPressureMonitor(accounts: { [weak shared] in shared })
+        renderingVisibility = RenderingVisibility()
         accounts.start()
         Queue.concurrentBackgroundQueue().async { [path = folder.url.path, warn] in
             if !recordProfileDataFormat(rootPath: path) { warn("The format of the data in \(path) can't be recorded") }
@@ -212,10 +216,7 @@ final class StartApp {
         notifications = StartNotifications(shared, window: window)
     }
 
-    private func hideContent(_ hidden: Bool) {
-        main?.hide(hidden)
-        restricted?.hide(hidden)
-    }
+    private func hideContent(_ hidden: Bool) { main?.hide(hidden); restricted?.hide(hidden) }
 
     private func show(_ account: Account?, restricted isRestricted: Bool, first screen: String?, state: [String: Value]) {
         main?.saveChat(until: .now() + Self.savingTime)
@@ -248,7 +249,16 @@ final class StartApp {
         if main == nil { window.rootController = navigation }
         openArrivals()
         searchRequests.openWaiting()
-        guard context != nil, let screen, !open(screen, state: state) else { return }
+        guard context != nil, let screen else { return }
+        if open(screen, state: state) {
+            #if DEBUG || SAMPLE_ACCOUNT
+            if screen == "chat.screen", let peer = state["peerId"]?.asInt,
+               ProcessInfo.processInfo.environment["TG_OFFLINE_SEED_STRESS_PEER"] == String(peer) {
+                try? Data(String(peer).utf8).write(to: folder.url.appendingPathComponent("stress-peer"), options: .atomic)
+            }
+            #endif
+            return
+        }
         unopened = screen
         warn("\(screen) can't be opened")
         window.close()
@@ -262,15 +272,38 @@ final class StartApp {
         openArrivals()
     }
 
+    private var openWindows: ArraySlice<(HandlerWindow, LoomNavigationHost)> {
+        [(window, pages)] + chats.contexts.map { ($0.window, $0.bindings.rootNavigation()) }
+    }
+
+    private var waitingQuit: (() -> Void)?
+    private func leave(_ windows: ArraySlice<(HandlerWindow, LoomNavigationHost)>, then quit: @escaping () -> Void) {
+        if shared.lock.state.isLocked {
+            if windows.contains(where: { window, pages in pages.asksWhenReplaced || LoomModals.controllers(in: window).contains { $0.holdsInput && !shared.lock.isLockScreen($0) } }) { waitingQuit = quit }
+            else { quit() }
+            return
+        }
+        let window = windows.first?.0 ?? window, next = { [weak self] in
+            guard let self, !windows.isEmpty else {
+                AppQuit.isAgreed = self?.shared.lock.state.isLocked == false
+                return quit()
+            }
+            leave(windows.dropFirst(), then: quit)
+        }
+        guard windows.first?.1.asksBeforeClosing(window, then: next) ?? shared.asksBeforeStoppingExport(in: window, then: next) else { return next() }
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+    }
+
     private func saveBeforeExit() {
         isSaved = true
         let deadline = DispatchTime.now() + Self.savingTime, written = DispatchGroup()
         main?.saveChat(until: deadline)
         chats.contexts.forEach { ChatController<StartContext>.binding($0.bindings.rootNavigation().controller)?.saveBeforeLeaving(until: deadline) }
+        ChatUnfinishedEdits.store()
         PendingChatRemovals.commitAll()
         for queue in [Postbox.sharedQueue, AccountManager<TelegramAccountManagerTypes>.sharedQueue] {
-            written.enter()
-            queue.async { queue.justDispatch { written.leave() } }
+            written.enter(); queue.async { queue.justDispatch { written.leave() } }
         }
         _ = written.wait(timeout: deadline)
     }

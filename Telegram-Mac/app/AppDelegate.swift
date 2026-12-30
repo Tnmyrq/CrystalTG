@@ -7,7 +7,6 @@ import TelegramCore
 import Foundation
 import LoomAppKit; import PlatformMac
 import AppAnalytics
-import AppWiring
 import Quartz
 import NetworkPrimitives
 import MTProtoRustEngine
@@ -29,7 +28,6 @@ import HTMLBubbles
 import LocalAgent
 import LockdownDialogs
 import ChatHistoryModel
-import LocalAnimations
 
 import TelegramCallsCore
 import TelegramTheme
@@ -87,9 +85,6 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSWindowDelegate {
     var containerUrl:String!
 
     private let sharedContextPromise = Promise<SharedApplicationContext>()
-    private var sharedContextOnce: Signal<SharedApplicationContext, NoError> {
-        return sharedContextPromise.get() |> take(1) |> deliverOnMainQueue
-    }
     private(set) var sharedApplicationContextValue: SharedApplicationContext?
     private(set) var supportAccountContextValue: SupportAccountContext?
 
@@ -114,6 +109,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSWindowDelegate {
     private var analyticsForegroundStart: TimeInterval?
     private(set) var appEncryption: AppEncryptionParameters!
     private var memoryPressureMonitor: MemoryPressureMonitor?
+    private var renderingVisibility: RenderingVisibility?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -149,6 +145,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSWindowDelegate {
         LaunchTimelineRecorder.shared.observe(window: window)
         #endif
         memoryPressureMonitor = MemoryPressureMonitor()
+        renderingVisibility = RenderingVisibility()
         ImageDecodeClient.synchronousQueue.async {
             migrateWallpapersToEightBitChannels()
         }
@@ -846,10 +843,10 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSWindowDelegate {
             let primary = sharedApplicationContext.sharedContext.activeAccounts |> map { $0.primary }
             let launch = primaryAccountLaunch(primary, initialData: { account -> Signal<(LaunchSettings?, AccountContextInitialData), NoError> in
                 let action = sharedContext.getLaunchActionOnce(for: account.id)
-                return account.postbox.transaction { transaction -> (LaunchSettings?, AccountContextInitialData) in
-                    let settings = action.map { LaunchSettings(applyText: nil, previousText: nil, navigation: $0) }
-                        ?? transaction.getPreferencesEntry(key: ApplicationSpecificPreferencesKeys.launchSettings)?.get(LaunchSettings.self)
-                    return (settings, AccountContextInitialData.read(transaction, peerId: account.peerId))
+                let engine = TelegramEngine(account: account)
+                let stored = engine.data.get(TelegramEngine.EngineData.Item.Configuration.ApplicationSpecificPreference(key: ApplicationSpecificPreferencesKeys.launchSettings))
+                return combineLatest(stored, engine.initialContextData()) |> map { stored, initialData in
+                    (action.map { LaunchSettings(applyText: nil, previousText: nil, navigation: $0) } ?? stored?.get(LaunchSettings.self), initialData)
                 }
             }, folders: { account in
                 chatListFilterPreferences(engine: TelegramEngine(account: account))
@@ -954,7 +951,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSWindowDelegate {
         #if DEBUG
         LaunchTimelineRecorder.loggerReady = true
         #endif
-        isolatedServiceLoggerReady()
+        AppServiceLog.loggerReady()
     }
 
     static private(set) var previousRunCrashed = false
@@ -1015,7 +1012,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSWindowDelegate {
             }
             if let context = self.currentApplicationContext?.context {
                 pendingURL = nil
-                if TelegramLoomPlugins.link(url, context: context) { return }
+                if TelegramLoomPlugins.existing(context)?.interface.openLink(url) == true { return }
                 if context.appConfiguration.getGeneralValue("dev", orElse: 0) == 1,
                    let components = URLComponents(string: url), components.scheme == "tg", components.host == "voxelclash",
                    let gameLink = components.queryItems?.first(where: { $0.name == "url" })?.value,
@@ -1054,18 +1051,6 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSWindowDelegate {
         Analytics.shared.send(AnalyticsEvents.appForeground())
     }
 
-    func applicationDidHide(_ notification: Notification) {
-        updateRenderingVisibility()
-    }
-
-    func applicationDidUnhide(_ notification: Notification) {
-        updateRenderingVisibility()
-    }
-
-    func applicationDidChangeOcclusionState(_ notification: Notification) {
-        updateRenderingVisibility()
-    }
-
     func applicationDidChangeScreenParameters(_ notification: Notification) {
         updateDisplayColorSpace()
     }
@@ -1077,12 +1062,6 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSWindowDelegate {
         setDisplayColorSpace(windowColorSpace)
         setDisplayColorSpace(screenColorSpace, target: .viewer)
         setIconColorSpace(windowColorSpace)
-    }
-
-    private func updateRenderingVisibility() {
-        let visible = !Platform.current.application.isHidden && Platform.current.application.isVisible
-        LoomScreenFrames.shared.isForeground = visible
-        setLottieRenderingSuspended(!visible)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -1204,6 +1183,7 @@ class AppDelegate: NSResponder, NSApplicationDelegate, NSWindowDelegate {
         }
         enumerateAccountContexts(save)
         supportAccountContextValue?.chats.contexts.forEach(save)
+        ChatUnfinishedEdits.store()
         #if !APP_STORE
         if updateAppIfNeeded(completion: { sender.reply(toApplicationShouldTerminate: true) }) {
             return .terminateLater

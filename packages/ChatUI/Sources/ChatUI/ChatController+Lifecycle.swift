@@ -1,13 +1,12 @@
 import TelegramCore; import InputDataUI
-import Postbox
 import SwiftSignalKit
 import HiddenChats
 
 enum ChatTask: Hashable {
-    case addMembers, appearance, buttonCallback, comments, composerMessages, date, deleteChat, editedMedia, editedMessage, editedPhoto, failures, focus
-    case joinRequests, jump, linkPreview, members, messagesToDelete, nextUnseen, peek, reading, readingReactions, recording
-    case report, rewrite, selectRange, selection, sidebarFocus, slowMode, suggestions, topic, unblock, walletAddress
-    case pin(MessageId), poll(MessageId), transcription(MessageId)
+    case addMembers, appearance, buttonCallback, comments, composerFocus, composerMessages, date, deleteChat, editedMedia, editedMessage, editedPhoto, failures, focus
+    case joinRequests, jump, linkPreview, members, messagesToDelete, nextUnseen, peek, phoneNumber, reading, readingReactions, recording
+    case report, rewrite, selectRange, selectedMessages, selection, sidebarFocus, slowMode, suggestions, topic, unblock, walletAddress
+    case pin(EngineMessage.Id), poll(EngineMessage.Id), transcription(EngineMessage.Id)
 }
 
 extension ChatController {

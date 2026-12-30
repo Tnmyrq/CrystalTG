@@ -3,8 +3,6 @@ import PlatformServices; import FoundationUtils
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import TelegramTheme
-import TelegramUtils
 import InputDataUI
 import LoomCore
 import LoomUI
@@ -57,14 +55,14 @@ final class ChatListLoomFolders {
         let colors = item.presentation.colors
         let appearance = folderText.appearanceRevision(colors: [colors.border, colors.accent, colors.grayText, colors.text])
         let tabs = item.tabs.map { tab -> Value in
-            let id = String(tab.folderSharingId), badge = item.counters.count(for: tab)
+            let id = String(tab.folderId), badge = item.counters.count(for: tab)
             return ["id": .string(id), "title": .string(tab.title), "icon": .string(FolderIcon(tab).emoticon.iconName), "entities": LoomInputRichText.displayRecords(tab.entities),
                     "animatesEmoji": .bool(tab.enableAnimations), "isAgents": .bool(ChatListAgentsFolder.isAgents(tab)),
                     "matchesSelection": .bool(tab == item.selected), "unreadCount": badge.map { .int($0.count) } ?? .null,
                     "hasUnmutedUnread": .bool(badge?.hasUnmutedUnread == true),
                     "badgeFilterRevision": badge.map { .int(folderText.badgeFilterRevision($0.filter, id: id)) } ?? .null]
         }
-        folderText.retain(titles: Set(item.tabs.map { String($0.folderSharingId) }))
+        folderText.retain(titles: Set(item.tabs.map { String($0.folderId) }))
         let facts: [Value] = [.list(tabs), .bool(context.isPremium), .int(appearance)]
         guard facts != lastFolders else { return }
         lastFolders = facts
@@ -106,7 +104,7 @@ final class ChatListLoomFolders {
 
     func showMenu(_ items: [ContextMenuItem], tab: ChatListFilter, event: PlatformInputEvent?) {
         guard menuProgress?.isActive != true, let screen, let view = screen.loomView else { return }
-        let key = String(tab.folderSharingId)
+        let key = String(tab.folderId)
         let id = "folder." + key
         menuProgress = LoomSpinnerBinding { [weak view] pending in
             view?.publish("pendingFolder", .string(pending ? key : ""))
@@ -124,7 +122,7 @@ final class ChatListLoomFolders {
     private func handleStripScroll(_ event: PlatformInputEvent) -> Bool {
         if forwardStoryScrollIfTracking(event) { return true }
         let delta = event.scrollingDeltaY
-        guard delta != 0, let loomView = screen?.loomView, let strip = loomView.element(id: "folderStrip") else {
+        guard delta != 0, event.hasPreciseScrollingDeltas, let loomView = screen?.loomView, let strip = loomView.element(id: "folderStrip") else {
             return false
         }
         let offset = strip.scrollOffset.x

@@ -17,3 +17,40 @@ test "A new caption draws the preview again" {
     set(label: "Another caption")
     expectCall("ui.publish")
 }
+
+test "a typed address or caption counts as unsaved until it is put back" {
+    handle("appear")
+    expect(!hasDraft())
+    type("address", "telegram.org")
+    handle("appear")
+    expect(hasDraft())
+    set(address: "")
+    expect(!hasDraft())
+    set(label: "Telegram")
+    expect(hasDraft())
+}
+
+test "a changed preview choice counts as unsaved until it is put back" {
+    scenario("preview")
+    handle("appear")
+    expect(!hasDraft())
+    handle("toggle", args: ["visibility"])
+    expect(hasDraft())
+    handle("toggle", args: ["visibility"])
+    expect(!hasDraft())
+    handle("toggle", args: ["position"])
+    expect(hasDraft())
+    handle("toggle", args: ["position"])
+    handle("toggle", args: ["media"])
+    expect(hasDraft())
+    handle("toggle", args: ["media"])
+    expect(!hasDraft())
+}
+
+test "the choices of a saved link are not a change" {
+    scenario("noImage")
+    handle("appear")
+    expect(!hasDraft())
+    handle("toggle", args: ["position"])
+    expect(hasDraft())
+}

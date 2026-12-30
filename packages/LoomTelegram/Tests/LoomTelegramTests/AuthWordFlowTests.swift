@@ -25,10 +25,8 @@ final class AuthWordFlowTests: XCTestCase {
         .record(["ready": .bool(true), "locked": .bool(locked), "error": .string(error ?? ""), "errorRevision": .int(error == nil ? 0 : errorRevision), "kind": .string(kind), "startsWith": startsWith.map(Value.string) ?? .null, "number": .string("+1 555 123 4567")])
     }
 
-    private func makeRuntime(_ initial: Value) throws -> LoomRuntime {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { root.deleteLastPathComponent() }
-        let source = try String(contentsOf: root.appendingPathComponent("AuthUI/Sources/AuthUI/Loom/auth.word.loom"), encoding: .utf8)
+    private func makeRuntime(_ initial: Value) throws -> LoomRustSession {
+        let file = featureLoomFile("AuthUI/Sources/AuthUI/Loom/auth.word.loom")
         let libraries = LoomTelegramLibraries.registry()
         libraries.implementSource("auth.step") { [unowned self] args, _, update in
             XCTAssertEqual(args.first, .string("word")); self.update = update; update(initial); return {}
@@ -37,16 +35,16 @@ final class AuthWordFlowTests: XCTestCase {
         libraries.implementAction("auth.checkWord") { [unowned self] _, _ in self.calls.append("edited") }
         libraries.implementAction("auth.resendCode") { [unowned self] _, _ in self.calls.append("resend") }
         libraries.implementAction("ui.shakeWhole") { [unowned self] args, _ in self.calls.append("shake:" + (args.first?.text ?? "")) }
-        let doc = try Document(data: LoomCompiler.compile(source, prelude: LoomPrelude.telegram, libraries: libraries, trust: .app).encoded())
+        let doc = try Document(data: compileFeatureLoom(file, libraries: libraries).encoded())
         XCTAssertEqual(doc.meta["analytics"], .string("auth.word"))
         XCTAssertEqual(doc.meta["acceptsFocus"], .bool(false))
-        let runtime = LoomRuntime(document: doc, libraries: libraries, trust: .app)
+        let runtime = LoomRustSession(document: doc, libraries: libraries, trust: .app)
         runtime.activateSources()
         _ = runtime.flush()
         return runtime
     }
 
-    private func type(_ runtime: LoomRuntime, length: Int) throws {
+    private func type(_ runtime: LoomRustSession, length: Int) throws {
         let field = try XCTUnwrap(find(runtime, "word"))
         runtime.perform(action: try XCTUnwrap(field.style.onChange), on: field, arguments: [.record(["kind": .string("type"), "length": .int(length)])])
         _ = runtime.flush()
@@ -89,8 +87,8 @@ final class AuthWordFlowTests: XCTestCase {
         let field = try XCTUnwrap(find(word, "word"))
         XCTAssertEqual(field.style.placeholder, "Login.EnterWordPlaceholder")
         XCTAssertEqual(field.style.rich, .record(["plainGrowing": .bool(true)]))
-        let layout = LayoutEngine(measurer: FixedMeasurer())
-        layout.layout(word.root, in: CGSize(width: 380, height: 550))
+        let layout = FixedMeasurer()
+        layout.layout(word, in: CGSize(width: 380, height: 550))
         let box = try XCTUnwrap(find(word, "wordBox"))
         XCTAssertEqual(field.frame, CGRect(origin: .zero, size: box.frame.size).insetBy(dx: 20, dy: 0))
         XCTAssertTrue(try XCTUnwrap(find(word, "underline")).style.aboveNatives)
@@ -136,12 +134,15 @@ final class AuthWordFlowTests: XCTestCase {
         context.libraries = try XCTUnwrap(runtime.libraries)
         let view = LoomView(document: runtime.document, context: context, frame: CGRect(origin: .zero, size: size), trust: .app)
         view.updateNow()
-        let element = view.element(id:)
-        let rect = view.rect(of:)
+        let element = { (id: String) -> Element? in
+            guard view.rustOnly, view.rustDeferredLayout, id == "resend" else { return view.element(id: id) }
+            return view.displayedPart(id: id).flatMap { view.rustPage?.text(identity: $0.identity) }
+        }
+        let rect: (Element) -> CGRect = view.rect(of:)
         #else
-        LayoutEngine(measurer: FixedMeasurer()).layout(runtime.root, in: size)
+        FixedMeasurer().layout(runtime, in: size)
         let element = { (id: String) in find(runtime, id) }
-        let rect = { (element: Element) in element.frameInRoot }
+        let rect = { (element: Element) in element.layoutFrameInRoot }
         #endif
 
         let resend = try XCTUnwrap(element("resend"))

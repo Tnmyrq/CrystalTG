@@ -3,7 +3,6 @@ import Foundation; import LoomCore; import LoomUI; import ThemeInk
 import FoundationUtils
 import TelegramCore
 import Localization
-import Postbox
 import SwiftSignalKit
 import Colors
 import LoomNavigation
@@ -13,11 +12,13 @@ public final class Appearance : ValueEquatable {
     public var presentation: TelegramPresentationTheme
     public let rightToLeft: Bool
     public let timeZone: String
-    public init(language: TelegramLocalization, presentation: TelegramPresentationTheme, rightToLeft: Bool = LoomInterfaceDirection.isRightToLeft, timeZone: String = NSTimeZone.default.identifier) {
+    public let day: Int32
+    public init(language: TelegramLocalization, presentation: TelegramPresentationTheme, rightToLeft: Bool = LoomInterfaceDirection.isRightToLeft, timeZone: String = NSTimeZone.default.identifier, day: Int32? = nil) {
         self.language = language
         self.presentation = presentation
         self.rightToLeft = rightToLeft
         self.timeZone = timeZone
+        self.day = day ?? AppearanceObservers.currentDay()
     }
     
     public var languageCode: String {
@@ -31,7 +32,7 @@ public final class Appearance : ValueEquatable {
 
 extension Appearance {
     public func isValueEqual(to rhs: Appearance) -> Bool {
-        return language === rhs.language && presentation === rhs.presentation && rightToLeft == rhs.rightToLeft && timeZone == rhs.timeZone
+        return language === rhs.language && presentation === rhs.presentation && rightToLeft == rhs.rightToLeft && timeZone == rhs.timeZone && day == rhs.day
     }
 }
 
@@ -89,7 +90,7 @@ final class AppearanceObservers {
         removeClock()
     }
 
-    private static func currentDay() -> Int32 {
+    fileprivate static func currentDay() -> Int32 {
         let timeinfo = DateUtils.localTime(time(nil))
         return timeinfo.tm_year * 1000 + timeinfo.tm_yday
     }
@@ -170,7 +171,7 @@ final class AppearanceObservers {
         }
         let index = observers.add(subscriber)
         if let language, let presentation {
-            subscriber.putNext(Appearance(language: language, presentation: presentation))
+            subscriber.putNext(Appearance(language: language, presentation: presentation, day: currentDay()))
         }
         return ActionDisposable {
             Queue.mainQueue().async {
@@ -198,7 +199,7 @@ final class AppearanceObservers {
         let current = revision
         for observer in observers.copyItems() {
             guard revision == current else { break }
-            observer.putNext(Appearance(language: language, presentation: presentation))
+            observer.putNext(Appearance(language: language, presentation: presentation, day: currentDay()))
         }
     }
 }

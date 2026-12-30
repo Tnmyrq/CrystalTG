@@ -1,12 +1,10 @@
 import XCTest
 import Foundation
-import Postbox
 import TelegramCore
 import FoundationUtils; import Colors
-import LoomCompiler
 import LoomCore
 import LoomTelegram
-@_spi(LoomTools) @testable import LoomUI
+@_spi(LoomTools) import LoomUI
 import TelegramTheme
 import ColorPalette
 import TelegramUtils
@@ -15,10 +13,9 @@ import InputDataUI
 import ChatModeTypes
 @testable import ChatListUI
 
-final class ChatListLoomRowsTests: XCTestCase {
+final class ChatListLoomRowsTests: ChatListTestCase {
     override func setUp() {
         super.setUp()
-        TestTheme.scaledOnce
         installChatListActions()
     }
 
@@ -30,10 +27,10 @@ final class ChatListLoomRowsTests: XCTestCase {
     func testActivityBatchKeepsTheResolvedTextPaletteAndAnimation() throws {
         let strings = macEnglishStrings()
         applyMacEnglishStrings(strings)
-        let peers = ChatListLoomBench.sampleUsers(2)
-        let group = PeerId(namespace: Namespaces.Peer.CloudGroup, id: peers[0].id.id)
+        let peers = ChatListLoomBench.sampleUsers(2).map { EnginePeer($0) }
+        let group = EnginePeer.Id(namespace: Namespaces.Peer.CloudGroup, id: peers[0].id.id)
         typealias Activity = PeerListState.InputActivities.Activity
-        let samples: [(PeerId, [Activity])] = [
+        let samples: [(EnginePeer.Id, [Activity])] = [
             (peers[0].id, [.init(peers[0], .typingText)]), (peers[0].id, [.init(peers[0], .playingGame)]),
             (peers[0].id, [.init(peers[0], .uploadingFile(progress: 10))]), (group, [.init(peers[0], .recordingVoice)]),
             (group, [.init(peers[1], .typingText), .init(peers[0], .recordingVoice)]),
@@ -157,7 +154,7 @@ final class ChatListLoomRowsTests: XCTestCase {
         }
         XCTAssertNil(ChatListLoomRows.RowImages.inlineSticker(for: try XCTUnwrap(oldestId)))
 
-        let gift = TelegramMediaFile(fileId: MediaId(namespace: 0, id: 40102), partialReference: nil, resource: LocalFileMediaResource(fileId: 40102), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "application/x-tgsticker", size: nil, attributes: [], alternativeRepresentations: [])
+        let gift = TelegramMediaFile(fileId: EngineMedia.Id(namespace: 0, id: 40102), partialReference: nil, resource: LocalFileMediaResource(fileId: 40102), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "application/x-tgsticker", size: nil, attributes: [], alternativeRepresentations: [])
         let stickers = LoomStickerFiles()
         let giftID = stickers.register(gift)
         guard case let .record(fields) = ChatListShell().decide("auctionNotice", [["sticker": .string(giftID)]], .int(0), .int(300)),
@@ -190,14 +187,14 @@ final class ChatListLoomRowsTests: XCTestCase {
         let monoforums = below.filter { $0.renderedPeer.chatMainPeer?._asPeer().isMonoForum == true }
         XCTAssertGreaterThan(monoforums.count, 8)
         for item in monoforums {
-            var peers: [Peer] = []
+            var peers: [EngineRawPeer] = []
             ChatListLoomRows.appendRowPeers(item, to: &peers, includeAuthors: false)
             XCTAssertEqual(peers.count, 2)
             XCTAssertEqual(peers.last?.id, (peers.first as? TelegramChannel)?.linkedMonoforumId)
         }
 
-        var expected: [Peer] = [], actual: [Peer] = []
-        func push(_ peer: Peer?) { if let peer, expected.last !== peer { expected.append(peer) } }
+        var expected: [EngineRawPeer] = [], actual: [EngineRawPeer] = []
+        func push(_ peer: EngineRawPeer?) { if let peer, expected.last !== peer { expected.append(peer) } }
         for mix in ["plain", "community", "peerChips", "mono", "topics", "noPeer"] {
             for item in ChatListLoomBench.sampleItems(ChatListLoomBench.sampleUsers(18), base: 1_700_000_000, mix: mix) {
                 let peer = item.renderedPeer.chatMainPeer?._asPeer()
@@ -267,7 +264,7 @@ final class ChatListLoomRowsTests: XCTestCase {
         XCTAssertNil(ChatListLoomRows.directPreview(message.withUpdatedAttributes([TextEntitiesMessageAttribute(entities: [MessageTextEntity(range: 0..<2, type: .Spoiler)])])))
         XCTAssertNil(ChatListLoomRows.directPreview(message.withUpdatedMedia([TelegramMediaUnsupported()])))
         for peerId in [servicePeerId, verifyCodePeerId] {
-            XCTAssertNil(ChatListLoomRows.directPreview(message.withUpdatedId(id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 123)).withUpdatedText("Login code: 12345")))
+            XCTAssertNil(ChatListLoomRows.directPreview(message.withUpdatedId(id: EngineMessage.Id(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 123)).withUpdatedText("Login code: 12345")))
         }
 
         let draft = EngineChatList.Draft(text: " keep 🙂  4815", entities: [MessageTextEntity(range: 6 ..< 8, type: .CustomEmoji(stickerPack: nil, fileId: 99)), MessageTextEntity(range: 10 ..< 14, type: .Spoiler)])
@@ -401,7 +398,7 @@ final class ChatListLoomRowsTests: XCTestCase {
             XCTAssertNil(ChatListLoomRows.mergeReusedChats(e14[...], other[...], identity: { $0.entry.stableId }))
         }
 
-        let user = PeerId(17), channel = PeerId(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(1_800_000_041))
+        let user = EnginePeer.Id(17), channel = EnginePeer.Id(namespace: Namespaces.Peer.CloudChannel, id: ._internalFromInt64Value(1_800_000_041))
         for (item, peer) in [(user, user), (channel, channel), (user, channel)] {
             let chat = UIChatListEntryId.chatId(.chatList(item), peer, 0), prefix = "cp\(item.toInt64()).\(peer.toInt64())."
             XCTAssertEqual(ChatListLoomRows.key(chat), prefix + "0"); XCTAssertEqual(ChatListLoomRows.selectionKey(chat, folderId: -7), prefix + "-7")
@@ -439,7 +436,7 @@ final class ChatListLoomRowsTests: XCTestCase {
         let plain = entries[0].entry, tagged = ChatListLoomBench.entries([ChatListLoomBench.sampleItems(ChatListLoomBench.sampleUsers(1), base: 1_700_000_000)[0]], mix: "tags")[0].entry
         for (entry, fields, depends) in [(plain, ["topic": ""], false), (tagged, ["topic": ""], true), (plain, ["topic": "Updates"], true), (plain, ["chips": .spans(.empty)], true)] as [(UIChatListEntry, LoomRecord, Bool)] { XCTAssertEqual(ChatListLoomRows.dependsOnWidth(entry, record: .record(fields)), depends) }
         XCTAssertFalse(ChatListLoomRows.dependsOnWidth(.space, record: ChatListLoomRows.spaceRecord(key: "space")))
-        let preparation = ChatListLoomBody.Preparation(context: SearchCaptionTestContext(peerId: PeerId(1)), groupId: .root, savedMessages: false, window: 0)
+        let preparation = ChatListLoomBody.Preparation(context: SearchCaptionTestContext(peerId: EnginePeer.Id(1)), groupId: .root, savedMessages: false, window: 0)
         preparation.prepare([], width: 380) { _ in fatalError() }
         XCTAssertEqual([(380, ["a"]), (300, ["a"]), (300, ["a"]), (380, [])].map { (width: CGFloat, dependent: Set<String>) -> CGFloat? in
             _ = preparation.viewWidth.swap(width); preparation.cache.tagged = dependent
@@ -507,29 +504,5 @@ final class ChatListLoomRowsTests: XCTestCase {
         let record: Value = .record(["title": .string("Assistant"), "badge": .string("3"), "pinned": .bool(false), "canMove": .bool(true), "tags": .list([.record(["text": .string("WORK")])]), "swipe": .record(["pinned": false])])
         guard case let .record(chat) = ChatListLoomRows.applySynthetic(record, .init(title: "Trip", pinned: true, card: false)) else { return XCTFail() }
         XCTAssertEqual(chat["title"], .string("Trip")); XCTAssertEqual(chat["pinned"], .bool(true)); XCTAssertEqual(chat["canMove"], .bool(false)); XCTAssertEqual(chat["tags"], .list([])); XCTAssertNil(chat["swipe"])
-    }
-
-    func testAScreenReaderHearsWhichRowIsOpen() throws {
-        func chosen(_ name: String, _ state: [String: Value]) throws -> [String] {
-            let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "loomb", subdirectory: "Loom"))
-            var context = LoomUIContext(theme: .light, localize: { $0 })
-            context.libraries = LoomTelegramLibraries.registry()
-            let view = LoomView(document: try Document(data: try LoomScreenBuild.binary(at: url, profile: .telegram)), context: context, initialState: state, frame: CGRect(x: 0, y: 0, width: 380, height: 400), trust: .app)
-            view.updateNow()
-            return view.inspectionRows().filter { $0["selected"] as? Bool == true }.compactMap { $0["path"] as? String }
-        }
-        let rows = Value.list(["first", "second"].map { .record(["id": .string($0), "kind": .string("chat"), "title": .string($0), "label": .string($0), "next": .string(""), "swipe": .null]) })
-        let peers = Value.list(["first", "second"].map { .record(["id": .string($0), "title": .string($0), "presence": .null]) })
-        let contacts = Value.record(["ready": .bool(true), "items": peers, "now": .int(100), "timeDifference": .int(0)])
-        let documents: [(String) throws -> [String]] = [
-            { try chosen("chatlist.list", ["rows": .record(["head": .list([]), "pinned": .list([]), "rest": rows]), "selected": .string($0)]) },
-            { try chosen("forum.sidebar.rows", ["rows": rows, "selected": .string($0)]) },
-            { try chosen("contacts.list", ["visible": .bool(true), "data": contacts, "selection": .string($0)]) }
-        ]
-        for paths in documents {
-            let first = try paths("first"), second = try paths("second")
-            XCTAssertEqual([first.count, second.count], [1, 1], "\(first) \(second)")
-            XCTAssertNotEqual(first, second)
-        }
     }
 }

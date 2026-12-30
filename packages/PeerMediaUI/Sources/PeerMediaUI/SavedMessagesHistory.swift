@@ -6,7 +6,6 @@ import InputDataUI
 import LoomCore
 import LoomUI
 import PeerMediaPaging
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -15,7 +14,7 @@ import TelegramTheme
 import TelegramUtils
 
 final class SavedMessagesHistory {
-    static func voteRestriction(poll: TelegramMediaPoll, chatPeer: Peer?) -> Value {
+    static func voteRestriction(poll: TelegramMediaPoll, chatPeer: EngineRawPeer?) -> Value {
         return .record([
             "countries": .list(poll.countries.map { .string($0) }),
             "restrictToSubscribers": .bool(poll.restrictToSubscribers),
@@ -30,11 +29,11 @@ final class SavedMessagesHistory {
     private var appliedWallpaper: TableBackgroundMode?
     private var query = ""
     private var searchResult: SearchMessagesResultState?
-    private var searchedPolls: [MessageId: TelegramMediaPoll] = [:]
+    private var searchedPolls: [EngineMessage.Id: TelegramMediaPoll] = [:]
 
     init<Context: AccountContextProtocol>(
         context: Context,
-        peerId: PeerId,
+        peerId: EnginePeer.Id,
         isEmbeddedInProfile: Bool,
         profileTheme: Signal<ProfileColors?, NoError>,
         analyticsContext: AnalyticsContext?
@@ -50,7 +49,6 @@ final class SavedMessagesHistory {
                 mode: .thread(mode: .saved(origin: .init(peerId: peerId, namespace: 0, id: 0))),
                 isSavedMessages: true,
                 tag: nil,
-                scrollTopEvent: "savedScrollTop",
                 voteEvent: "savedVote",
                 closeEvent: "savedClosePoll",
                 revealEvent: "savedRevealMedia",
@@ -85,7 +83,7 @@ final class SavedMessagesHistory {
             guard let self else { return ([], { _ in .null }) }
             let found = (self.searchResult?.messages ?? []).map { message in
                 let updated = self.searchedPolls[message.id].map { message.withUpdatedMedia([$0]) } ?? message
-                return MessageHistoryEntry(message: updated, isRead: true, location: nil, monthLocation: nil, attributes: .init(authorIsContact: false))
+                return EngineRawMessageHistoryEntry(message: updated, isRead: true, location: nil, monthLocation: nil, attributes: .init(authorIsContact: false))
             }
             let messages = self.query.isEmpty ? self.driver.page?.history.entries ?? [] : found
             let chatEntries: [ChatHistoryEntry] = messageEntries(
@@ -141,9 +139,6 @@ final class SavedMessagesHistory {
         searchedPolls.removeAll()
         driver.resetToLatest()
         driver.publish()
-        if let view = driver.historyView, let scroll = view.firstScroll() {
-            view.scroll(scroll, toOffset: 0, animated: false)
-        }
         guard !query.isEmpty else { return }
         let location: SearchMessagesLocation = .peer(peerId: driver.context.peerId, fromId: nil, tags: nil, reactions: nil, threadId: driver.peerId.toInt64(), minDate: nil, maxDate: nil)
         let messages = driver.context.engine.messages

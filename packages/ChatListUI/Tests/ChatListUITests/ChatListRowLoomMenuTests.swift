@@ -1,26 +1,14 @@
 import XCTest
 import FoundationUtils; import Colors
 import LocalAnimations
-import InlineStickerLayer
 import InputDataUI
 import LoomCore
 import LoomTelegram
 import LoomUI
 import TelegramCore
-import Postbox
 @testable import ChatListUI
 
-final class ChatListRowLoomMenuTests: XCTestCase {
-    override func setUp() {
-        super.setUp()
-        TestTheme.scaledOnce
-    }
-
-    private func field(_ value: Value, _ key: String) -> Value? {
-        guard case let .record(record) = value else { return nil }
-        return record[key]
-    }
-
+final class ChatListRowLoomMenuTests: ChatListTestCase {
     private func soundMenu(_ log: @escaping (String) -> Void) -> ContextMenuItem {
         let sound = ContextMenuItem("Sound", itemImage: MenuAnimation.menu_music.rawValue)
         let list = LoomMenuHost()
@@ -139,11 +127,11 @@ final class ChatListRowLoomMenuTests: XCTestCase {
     }
 
     func testBirthdayMenuKeepsItsAvatarAndPeerAction() throws {
-        let id = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
-        let accountId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2))
+        let id = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(42))
+        let accountId = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2))
         let peer = TelegramUser(id: id, accessHash: nil, firstName: "Maya", lastName: nil, username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [.isVerified], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
-        var opened: PeerId?
-        let menu = ChatListRowMenu.birthdays([peer], accountId: accountId) { opened = $0 }
+        var opened: EnginePeer.Id?
+        let menu = ChatListRowMenu.birthdays([EnginePeer(peer)], accountId: accountId) { opened = $0 }
         let record = try XCTUnwrap(menu.record.asList?.first)
         XCTAssertEqual(field(record, "title"), .string("Maya"))
         XCTAssertEqual(field(record, "image"), .string("peer:" + String(id.toInt64())))
@@ -156,7 +144,7 @@ final class ChatListRowLoomMenuTests: XCTestCase {
         XCTAssertNil(opened)
         menu.perform(try XCTUnwrap(field(record, "id")))
         XCTAssertEqual(opened, id)
-        let own = try XCTUnwrap(ChatListRowMenu.birthdays([peer], accountId: id) { _ in }.record.asList?.first)
+        let own = try XCTUnwrap(ChatListRowMenu.birthdays([EnginePeer(peer)], accountId: id) { _ in }.record.asList?.first)
         XCTAssertNil(field(own, "nameMark"))
     }
 }

@@ -66,40 +66,39 @@ final class ChatListShell {
         return live ?? bundled
     }
 
-    private var built: (runtime: LoomRuntime, generation: Int)?
+    private var built: (session: LoomRule, generation: Int)?
     private var isStale: Bool { built?.generation != Self.generation }
 
-    private var runtime: LoomRuntime {
+    private var session: LoomRule {
         let document = Self.document
-        if let built, built.generation == Self.generation { return built.runtime }
-        let runtime = LoomRuntime(document: document, environment: LoomStrings.shared, libraries: .standard, trust: .app)
-        built = (runtime, Self.generation)
+        if let built, built.generation == Self.generation { return built.session }
+        let session = LoomRule(document: document, environment: LoomStrings.shared, libraries: .standard, trust: .app)
+        built = (session, Self.generation)
         placement = Layout()
         viewportLayout = Layout()
         dockLayout = Layout()
         bottomLayout = Layout()
         listInput = nil
-        if let configuration { runtime.handle("configure", [configuration]) }
-        panels = ChatListSlots(runtime.value(of: "panels"))
-        return runtime
+        if let configuration { session.handle("configure", [configuration]) }
+        panels = ChatListSlots(session.value(of: "panels"))
+        return session
     }
     #else
     private static let document = bundled
     private let isStale = false
-    private lazy var runtime = LoomRuntime(document: Self.document, environment: LoomStrings.shared, libraries: .standard, trust: .app)
+    private lazy var session = LoomRule(document: Self.document, environment: LoomStrings.shared, libraries: .standard, trust: .app)
     #endif
 
-    private(set) lazy var panels = ChatListSlots(runtime.value(of: "panels"))
+    private(set) lazy var panels = ChatListSlots(session.value(of: "panels"))
     private(set) var configuration: Value?
     private struct Layout {
         var input: [CGFloat] = []
         var slots = ChatListSlots()
 
-        mutating func resolve(_ runtime: LoomRuntime, _ handler: String, _ output: String, _ values: [CGFloat]) -> ChatListSlots {
+        mutating func resolve(_ session: LoomRule, _ handler: String, _ output: String, _ values: [CGFloat]) -> ChatListSlots {
             if input != values {
                 input = values
-                runtime.handle(handler, values.map { .double(Double($0)) })
-                slots = ChatListSlots(runtime.value(of: output))
+                slots = ChatListSlots(session.run(handler, values.map { .double(Double($0)) }, reading: output))
             }
             return slots
         }
@@ -122,13 +121,13 @@ final class ChatListShell {
             "skin": .bool(LoomSkinHost.slots.contains("chatList.leading")), "titleActionWidth": .int(LoomSkinHost.chat?.titleActionWidth ?? 0),
             "tokens": LoomSkinHost.chat?.tokens ?? .record(LoomRecord()),
             "ownStories": .bool((state.stories?.accountItem?.storyCount ?? 0) > 0), "otherStories": .bool(state.stories?.items.isEmpty == false),
-            "premium": .bool(state.peer?.peer.isPremium == true), "multiple": .bool(state.filterData.tabs.count > 1),
+            "premium": .bool(state.peer?.isPremium == true), "multiple": .bool(state.filterData.tabs.count > 1),
             "forumPeer": .bool(state.forumPeer != nil), "parentArchive": .bool(parentArchive)
         ])
         guard input != configuration || isStale else { return }
         configuration = input
-        runtime.handle("configure", [input])
-        panels = ChatListSlots(runtime.value(of: "panels"))
+        session.handle("configure", [input])
+        panels = ChatListSlots(session.value(of: "panels"))
         placement.input.removeAll()
         viewportLayout.input.removeAll()
         dockLayout.input.removeAll()
@@ -137,22 +136,20 @@ final class ChatListShell {
     func decide(_ event: String, _ args: Value...) -> Value { decide(event, arguments: args) }
 
     func decide(_ event: String, arguments: [Value]) -> Value {
-        runtime.handle(event, arguments)
-        return runtime.value(of: "decision") ?? .null
+        session.run(event, arguments, reading: "decision") ?? .null
     }
 
     static let scopes: [Int32: ChatListSlots] = {
         let shell = ChatListShell()
-        shell.runtime.handle("searchScopes", [])
-        return Dictionary(uniqueKeysWithValues: (shell.runtime.value(of: "scopes")?.asList ?? []).map {
+        shell.session.handle("searchScopes", [])
+        return Dictionary(uniqueKeysWithValues: (shell.session.value(of: "scopes")?.asList ?? []).map {
             let scope = ChatListSlots($0)
             return (Int32(scope.number("tag")), scope)
         })
     }()
 
     func caption(_ kind: String, _ facts: LoomRecord = [:]) -> ChatListSlots {
-        runtime.handle("describe", [.string(kind), .record(facts)])
-        return ChatListSlots(runtime.value(of: "caption"))
+        ChatListSlots(session.run("describe", [.string(kind), .record(facts)], reading: "caption"))
     }
 
     private var listInput: Value?
@@ -162,25 +159,24 @@ final class ChatListShell {
     func listState(_ input: Value) -> String {
         if input != listInput {
             listInput = input
-            runtime.handle("listState", [input])
-            placeholder = runtime.value(of: "placeholder")?.asString ?? ""
-            banner = runtime.value(of: "banner")?.asString ?? ""
+            session.handle("listState", [input])
+            placeholder = session.value(of: "placeholder")?.asString ?? ""
+            banner = session.value(of: "banner")?.asString ?? ""
         }
         return banner
     }
 
     func title(forum: String?) -> String {
-        runtime.handle("title", [forum.map(Value.string) ?? .null])
-        return runtime.value(of: "titleText")?.asString ?? ""
+        session.run("title", [forum.map(Value.string) ?? .null], reading: "titleText")?.asString ?? ""
     }
 
     func arrange(width: CGFloat, buttons: CGFloat, sidebar: CGFloat, header: CGFloat, stories: CGFloat = 0, scale: CGFloat) -> ChatListSlots {
-        placement.resolve(runtime, "arrange", "frames", [width, buttons, sidebar, header, stories, scale])
+        placement.resolve(session, "arrange", "frames", [width, buttons, sidebar, header, stories, scale])
     }
 
     func viewport(_ size: CGSize, sidebar: CGFloat, stories: CGFloat) -> ChatListSlots {
-        let runtime = self.runtime
-        return viewportLayout.resolve(runtime, "measureViewport", "viewport", [size.width, size.height, sidebar, stories])
+        let session = self.session
+        return viewportLayout.resolve(session, "measureViewport", "viewport", [size.width, size.height, sidebar, stories])
     }
 
     func swipeProgress(_ delta: CGFloat?, width: CGFloat, short: Bool = false) -> CGFloat? {
@@ -188,26 +184,26 @@ final class ChatListShell {
     }
 
     func dock(_ size: CGSize, inset: CGFloat, downloads: Bool, undo: Bool) -> ChatListSlots {
-        dockLayout.resolve(runtime, "dock", "dockFrames", [size.width, size.height, inset, downloads ? 1 : 0, undo ? 1 : 0, System.backingScale])
+        dockLayout.resolve(session, "dock", "dockFrames", [size.width, size.height, inset, downloads ? 1 : 0, undo ? 1 : 0, System.backingScale])
     }
 
     func bottom(_ size: CGSize, top: CGFloat, overlay: CGRect?, stacked: Bool, inset: CGFloat) -> ChatListSlots {
-        bottomLayout.resolve(runtime, "bottom", "bottomFrames", [
+        bottomLayout.resolve(session, "bottom", "bottomFrames", [
             size.width, size.height, top, overlay?.minX ?? 0, overlay?.minY ?? 0, overlay?.width ?? -1, overlay?.height ?? 0,
             panels["scroll"] ? 1 : 0, stacked ? 1 : 0, panels["mini"] ? 1 : 0, inset
         ])
     }
 
     func search(_ state: PeerListState) -> (sections: [PeerListState.SelectedSearchTag], target: String) {
-        runtime.handle("beginSearch", [.record([
+        session.handle("beginSearch", [.record([
             "mode": .string(state.mode.shellMode), "focus": .bool(state.searchState == .Focus),
             "full": .bool(state.mode.isFullForum), "mini": .bool(state.splitState == .minimisize),
             "short": .bool(state.appear == .short), "forum": .bool(state.forumPeer != nil),
             "peer": .bool(state.peerTag != nil), "downloads": .bool(state.hasDownloads),
             "hashtag": .bool(state.hashtag != nil)
         ])])
-        let ids = runtime.value(of: "sections")?.asList ?? []
+        let ids = session.value(of: "sections")?.asList ?? []
         return (ids.compactMap { $0.asInt.flatMap(Int32.init(exactly:)).flatMap(PeerListState.SelectedSearchTag.init(rawValue:)) },
-                runtime.value(of: "target")?.asString ?? "")
+                session.value(of: "target")?.asString ?? "")
     }
 }

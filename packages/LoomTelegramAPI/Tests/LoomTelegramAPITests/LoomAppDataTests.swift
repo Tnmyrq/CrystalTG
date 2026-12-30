@@ -129,7 +129,7 @@ final class LoomAppDataTests: XCTestCase {
     private var writeSource: String { get throws { try loomFixture("Writes") } }
     private let backend = FakeBackend()
 
-    private func drainMainQueue(flushing runtime: LoomRuntime? = nil, passes: Int = 3) {
+    private func drainMainQueue(flushing runtime: LoomRustSession? = nil, passes: Int = 3) {
         for _ in 0..<passes {
             let drained = expectation(description: "main queue drained")
             DispatchQueue.main.async { drained.fulfill() }
@@ -147,16 +147,16 @@ final class LoomAppDataTests: XCTestCase {
         return libraries
     }
 
-    private func runtime(_ backend: FakeBackend, libraries: LoomLibraries? = nil, source: String? = nil) throws -> LoomRuntime {
+    private func runtime(_ backend: FakeBackend, libraries: LoomLibraries? = nil, source: String? = nil) throws -> LoomRustSession {
         let libraries = libraries ?? self.libraries(backend)
         let document = try LoomCompiler.compile(source ?? loomFixture("Account"), libraries: libraries, trust: .app)
-        let runtime = LoomRuntime(document: document, libraries: libraries, trust: .app)
+        let runtime = LoomRustSession(document: document, libraries: libraries, trust: .app)
         runtime.activateSources()
         _ = runtime.flush()
         return runtime
     }
 
-    private func dataRuntime(_ values: [LoomAppDataRead: Value] = [:], source: String) throws -> LoomRuntime {
+    private func dataRuntime(_ values: [LoomAppDataRead: Value] = [:], source: String) throws -> LoomRustSession {
         backend.values = values
         return try runtime(backend, source: source)
     }
@@ -594,7 +594,7 @@ final class LoomAppDataTests: XCTestCase {
 
         let document = try LoomCompiler.compile(source, libraries: libraries, trust: .app)
         XCTAssertNotNil(libraries.violation(document, trust: .user))
-        let runtime = LoomRuntime(document: document, libraries: libraries, trust: .user)
+        let runtime = LoomRustSession(document: document, libraries: libraries, trust: .user)
         runtime.activateSources()
         _ = runtime.handle("act")
         _ = runtime.handle("fire", [.string("rtf"), .bool(true)])
@@ -825,7 +825,7 @@ final class LoomAppDataTests: XCTestCase {
         XCTAssertEqual(LoomAppDataRead.shareDefaults.normalized([]), [])
         XCTAssertEqual(LoomAppDataRead.shareItems.normalized(["q", true, 0, "forum", "-100", false, true]), ["q", true, 0, "forum", "-100", false, true])
         XCTAssertNil(LoomAppDataRead.shareItems.normalized(["q", "bad", 0, "", "", false, true]))
-        XCTAssertEqual(LoomAppDataAction.shareCopyLink.normalized([]), [])
+        XCTAssertEqual(LoomAppDataAction.shareCopyLink.normalized(["linkCopied"]), ["linkCopied"])
         XCTAssertEqual(LoomAppDataAction.shareNavigated.normalized(["back"]), ["back"])
         XCTAssertEqual(LoomAppDataAction.shareTooltip.normalized(["commentSeparator", "wait"]), ["commentSeparator", "wait"])
         XCTAssertEqual(LoomAppDataAction.shareTooltip.normalized(["tokenField", "wait", "123"]), ["tokenField", "wait", "123"])
@@ -935,10 +935,10 @@ final class LoomAppDataTests: XCTestCase {
         XCTAssertEqual(backend.cancelled.count, backend.started.count)
 
         let document = try LoomCompiler.compile(loomFixture("MediaHistorySubscriptionsAreSeparateForEachScreen"), libraries: LoomTelegramLibraries.registry(), trust: .app)
-        func make(_ backend: FakeBackend) -> LoomRuntime {
+        func make(_ backend: FakeBackend) -> LoomRustSession {
             let libraries = LoomTelegramLibraries.registry()
             LoomAppData.install(libraries, backend: { _, scope in scope == .account ? backend : nil })
-            let runtime = LoomRuntime(document: document, libraries: libraries, trust: .app)
+            let runtime = LoomRustSession(document: document, libraries: libraries, trust: .app)
             runtime.activateSources()
             _ = runtime.flush()
             return runtime
@@ -1068,7 +1068,7 @@ final class LoomAppDataTests: XCTestCase {
         backend.values[.groupCredentials] = ["url": "url", "key": "first"]
         let libraries = libraries(backend)
         let groupRuntime = try runtime(backend, libraries: libraries, source: loomFixture("GroupCallSettingsAndCredentialRotation"))
-        func reference(_ rt: LoomRuntime, _ slot: String) throws -> Value {
+        func reference(_ rt: LoomRustSession, _ slot: String) throws -> Value {
             _ = rt.flush()
             guard case let .record(fields)? = rt.value(of: slot) else { return .null }
             XCTAssertNil(fields["key"])
@@ -1090,8 +1090,8 @@ final class LoomAppDataTests: XCTestCase {
         streamBackend.values[.streamCredentials] = ["url": "rtmps://example.org", "key": "test-key"]
         let streamLibs = self.libraries(streamBackend)
         let document = try LoomCompiler.compile(loomFixture("CallRatingAndStreamCredentialLifetime"), libraries: streamLibs, trust: .app)
-        func openScreen() throws -> (LoomRuntime, Value) {
-            let rt = LoomRuntime(document: document, libraries: streamLibs, trust: .app)
+        func openScreen() throws -> (LoomRustSession, Value) {
+            let rt = LoomRustSession(document: document, libraries: streamLibs, trust: .app)
             rt.activateSources()
             _ = rt.flush()
             guard case let .record(data)? = rt.value(of: "data") else {
@@ -1143,7 +1143,7 @@ final class LoomAppDataTests: XCTestCase {
         widgetBackend.values[.loginWidgetEmoji] = ["12": "sticker:1:inline"]
         let widgetLibs = libraries(widgetBackend)
         let widgetDoc = try Document(data: LoomCompiler.compile(try loomFixture("LoginWidgetFlows"), prelude: LoomPrelude.telegram, libraries: widgetLibs, trust: .app).encoded())
-        let widgetRuntime = LoomRuntime(document: widgetDoc, libraries: widgetLibs, trust: .app)
+        let widgetRuntime = LoomRustSession(document: widgetDoc, libraries: widgetLibs, trust: .app)
         widgetRuntime.activateSources()
         drainMainQueue(flushing: widgetRuntime)
         XCTAssertEqual(widgetRuntime.value(of: "accounts"), widgetBackend.values[.loginWidgetAccounts])
@@ -1160,7 +1160,7 @@ final class LoomAppDataTests: XCTestCase {
         authBackend.values[.authStep] = ["ready": true, "locked": false]
         let authLibs = libraries(authBackend)
         let authDoc = try Document(data: LoomCompiler.compile(try loomFixture("AuthFlows"), prelude: LoomPrelude.telegram, libraries: authLibs, trust: .app).encoded())
-        let authRuntime = LoomRuntime(document: authDoc, libraries: authLibs, trust: .app)
+        let authRuntime = LoomRustSession(document: authDoc, libraries: authLibs, trust: .app)
         authRuntime.activateSources()
         drainMainQueue(flushing: authRuntime)
         for slot in ["phone", "code", "password", "qr", "signup"] {
@@ -1331,8 +1331,8 @@ final class LoomAppDataTests: XCTestCase {
             for op in operations {
                 let signature = op.signature
                 if signature.parameters.isEmpty { XCTAssertNotNil(decode(op, []), op.rawValue) }
-                let samples: [Value] = ["1", 1, true, .list([]), .record([:])]
-                let valid = signature.parameters.map { samples.first(where: $0.accepts) ?? .null }
+                let valid = signature.parameters.map { ["1", 1, true, .list([]), .record([:])].first(where: $0.accepts) ?? .null }
+                XCTAssertLessThanOrEqual(signature.minimum + signature.defaults.count, signature.parameters.count, op.rawValue)
                 XCTAssertTrue(signature.accepts(valid), op.rawValue)
                 for count in 0..<signature.minimum { XCTAssertNil(decode(op, Array(valid.prefix(count))), op.rawValue) }
                 for (i, type) in signature.parameters.enumerated() where !type.accepts(.spans(.init(plain: "bad"))) {
@@ -1456,7 +1456,7 @@ final class LoomAppDataTests: XCTestCase {
         let proxyServer: Value = ["kind": "socks5", "host": "proxy.example", "port": 1080, "username": "sam", "address": "x"]
         let proxyClean: Value = ["kind": "socks5", "host": "proxy.example", "port": 1080, "username": "sam"]
 
-        for action: LoomAppDataAction in [.refreshSelection, .measurePasscode, .refreshDataStorageUsage, .resetAutoDownload,
+        for action: LoomAppDataAction in [.measurePasscode, .refreshDataStorageUsage, .resetAutoDownload,
                                           .storageUsageClearSelected, .storageUsageScrollTop, .clearRecentSettings,
                                           .deleteHiddenSpace, .channelAdminTwoStep, .recentActionsLoadMore, .recentActionsPlayAudio,
                                           .recentActionsRestoreAudio, .foldersCreate, .channelWallpapersCancelImport,
@@ -1482,7 +1482,7 @@ final class LoomAppDataTests: XCTestCase {
             (.moreJoinRequests, ["42", "bo"], ["42", "bo"]), (.moreInviteImporters, ["42", "https://t.me/+AbC", true], ["42", "https://t.me/+AbC", true]),
             (.moreInviteLinks, ["42", ""], ["42", ""]),
             (.renameBusinessLink, ["https://t.me/m/a", ""], ["https://t.me/m/a", ""]), (.deleteBusinessLink, ["https://t.me/m/a"], ["https://t.me/m/a"]),
-            (.renameQuickReply, [.double(5), "hello"], [5, "hello"]), (.deleteQuickReplies, [[1, 2]], [[1, 2]]),
+            (.renameQuickReply, [.double(5), .string(String(repeating: "あ", count: 32))], [5, .string(String(repeating: "あ", count: 32))]), (.deleteQuickReplies, [[1, 2]], [[1, 2]]),
             (.moreAffiliatePrograms, ["42", "revenue"], ["42", "revenue"]), (.leaveAffiliateProgram, ["42", "https://t.me/bot?start=_tgr_a"], ["42", "https://t.me/bot?start=_tgr_a"]),
             (.toggleNotification, ["calls"], ["calls"]), (.toggleImportantStories, ["stories"], ["stories"]),
             (.muteExceptionUntil, [7, .double(1_900_000_000)], ["7", 1_900_000_000]),
@@ -1502,9 +1502,7 @@ final class LoomAppDataTests: XCTestCase {
             (.cancelStarsSubscription, ["sub1", true], ["sub1", true]), (.moreBoosters, [-100], ["-100"]),
             (.addProxy, [proxyServer], [proxyClean]), (.editProxy, [""], [""]),
             (.setMessagePrivacy, [["mode": "paid", "price": 25, "nanos": 12]], [["mode": "paid", "price": 25, "nanos": 12]]), (.setMessagePrivacy, [.null], [.null]),
-            (.setUsername, ["ada"], ["ada"]), (.setUsername, [.null], [""]),
             (.setStorageExceptionTimeout, [7, 86400], ["7", 86400]), (.removeStorageExceptions, [["7", 8, "7"]], [["7", "8"]]),
-            (.deleteStyle, ["11", "22", true], ["11", "22", true]),
             (.disableLockdown, [["title": "T", "text": "X", "ok": "Off", "extra": 1]], ["T", "X", "Off"]),
             (.setLockdownRule, ["bots", "never"], ["bots", "never"]), (.confirmDissolve, ["dissolved"], ["dissolved"]),
             (.confirmSlide, [0.5, 0.2, "slid"], [.double(0.5), .double(0.2), "slid"]), (.confirmInteracting, [true], [true]),
@@ -1548,7 +1546,6 @@ final class LoomAppDataTests: XCTestCase {
         }
 
         let invalid: [(LoomAppDataAction, [Value])] = [
-            (.reviewSession, ["0", true]), (.reviewSession, ["bad", false]), (.reviewSession, ["42", "no"]),
             (.dismissNotice, ["other"]), (.renameDevice, [.string(String(repeating: "🙂", count: 17))]),
             (.setArchiveField, ["unknown", true]), (.setArchiveField, ["keepArchivedFolders", "true"]), (.setDefaultTimer, [-1]),
             (.installSets, [["1", "bad"]]), (.moveSticker, ["moved", "1", "7", -1]),
@@ -1590,7 +1587,7 @@ final class LoomAppDataTests: XCTestCase {
             (.reorderSaved, [["5", "5"]]), (.deleteSaved, ["bad"]), (.changeCommunityLink, ["invalid", .null]), (.payStars, [123]),
             (.loadPollVoters, [42, 0, "AQ=="]), (.copyPollText, [42, 9, ""]), (.loadCommonGroups, ["invalid"]),
             (.roomSetVolume, ["12", .int(Int.max), false]), (.setMainTab, ["", "music"]), (.launchWebApp, [""]),
-            (.setSponsoredEnabled, ["false"]), (.cancelSharedMedia, ["files", "m1", 1]), (.fetchSharedMedia, ["files", ""]), (.enableSensitiveMedia, [""]),
+            (.cancelSharedMedia, ["files", "m1", 1]), (.fetchSharedMedia, ["files", ""]), (.enableSensitiveMedia, [""]),
             (.savedVote, [1, ["bad option"], true]), (.pollsPage, ["invalid"]), (.submitAlbumStories, [["1"], ["1"]]),
             (.mediaDeleteStories, [[4, 5], ""]), (.mediaDeleteAlbum, [9, ""]),
             (.mediaDeleteStories, [[], token]), (.mediaDeleteStories, [[4, .int(Int.max)], token]),
@@ -1609,7 +1606,7 @@ final class LoomAppDataTests: XCTestCase {
             (.aiAccessSetLevel, ["general", "invalid"]), (.aiAgentEditorSave, ["Name", "Inst", "notBool"]),
             (.dictatorShowInFinder, ["nope"]), (.shortcutLibraryMove, ["s1", "bad"]),
             (.aiProfileSetMembers, [2, ["bad"]]), (.assistantSidebarDragSection, ["s", "bad", false, []]),
-            (.setNewsView, [2]), (.setNewsTranslation, ["bad code!", []]), (.newsHomeSelectTab, [2]),
+            (.setNewsView, [2]), (.newsHomeSelectTab, [2]),
             (.openModel, [true]), (.showModelInFinder, [true]), (.saveModelAs, [true]),
             (.chooseSkin, [""]), (.setShortcuts, [[]]), (.setShortcuts, ["cmd+K", []]),
             (.setSpeechLiveText, ["on"]), (.deleteSpeechModels, [true]),
@@ -1617,7 +1614,6 @@ final class LoomAppDataTests: XCTestCase {
             (.renameBusinessLink, ["", "Shop"]), (.deleteBusinessLink, [1]),
             (.renameQuickReply, [0, "hello"]), (.renameQuickReply, [5, ""]), (.reorderQuickReplies, [[1, "a"]]),
             (.moreAffiliatePrograms, ["42", "name"]), (.leaveAffiliateProgram, ["42", ""]),
-            (.setDefaultRights, ["42", .null]),
             (.toggleNotification, ["unknown"]), (.setReactionNotifications, ["friends"]), (.resetNotifications, [true]),
             (.setExceptionPreviews, ["7", "true"]), (.removeExceptions, [["1"]]),
             (.saveException, ["7", "privateChats", "maybe", "", ""]), (.setNotificationTone, [["kind": "reactions"], ""]),
@@ -1633,8 +1629,7 @@ final class LoomAppDataTests: XCTestCase {
             (.setMessagePrivacy, [["mode": "paid", "price": 0, "nanos": 0]]), (.setMessagePrivacy, [["mode": "contacts", "price": 1, "nanos": 0]]),
             (.setMessagePrivacy, [["mode": "other", "price": 0, "nanos": 0]]), (.setMessagePrivacy, [["mode": "paid", "price": .double(1.5), "nanos": 0]]),
             (.setMessagePrivacy, [["mode": "paid", "price": 1, "nanos": 1000000000]]),
-            (.setUsername, []), (.setStorageExceptionTimeout, ["7", 0]), (.addStorageExceptions, [[]]), (.addStorageExceptions, [["x"]]),
-            (.deleteStyle, ["11", "22"]), (.deleteStyle, ["0", "22", false]),
+            (.setStorageExceptionTimeout, ["7", 0]), (.addStorageExceptions, [[]]), (.addStorageExceptions, [["x"]]),
             (.disableLockdown, []), (.disableLockdown, [["title": "T", "text": 1, "ok": "Off"]]),
             (.setLockdownRule, ["bots", "sometimes"]), (.setLockdownRule, ["", "allow"]),
             (.confirmDissolve, [""]), (.confirmSlide, [0.5, -1, ""]), (.confirmInteracting, ["yes"]),
@@ -1690,12 +1685,12 @@ final class LoomAppDataTests: XCTestCase {
             (.setDataSensitive, [true], [true, false]), (.setDataSensitive, [true, true], [true, true]),
             (.openSettingsHelp, ["faq", false], ["faq", false]), (.deletePasskey, ["key"], ["key"]),
             (.chartDetail, ["chart:growthGraph#3", 1_700_000_000], ["chart:growthGraph#3", .double(1_700_000_000)]),
-            (.styleExample, ["concise", 2], ["concise", 2]), (.createStyle, ["Pirate", "Arr", true, 123, 5], ["Pirate", "Arr", true, "123", 5]),
+            (.deleteStyle, ["11", "22", true], ["11", "22", true]), (.styleExample, ["concise", 2], ["concise", 2]), (.createStyle, ["Pirate", "Arr", true, 123, 5], ["Pirate", "Arr", true, "123", 5]),
             (.foldersSidebarAllMuted, ["3"], ["3"]), (.foldersSidebarAllMuted, [-1], ["-1"]),
             (.editStyle, ["11", "-22", "Pirate", "Arr", false, "5"], ["11", "-22", "Pirate", "Arr", false, "5"]),
             (.setContactsOnly, [true], [true]), (.updateTheme, ["New", ""], ["New", ""]), (.createTheme, ["Evening Sky"], ["Evening Sky"]),
             (.leaveChannels, [["101", 102]], [["101", "102"]]), (.openSetting, ["42", .null], ["42", .null]), (.openSetting, ["42", 0], ["42", 0]),
-            (.pickTheme, ["local", false], ["local", false]), (.updateProfile, [.null, .null, ""], [.null, .null, ""]), (.setBirthday, [.null], [.null]),
+            (.pickTheme, ["local", false], ["local", false]), (.updateProfile, [.null, .null, ""], [.null, .null, ""]), (.setUsername, ["ada"], ["ada"]), (.setUsername, [.null], [""]), (.setSponsoredEnabled, [false], [false]), (.setBirthday, [.null], [.null]),
             (.saveHiddenPhrase, [true], [true]), (.saveHiddenPhrase, [false], [false]),
             (.sendLoginEmailCode, ["ada@example.test"], ["ada@example.test"]), (.verifyLoginEmail, ["loginEmail.code"], ["loginEmail.code"]),
             (.nextResetCode, ["+1555", "h"], ["+1555", "h"]), (.cancelReset, ["h", "accountReset.code"], ["h", "accountReset.code"]),
@@ -1708,14 +1703,14 @@ final class LoomAppDataTests: XCTestCase {
              ["42", ["allowed": [["builtin": "👍"], ["custom": 99]], "maxReactionCount": 5, "starsAllowed": true]]),
             (.createForumTopic, ["100", "General", ""], ["100", "General", .null]), (.createForumTopic, ["100", "Design", "77", 0x6FB9F0], ["100", "Design", "77", 0x6FB9F0]),
             (.editForumTopic, ["100", "5", "Design", "77", .null], ["100", "5", "Design", "77", .null]),
-            (.editForumTopic, ["100", "1", .null, "", true], ["100", "1", .null, .null, true]),
+            (.editForumTopic, ["100", "1", .null, "", true], ["100", "1", .null, "", true]), (.editForumTopic, ["100", "5", "Design", .null, .null], ["100", "5", "Design", .null, .null]),
             (.setVisibility, ["100", ["address": "fresh", "forwarding": true, "joinToSend": "members", "approve": false]],
              ["100", ["address": "fresh", "forwarding": true, "joinToSend": "members", "approve": false]]),
             (.setVisibility, ["100", ["address": .null, "forwarding": .null]], ["100", [:]]),
             (.prepareCalendarClear, ["42", 100, 200], ["42", 100, 200]), (.clearCalendarRange, ["42", 100, 200, true], ["42", 100, 200, true]),
             (.setCommunityCollapsed, ["42", true], ["42", true]), (.setCommunityLink, ["42", "7", .null], ["42", "7", .null]),
-            (.setCommunityLink, ["42", "7", true], ["42", "7", true]), (.saveCommunity, ["42", "Makers", false], ["42", "Makers", false]),
-            (.saveCommunity, ["42", .null, .null], ["42", .null, .null]), (.deleteCommunity, ["42"], ["42"]),
+            (.setCommunityLink, ["42", "7", true], ["42", "7", true]), (.saveCommunity, ["42", .string(String(repeating: "あ", count: 128)), false], ["42", .string(String(repeating: "あ", count: 128)), false]),
+            (.saveCommunity, ["42", .null, .null], ["42", .null, .null]), (.setBusinessLocation, [.string(String(repeating: "あ", count: 96)), .null, .null], [.string(String(repeating: "あ", count: 96)), .null, .null]), (.deleteCommunity, ["42"], ["42"]),
             (.toggleAntispam, ["10", true], ["10", true]), (.checkOwnershipTransfer, ["77"], ["77"]),
             (.recentActionsOpenFilters, [.null], [.null]), (.recentActionsOpenFilters, [["full": false]], [["full": false]]),
             (.loginWidgetAccept, ["1", true, false, .null], ["1", true, false, .null]),
@@ -1726,7 +1721,7 @@ final class LoomAppDataTests: XCTestCase {
 
         let invalid: [(LoomAppDataWrite, [Value])] = [
             (.unblock, ["bad"]), (.removeWebSession, ["0"]), (.verifyAge, ["bot"]), (.removeAllWebSessions, [1]),
-            (.terminateSession, ["0"]), (.setSessionTTL, [.int(Int.max)]),
+            (.terminateSession, ["0"]), (.reviewSession, ["0", true]), (.reviewSession, ["bad", false]), (.reviewSession, ["42", "no"]), (.setSessionTTL, [.int(Int.max)]),
             (.setAcceptance, ["42", "secret", "no"]), (.setAcceptance, ["42", "any", true]),
             (.applyTimer, [.int(Int.max)]), (.installSet, [""]), (.exportMessageLink, [true, 1]), (.bidStatus, [0]),
             (.sendGift, [false, false, 0, "", []]), (.sendGift, [false, false, 11, "", []]), (.sendGift, [false, false, 1, "", [], "substitute"]),
@@ -1737,7 +1732,7 @@ final class LoomAppDataTests: XCTestCase {
             (.joinFolderInvite, [["bad"]]), (.removeLink, [""]), (.editLink, ["Lab", []]), (.deleteLink, ["unrelated"]),
             (.createChannel, ["", "", ""]), (.createGroup, ["Team", ["9"], -1, "", false, false]), (.createGroup, ["Team", ["9"], .null, "", true, false]),
             (.submitBid, [0]), (.acquiredGifts, [-1]), (.sendGiftOffer, ["42", "", ["currency": "XTR", "amount": 250, "duration": 86400]]),
-            (.roomRemoveParticipant, ["invalid"]),
+            (.roomRemoveParticipant, ["invalid"]), (.roomToggleReminder, ["yes"]),
             (.saveSharedMedia, ["photos", "", 720]), (.saveAudience, ["blocked", ["42", "bad"]]), (.saveAudience, ["unknown", ["42"]]),
             (.configureAgent, ["p", "effort", "invalid"]),
             (.connectAgent, ["", "fixture"]), (.connectAgent, ["provider", ""]), (.connectAgent, ["provider", .string(String(repeating: "x", count: 4097))]),
@@ -1752,7 +1747,7 @@ final class LoomAppDataTests: XCTestCase {
             (.createBusinessLink, ["x"]), (.connectAffiliate, [42]), (.fulfilStarsSubscription, []), (.setStarRefProgram, ["7", 1000, .null]), (.setStarRefProgram, ["7", 100, 0]), (.firstVisibleContact, [["not-an-id"]]),
             (.joinInvite, [.string(String(repeating: "a", count: 300))]),
             (.createBot, ["77", "", "HelpBot", false]), (.createBot, ["77", "Help", "HelpBot", "false"]),
-            (.setMemberRights, ["42", "7", 4, -1]), (.setBanned, ["42", "7", "yes"]),
+            (.setDefaultRights, ["42", .null]), (.setMemberRights, ["42", "7", 4, -1]), (.setBanned, ["42", "7", "yes"]),
             (.applyBoosts, ["99", []]), (.applyBoosts, ["99", [.double(1.5)]]), (.applyBoosts, ["99", [.int(Int(Int32.max) + 1)]]), (.applyBoosts, ["x", [1]]),
             (.boost, ["99", -1]), (.boost, ["99", .double(1.5)]), (.boost, ["99", .int(Int(Int32.max) + 1)]), (.boost, ["x", 1]),
             (.addBotAdmin, ["10", "77", true, ["unknown"], .null]), (.addBotAdmin, ["x", "77", true, [], .null]),
@@ -1760,7 +1755,7 @@ final class LoomAppDataTests: XCTestCase {
             (.setDataSensitive, ["yes"]), (.confirmColorGift, ["other"]),
             (.developerReset, ["other"]), (.openSettingsHelp, ["other", true]),
             (.deletePasskey, [""]), (.chartDetail, ["growthGraph", 1]), (.chartDetail, ["chart:a#1", .double(.infinity)]),
-            (.customStyleSlugs, ["x"]), (.styleExample, ["", 0]), (.styleExample, ["concise", -1]),
+            (.deleteStyle, ["11", "22"]), (.deleteStyle, ["0", "22", false]), (.customStyleSlugs, ["x"]), (.styleExample, ["", 0]), (.styleExample, ["concise", -1]),
             (.createStyle, ["", "Arr", true, "123", 5]), (.createStyle, ["Pirate", "", true, "123", 5]),
             (.createStyle, ["Pirate", "Arr", true, "0", 5]), (.createStyle, ["Pirate", "Arr", "yes", "123", 5]),
             (.createStyle, ["Pirate", "Arr", true, "123", -1]),
@@ -1768,7 +1763,7 @@ final class LoomAppDataTests: XCTestCase {
             (.setContactsOnly, ["yes"]),
             (.updateTheme, ["", "blue"]), (.createTheme, []), (.createTheme, ["  "]), (.createTheme, [.string(String(repeating: "a", count: 101))]),
             (.leaveChannels, [[]]), (.leaveChannels, [["x"]]), (.leaveChannels, ["101"]), (.openSetting, ["42", -1]), (.openSetting, ["x", 0]),
-            (.pickTheme, ["local", 1]), (.updateProfile, [false, "", ""]), (.hiddenSpaceOpen, ["secret"]), (.checkHiddenPhrase, ["secret"]),
+            (.pickTheme, ["local", 1]), (.updateProfile, [false, "", ""]), (.setUsername, []), (.setSponsoredEnabled, ["false"]), (.hiddenSpaceOpen, ["secret"]), (.checkHiddenPhrase, ["secret"]),
             (.saveHiddenPhrase, ["secret"]), (.saveHiddenPhrase, [true, "secret"]),
             (.sendLoginEmailCode, [""]), (.sendLoginEmailCode, [1]), (.verifyLoginEmail, []),
             (.nextResetCode, ["+1555", ""]), (.cancelReset, ["h"]),
@@ -1783,6 +1778,7 @@ final class LoomAppDataTests: XCTestCase {
             (.prepareCalendarClear, ["42", 100]), (.clearCalendarRange, ["42", 100, 200, 1]),
             (.loginWidgetRefresh, [""]), (.loginWidgetVerify, ["1", ""]), (.loginWidgetAccept, ["1", true, false, ""]),
             (.authApplyLanguage, [""]),
+            (.setNewsTranslation, ["bad code!", []]),
         ]
         for (write, args) in invalid { XCTAssertNil(write.normalized(args), "\(write.rawValue)(\(args))") }
         XCTAssertEqual(LoomAppDataWrite.authApplyLanguage.scope, .auth)

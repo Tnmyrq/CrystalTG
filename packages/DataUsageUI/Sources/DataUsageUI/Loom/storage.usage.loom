@@ -10,10 +10,10 @@ requires account
 
 import text
 import ui
-import format
 import navigate
 import scroll
 import storageUsageScreen
+import amounts from "telegram:amounts"
 import markdown from "telegram:markdown"
 import sizes from "telegram:sizes"
 
@@ -49,17 +49,17 @@ func raised(c, m) = c < m && c > 0 ? m : c
 func lowered(cs, m, minus) = map(cs, c => raised(c, m) > 0 ? raised(c, m) - minus : raised(c, m))
 func spread(cs, m) = lowered(cs, m, floor(sum(map(cs, c => raised(c, m) - c)) / count(cs)))
 func optimized(cs) = spread(cs, floor(sum(cs) * 0.01))
-func badge(k, size, used) = [["text": format.percent(size / used, 2), "weight": "medium"], ["text": "  "], ["text": title(k)], ["text": "  "], ["text": sizeText(size), "weight": "bold", "color": tint(k)]]
+func badge(k, size, used) = [["text": amounts.percent(size / used, 2), "weight": "medium"], ["text": "  "], ["text": title(k)], ["text": "  "], ["text": sizeText(size), "weight": "bold", "color": tint(k)]]
 func pieItems(keys, sizes, used, rows) = map(optimized(sizes + [used != 0 ? 0 : (data.total == 0 ? 1000 : data.total)]), (n, i) => i < count(keys) ? ["id": keys[i], "count": n, "color": tint(keys[i]), "badge": used > 0 && contains(rows, keys[i]) ? badge(keys[i], sizes[i], used) : nil, "particle": "icon.storageUsage.particle." + keys[i]] : ["id": "empty", "count": n, "color": "listGray@0.2", "badge": nil, "particle": nil])
 func pieText(used) = data.peer != "" ? "" : used != 0 ? sizeText(used) : l10n("StorageUsage.SelectedMedia.Empty")
 
 func usage() = data.peer != "" ? (data.allTotal > 0 ? data.total / data.allTotal * 100 : nil) : (data.device > 0 && data.total >= 0 ? min(1, data.total / data.device) * 100 : nil)
-func usageText(u) = u == nil ? "" : u < 0.01 ? (data.title != "" ? l10n("StorageUsage.TelegramUsage.Empty.Peer", "1%") : l10n("StorageUsage.Controller.UsageLessThan", "0.01%")) : (data.title != "" ? l10n("StorageUsage.TelegramUsage.Text.Peer", data.title, format.percent(u / 100, 2)) : l10n("StorageUsage.Controller.UsageText", format.percent(u / 100, 2)))
+func usageText(u) = u == nil ? "" : u < 0.01 ? (data.title != "" ? l10n("StorageUsage.TelegramUsage.Empty.Peer", "1%") : l10n("StorageUsage.Controller.UsageLessThan", amounts.percent(0.0001, 2))) : (data.title != "" ? l10n("StorageUsage.TelegramUsage.Text.Peer", data.title, amounts.percent(u / 100, 2)) : l10n("StorageUsage.Controller.UsageText", amounts.percent(u / 100, 2)))
 func usageProgress(u) = u == nil ? 0 : min(1, max(0.03, u / 100))
 
 func selectedBytes() = sum(filter(data.categories, c => !contains(unselected, c.id)), "bytes")
 func rowBytes(k, o) = k == "other" ? otherBytes(o) : bytes(k)
-func percentText(size, total) = size / total * 100 < 0.1 ? "<0.1%" : fixed(size / total * 100, 1) + "%"
+func percentText(size, total) = size / total * 100 < 0.1 ? "<" + amounts.percent(0.001, 1) : amounts.percent(size / total, 1)
 func clearTitle(size) = size > 0 && count(unselected) == 0 ? l10n("StorageUsage.Clear.Confirm.OK.All") : l10n("StorageUsage.Selected.ClearDisabled")
 
 func keepText(t) = t < 604800 ? l10n("Timer.Days_other", max(1, floor(t / 86400))) : t <= 604800 ? l10n("Timer.Weeks_other", 1) : t <= 2678400 ? l10n("Timer.Months_other", 1) : l10n("Timer.Never")
@@ -69,7 +69,7 @@ func keepMenu(category, exceptions) {
         + (stories ? [["title": keepText(172800), "id": 172800, "icon": "menu_autodelete_customize"]] : [])
         + [["title": keepText(604800), "id": 604800, "icon": "menu_autodelete_1w"]]
         + (stories ? [] : [["title": keepText(2678400), "id": 2678400, "icon": "menu_autodelete_1m"]])
-        + [["title": l10n("Timer.Forever"), "id": 2147483647, "icon": "menu_forever"]]
+        + [["title": l10n("Timer.Never"), "id": 2147483647, "icon": "menu_forever"]]
         + (stories ? [] : [["separator": true], ["title": l10n("StorageUsage.KeepMedia.Exceptions_other", exceptions), "id": -1, "icon": exceptions == 0 ? "menu_add" : "menu_report"]])
 }
 func exceptionCount(id) = id == "stories" ? 0 : count(where(data.exceptions, id == "channels" ? "channel" : id == "groups" ? "group" : "user", true))
@@ -255,7 +255,7 @@ component ChatsAndMediaPane(tabs, height, width) {
     let blockWidth = max(0, min(600, width - 60))
     let pageHeight = max(0, height - 86)
     VStack(spacing: 0) {
-        ScrollView(.horizontal) {
+        ScrollView(.horizontal, wheel: "pass") {
             HStack(spacing: 0) {
                 SegmentPicker(titles: map(tabs, id => ["id": id, "title": tabTitle(id)]), selected: findIndex(tabs, t => t == current), overlapping: true).id("tabs")
             }.justify(.center).padding(h: 8).frame(minWidth: blockWidth, height: 56)
@@ -353,7 +353,7 @@ ZStack(alignment: .bottom) {
                     if data.peer == "" {
                         Header(text: l10n("StorageUsage.Limit.Header"))
                         Card(trailing: 0) {
-                            StepControl(variant: .quota, value: limitIndex(data.limit), steps: ["5GB", "16GB", "32GB", l10n("StorageUsage.Limit.NoLimit")], id: "limit").id("limit")
+                            StepControl(variant: .quota, value: limitIndex(data.limit), steps: ["5GB", "16GB", "32GB", l10n("StorageUsage.Limit.NoLimit")], id: "limit").id("limit").accessibility(l10n("StorageUsage.Limit.Header"))
                         }
                         Footer(text: l10n("StorageUsage.Limit.InfoUpdated"))
                         SectionGap()

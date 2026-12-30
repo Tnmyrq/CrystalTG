@@ -3,7 +3,6 @@ import Foundation
 import LoomCore
 import PlatformServices
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import Strings
 import NewsUI
@@ -15,7 +14,6 @@ import InputDataUI
 import LoomUI
 import TelegramContext
 import TelegramTheme
-import TelegramUtils
 
 #if APP_STORE
 let storeUpdateDismissed = ValuePipe<Bool>()
@@ -166,7 +164,7 @@ final class MainShellSession: AppShell<AccountContext> {
         }
         for item in items {
             let key = item.pluginID + ":" + item.entryID
-            guard pluginTabs[key] == nil, let controller = LoomScreens.controller("plugin.mount", context: context, native: ["mount": PluginMount(context, item: item)]) as? LoomScreenController else { continue }
+            guard pluginTabs[key] == nil, let controller = PluginMount.controller(context, item: item) else { continue }
             controller._frameRect = bounds
             let tab = TabAnimatedItem(.symbol(item.symbolName), controller: controller)
             tab.accessibilityTitle = item.title
@@ -214,7 +212,7 @@ final class MainShellSession: AppShell<AccountContext> {
             if !isAssistantChat { AIAssistantChats.shared(context: context).tabPick = nil }
             shell?.handle("assistantLeft", [.bool(isAssistantChat)])
             defer { previousLocation = nil }
-            switch shell?.loomView?.runtime.value(of: "assistantAction")?.asString {
+            switch shell?.loomView?.value(of: "assistantAction")?.asString {
             case "chat":
                 guard let location = previousLocation else { return }
                 let assistantChat = navigation.controller
@@ -232,7 +230,7 @@ final class MainShellSession: AppShell<AccountContext> {
     private func landRestoredChat(_ restored: LoomScreenHost, replacing assistantChat: LoomScreenHost, in navigation: LoomNavigationHost, isReady: Bool) {
         let index = navigation.stack.firstIndex(of: assistantChat)
         shell?.handle("restoreChat", [.bool(navigation.controller === assistantChat), .bool(index != nil), .bool(isReady)])
-        switch shell?.loomView?.runtime.value(of: "restoredChat")?.asString {
+        switch shell?.loomView?.value(of: "restoredChat")?.asString {
         case "push":
             navigation.push(restored, false)
         case "wait":
@@ -254,5 +252,4 @@ final class MainShellSession: AppShell<AccountContext> {
 
 extension AccountContextBindings {
     var mainViewController: MainShellSession? { MainShellSession.binding(mainController()) }
-    var entertainmentViewController: LoomScreenHost { entertainment() as! LoomScreenHost }
 }

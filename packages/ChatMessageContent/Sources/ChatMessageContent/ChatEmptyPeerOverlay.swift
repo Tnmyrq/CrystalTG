@@ -8,7 +8,6 @@ import Localization
 import LoomCore
 import LoomTelegram
 import LoomUI
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -50,7 +49,7 @@ final class ChatEmptyPeerOverlay {
 
     deinit { generations.keys.forEach { registry.unregister(imageScope + $0) } }
 
-    func layer(_ element: Element) -> LoomHostedLayer? { stickers[element.style.image]?() }
+    func layer(_ element: any LoomMediaSlot) -> LoomHostedLayer? { stickers[element.image]?() }
 
     func facts(width viewWidth: CGFloat, view: LoomView) -> Value {
         let theme = item.presentation
@@ -75,14 +74,16 @@ final class ChatEmptyPeerOverlay {
         let link = item.linkText.map { textRecord($0, id: "empty-peer-link", context: nil, palette: view.theme.identity) } ?? .null
         let intro = item.introInfo.flatMap { introRecord($0, palette: view.theme.identity) } ?? .null
         let media = item.image.flatMap { media -> Value? in
-            let size = ChatLayoutUtils.contentSize(for: media, with: Metrics.mediaContentWidth)
-            if let photo = media as? TelegramMediaImage {
+            switch media {
+            case let .image(photo):
+                let size = ChatLayoutUtils.contentSize(for: photo, with: Metrics.mediaContentWidth)
                 return assetRecord(.photo(photo), key: "photo:\(photo.imageId):\(photo.representations.last?.resource.id.stringRepresentation ?? ""):\(size)", size: size)
-            }
-            if let file = media as? TelegramMediaFile {
+            case let .file(file):
+                let size = ChatLayoutUtils.contentSize(for: file, with: Metrics.mediaContentWidth)
                 return assetRecord(.video(file), key: "video:\(file.fileId):\(file.resource.id.stringRepresentation):\(size)", size: size)
+            default:
+                return nil
             }
-            return nil
         } ?? .null
         let art = item.managedBotColors.map { colors in
             func icon(_ name: TelegramThemeImage) -> Value {
@@ -293,29 +294,23 @@ final class ChatEmptyPeerOverlay {
     }
 }
 
-private final class EmptyPeerStickerLayer: LoomLayerProvider {
+private final class EmptyPeerStickerLayer: LoomHostedArtwork {
     private let sticker: InlineStickerItemLayer
     private weak var context: (any AccountContextProtocol)?
 
     init(_ sticker: InlineStickerItemLayer, context: any AccountContextProtocol) {
         self.sticker = sticker
         self.context = context
+        super.init(sticker)
         sticker.isPlayable = false
     }
 
     deinit { sticker.isPlayable = false }
 
-    var nativeContent: LoomHostLayer { sticker }
-    var playsMedia: Bool { true }
+    override func hostChanged() { sticker.superview = host as? PlatformHost }
 
-    func attached(to view: LoomHost?) {
-        sticker.superview = view as? PlatformHost
-    }
-
-    func update(_ element: Element, size: CGSize, scale: CGFloat, space: LoomColorSpace, theme: LoomTheme) {}
-
-    func setPlayable(_ value: Bool) {
-        let playable = value && context?.isLite(.emoji) == false && sticker.superview?.hostWindow?.isKeyWindow == true
+    override func playbackChanged() {
+        let playable = isPlayable && context?.isLite(.emoji) == false && sticker.superview?.hostWindow?.isKeyWindow == true
         sticker.isPlayable = playable
         if playable { sticker.resumeIfNeeded() }
     }

@@ -1,5 +1,5 @@
 import Colors
-import InlineStickerLayer
+import InlineText
 import Foundation; import InputTextView
 import HostedRows
 import LoomCore
@@ -80,7 +80,6 @@ struct ChatLoomDrawnCard {
     var families: ChatLoomBubbleFamilies
     var textRoles: [ObjectIdentifier: (role: ChatLoomDrawnText.Role, selectable: Bool)] = [:]
     var chrome: ChatLoomDrawnRowChrome?
-    var chromeRegions: [(region: ChatLoomTextBubble.Region, frame: CGRect)] = []
     var hostEmoji: Set<ObjectIdentifier> = []
     private var hitFrames: [ObjectIdentifier: CGRect] = [:]
 
@@ -237,20 +236,6 @@ extension ChatLoomDrawnCard {
     private static let layerShape = LoomShape.of(sorted: [
         "c", "h", "items", "k", "kf", "m", "mh", "mw", "o", "r", "s", "t", "tip", "v", "w", "x", "y"
     ])
-    static func zeroed(_ layer: Layer) -> (layer: Layer, frame: CGRect)? {
-        switch layer {
-        case let .text(layout, origin):
-            return (.text(layout, .zero), CGRect(origin: origin, size: layout.layoutSize))
-        case let .fill(rect, color, radius):
-            return (.fill(CGRect(origin: .zero, size: rect.size), color, radius: radius), rect)
-        case let .picture(image, rect, flipped, caps):
-            return flipped ? nil : (.picture(image, CGRect(origin: .zero, size: rect.size), flipped: false, caps: caps), rect)
-        case let .media(token, rect):
-            return (.media(token, CGRect(origin: .zero, size: rect.size)), rect)
-        default:
-            return nil
-        }
-    }
     func admit(key: Int, prefix: String, palette: Int, owner: ChatLoomDrawnRows,
                remainingEntries: Int, remainingCost: Int) -> ChatLoomTextBubble.Admission {
         let registry = owner.registry
@@ -320,8 +305,9 @@ extension ChatLoomDrawnCard {
                 case let .tap(rect, region):
                     return layer("tap", rect, source: .string("\(Self.sourcePrefix)\(key):\(region)"))
                 case let .animated(inner, keyframes):
-                    guard let zeroed = Self.zeroed(inner), let value = encode(zeroed.layer) else { return nil }
-                    return layer("anim", zeroed.frame, items: .list([value]), keyframes: keyframes)
+                    guard case let .text(layout, origin) = inner, let value = encode(.text(layout, .zero)) else { return nil }
+                    let frame = CGRect(origin: origin, size: layout.layoutSize)
+                    return layer("anim", frame, items: .list([value]), keyframes: keyframes)
                 }
             }
             var groupValues: [Value] = []
@@ -347,7 +333,6 @@ extension ChatLoomDrawnCard {
                                                                              images: owner.images, body: admitted, links: &links) else { return .unsupported }
             let value = Value.record(LoomRecord(shape: Self.rowShape, values: [.bool(true), attachedChrome.value, .list(groupValues), .string(kind.rawValue)]))
             var registeredRegions: [(region: ChatLoomTextBubble.Region, frame: CGRect)] = regions.filter { $0.name == "reactions" }.map { (region: .reactions, frame: $0.frame) }
-            registeredRegions += chromeRegions
             let spoilers = spoilerRuns
             registeredRegions += spoilers.map { (region: $0.region, frame: $0.frame) }
             var registered = admitted.registered(value, chrome: attachedChrome, links: links, regions: registeredRegions, families: families)

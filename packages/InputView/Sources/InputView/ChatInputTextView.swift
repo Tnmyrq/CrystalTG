@@ -31,8 +31,6 @@ public protocol ChatInputTextViewDelegate: AnyObject {
     
     func chatInputTextViewDidUpdateText()
     func chatInputTextViewDidChangeSelection(dueToEditing: Bool)
-    func chatInputTextViewDidBeginEditing()
-    func chatInputTextViewDidFinishEditing()
         
     func chatInputTextView(shouldChangeTextIn _: NSRange, replacementText _: String) -> Bool
     
@@ -115,13 +113,12 @@ public final class ChatInputTextView: PlatformTextEditorHost {
     }
     private var loomMeasurement: LayoutMeasurement?
     private var storageVersion: UInt64 = 0
-    private var measurementStorageVersion: UInt64?
+    private(set) var measurementStorageVersion: UInt64?
 
     private var quoteDecoration: EditableQuoteDecoration?
     private var blockQuoteActions: [(TextInputTextQuoteAttribute, NSRange)] = []
     private var spoilerPresentation: EditableSpoilerPresentation?
     private var tokenViews: [Int: EditableInputToken] = [:]
-
 
     public var defaultTextContainerInset: NSEdgeInsets = NSEdgeInsets() {
         didSet {
@@ -609,8 +606,7 @@ extension ChatInputTextView {
     public func editorDidProcessEditing(_ range: NSRange) {
         storageVersion &+= 1
         checkedLength = min(checkedLength, range.location)
-        loomMeasurement = nil
-        spoilerLayoutOrigin = nil
+        editorLayoutInvalidated()
         if insertedText != nil { needsOverlayLayout = true }
     }
 
@@ -624,18 +620,16 @@ extension ChatInputTextView {
         self.updateTextElements(duringInsertion: insertedText != nil)
     }
 
-    public func updateTextContainerInset() {
-        self.updateTextContainerInset(after: {})
-    }
+    public func updateTextContainerInset() { updateTextContainerInset(after: nil) }
 
-    fileprivate func updateTextContainerInset(after edit: () -> Void) {
-        let wasDeferred = self.defersOverlayLayout
-        self.defersOverlayLayout = true
-        edit()
-        self.layout.complete()
-        self.defersOverlayLayout = wasDeferred
-        self.textView.redraw()
-        self.updateTextElements()
+    private func updateTextContainerInset(after edit: (() -> Void)?) {
+        let wasDeferred = defersOverlayLayout
+        defersOverlayLayout = true
+        edit?()
+        layout.complete()
+        defersOverlayLayout = wasDeferred
+        textView.redraw(afterEdit: edit != nil)
+        updateTextElements()
     }
 
     var insets: NSEdgeInsets {
@@ -674,13 +668,10 @@ extension ChatInputTextView {
         if canReuse, let cached = loomMeasurement, cached.width == width, !countLines || cached.lineCount != nil {
             result = cached
         } else {
-            var source = layout
-            if canReuse, customTextStorage.length > 0, !self.textView.hasMarkedText(), layout.size == CGSize(width: width, height: 1000000) {
-                if !layout.isComplete { layout.complete() }
-                if !layout.isComplete || layout.endsWithEmptyLine { source = measurement }
-            } else {
-                source = measurement
-            }
+            let matches = canReuse && customTextStorage.length > 0 && !textView.hasMarkedText()
+                && layout.size == CGSize(width: width, height: 1000000)
+            if matches && !layout.isComplete { layout.complete() }
+            let source = matches && layout.canMeasureInPlace ? layout : measurement
             if source === measurement { prepareMeasurement(for: width) }
             result = LayoutMeasurement(width: width, textHeight: source.usedRect.height + (customTextStorage.length == 0 ? 2 : 0),
                                        lineCount: countLines ? source.lineCount : nil)
@@ -895,12 +886,12 @@ extension ChatInputTextView {
         guard let document = Self.editableMenuDocument else { return nil }
         let translateTitle = _NSLocalizedString("TextView.Transform.Translate")
         let selection = self.textView.selectedRange().length
-        let runtime = LoomRuntime(document: document, trust: .app)
+        let runtime = LoomRule(document: document, trust: .app)
         runtime.handle("configure", [
             .list(items.map { item in
                 .record(["action": item.action.map(Value.string) ?? .null, "title": .string(item.title),
                          "children": .list(item.children.map { $0.action.map(Value.string) ?? .null })])
-            }), .int(selection), .bool(selection > 0 && delegate?.inputTextCanTransform() == true),
+            }), .int(selection), .bool(textView.isEditable && textView.textStorage.length > 0 && delegate?.inputTextCanTransform() == true),
             .bool(delegate?.inputTextSimpleTransform() == true), .bool(selection > 0 && delegate?.inputTextCanTranslate() == true),
             .string(translateTitle), .list([
                 .bool(isAutomaticBulletListEnabled), .bool(isAutomaticNumberedListEnabled),
@@ -958,7 +949,7 @@ extension ChatInputTextView {
         case "toggleAutomaticNumberedList:": isAutomaticNumberedListEnabled.toggle()
         case "toggleAutomaticDashConversion:": isAutomaticDashConversionEnabled.toggle()
         case "toggleAutomaticDateDetection:": isAutomaticDateDetectionEnabled.toggle()
-        default: break
+        default: if let command = PlatformSelectionCommand(rawValue: action) { textView.performSelectionCommand(command) }
         }
     }
 
@@ -980,8 +971,8 @@ extension ChatInputTextView {
         let enter = event.keyPress == 0x24 || event.keyPress == 0x4C
         let escape = event.keyPress == 53
         guard enter || escape, let runtime = Self.editableCommands else { return false }
-        runtime.handle("routeKey", [.bool(enter), .bool(escape), .bool(enter && self.textView.hasMarkedText()), .bool(event.modifiers.contains(.command))])
-        switch runtime.value(of: "route")?.asString {
+        let keys: [Value] = [.bool(enter), .bool(escape), .bool(enter && self.textView.hasMarkedText()), .bool(event.modifiers.contains(.command))]
+        switch runtime.run("routeKey", keys, reading: "route")?.asString {
         case "enter":
             guard !delegate.inputViewProcessEnter(event), !handleBulletListContinuation() else { return true }
             let quote = quoteToContinueOnNewLine()
@@ -1007,8 +998,7 @@ extension ChatInputTextView {
         let text = self.textView.string as NSString
         guard before.location >= 0, before.location <= text.length else { return }
         let paragraph = text.paragraphRange(for: before)
-        guard runtime.handle("normalizeCaret", [.int(before.location), .int(after.location), .int(paragraph.location), .int(NSMaxRange(paragraph))]),
-              let target = runtime.value(of: "caret")?.asInt, target >= 0, target <= text.length else { return }
+        guard let target = runtime.run("normalizeCaret", [.int(before.location), .int(after.location), .int(paragraph.location), .int(NSMaxRange(paragraph))], reading: "caret")?.asInt, target >= 0, target <= text.length else { return }
         self.textView.setSelectedRange(NSRange(location: target, length: 0))
     }
 
@@ -1065,14 +1055,12 @@ extension ChatInputTextView {
 
         let range = NSRange(location: selection.location - 2, length: 2)
         let units: Value = [.int(Int(text.character(at: range.location))), .int(Int(text.character(at: range.location + 1)))]
-        guard runtime.handle("classify", [.string(insertedText), units, .bool(bullets), .bool(dashes)]),
-              case let .record(candidate)? = runtime.value(of: "candidate") else { return }
+        guard case let .record(candidate)? = runtime.run("classify", [.string(insertedText), units, .bool(bullets), .bool(dashes)], reading: "candidate") else { return }
 
         let needsLineStart = candidate["needsLineStart"]?.isTruthy == true
         let startsLine = needsLineStart && text.lineRange(for: NSRange(location: selection.location - 1, length: 0)).location == range.location
         let insideCode = (!needsLineStart || startsLine) && isInsideCode(textStorage, range: range)
-        guard runtime.handle("validate", [.bool(startsLine), .bool(insideCode)]),
-              case let .record(plan)? = runtime.value(of: "replacement"),
+        guard case let .record(plan)? = runtime.run("validate", [.bool(startsLine), .bool(insideCode)], reading: "replacement"),
               let replacement = plan["text"]?.asString else { return }
 
         let attributes = textStorage.attributes(at: range.location, effectiveRange: nil)
@@ -1093,11 +1081,10 @@ extension ChatInputTextView {
 
     private func routeClipboard(_ pasteboard: PlatformPasteboard, pasteCommand: Bool) -> Bool? {
         guard let routing = Self.clipboardRouting else { return false }
-        let hasRichType = pasteboard.availableType(from: [.rtf, .rtfd, .html]) != nil
         let offerImport: (() -> Bool)? = delegate.map { delegate in
             { delegate.inputViewProcessPastepoard(pasteboard) }
         }
-        return routing.handle(pasteCommand: pasteCommand, hasRichType: hasRichType, offerImport: offerImport, checkImage: {
+        return routing.handle(pasteCommand: pasteCommand, hasRichType: pasteboard.hasRichText, offerImport: offerImport, checkImage: {
             self.canPasteAttachment(from: pasteboard)
         }, insertPlain: {
             if let text = pasteboard.string(forType: .string) {
@@ -1132,16 +1119,12 @@ extension ChatInputTextView {
 
     public func cutSelection(native: () -> Void) {
         let ranges = self.tokens?.ranges(in: self.textView.string) ?? []
-        InputTextTokenRanges.cut(self.textView.selectedRange(), tokens: ranges, copy: {
-            self.textView.copySelection()
-        }, delete: {
-            self.textView.deleteSelection()
-        }, native: native)
+        InputTextTokenRanges.cut(textView.selectedRange(), tokens: ranges,
+                                 copy: { self.textView.performSelectionCommand(.copy) },
+                                 delete: { self.textView.performSelectionCommand(.delete) }, native: native)
     }
 
     public var acceptsPastedImages: Bool { delegate?.acceptsPastedImages == true }
-    public func editorDidBeginEditing() { delegate?.chatInputTextViewDidBeginEditing() }
-    public func editorDidFinishEditing() { delegate?.chatInputTextViewDidFinishEditing() }
     public func adjustLine(_ rect: inout CGRect, at index: Int, in text: NSAttributedString) { rules.adjustLine(&rect, at: index, in: text) }
     public func spacing(at index: Int, before: Bool, in text: NSAttributedString) -> CGFloat { rules.spacing(at: index, before: before, in: text) }
 

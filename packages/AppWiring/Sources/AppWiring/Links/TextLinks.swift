@@ -1,27 +1,24 @@
 import ChatCore; import InputDataUI
 import LoomCore
 import LoomUI
-import FeatureScreensUI
 import InputTextView
 import OnDeviceSpeech
 import SwiftSignalKit
-import TelegramMedia
 import ChatInputText; import ChatModeTypes
-import InputView
-import Postbox
 import PlatformServices
 import TelegramCore
 import TelegramTheme
 import TelegramLinks
 import TelegramUtils
+import InAppSettings
 
 private final class HoverLinkAvatar: LoomImageSource {
     static let name = "hoverLink:avatar"
     private let account: Account
-    private let peer: Peer?
+    private let peer: EnginePeer?
     private let title: String
 
-    init(account: Account, peer: Peer?, title: String) {
+    init(account: Account, peer: EnginePeer?, title: String) {
         self.account = account
         self.peer = peer
         self.title = title
@@ -30,11 +27,10 @@ private final class HoverLinkAvatar: LoomImageSource {
     func handles(_ name: String) -> Bool { name == HoverLinkAvatar.name }
 
     func loadImage(_ _: String, size: CGSize, scale: CGFloat, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
-        let signal: Signal<LoomPixelImage?, NoError>
-        if let peer {
-            signal = peerAvatarImage(account: account, photo: .peer(peer, peer.smallProfileImage, peer.namePeerColor, peerDisplayLetters(peer), nil, nil), displayDimensions: CGSize(width: size.width * scale, height: size.height * scale), font: .avatar(13), genCap: true, synchronousLoad: false) |> map { $0.0 }
+        let signal: Signal<LoomPixelImage?, NoError> = if let peer = peer?._asPeer() {
+            peerAvatarImage(account: account, photo: .peer(peer, peer.smallProfileImage, peer.namePeerColor, peerDisplayLetters(peer), nil, nil), displayDimensions: CGSize(width: size.width * scale, height: size.height * scale), font: .avatar(13), genCap: true, synchronousLoad: false) |> map { $0.0 }
         } else {
-            signal = .single(emptyAvatarImage(size, type: .peer(colors: (theme.colors.peerColors(0).top.cgColor, theme.colors.peerColors(0).bottom.cgColor), letter: title.prefix(2).map(String.init), font: .avatar(13), cornerRadius: nil), bubble: false))
+            .single(emptyAvatarImage(size, type: .peer(colors: (theme.colors.peerColors(0).top.cgColor, theme.colors.peerColors(0).bottom.cgColor), letter: title.prefix(2).map(String.init), font: .avatar(13), cornerRadius: nil), bubble: false))
         }
         let disposable = (signal |> deliverOnMainQueue).start(next: { image in
             if let image { update(image, false) }
@@ -52,7 +48,7 @@ private func translationAction(_ text: String, window: PlatformWindow) -> (() ->
     }
 }
 
-private func showHoverMenu(name: String, peer: Peer?, link: inAppLink, context: (any AppAccountContext), event: PlatformInputEvent, view: LoomView) {
+private func showHoverMenu(name: String, peer: EnginePeer?, link: inAppLink, context: (any AppAccountContext), event: PlatformInputEvent, view: LoomView) {
     guard !LoomMenuPresenter.isShown, let window = view.hostWindow, window.isKeyWindow, view.bounds.contains(view.point(window.pointerLocation, fromHost: nil)) else { return }
     let facts: [String: Value] = ["kind": .string("hover"), "name": .string(name), "address": peer?.addressName.map(Value.string) ?? .null, "image": .string(HoverLinkAvatar.name)]
     var options = LoomMenuHost.Options()
@@ -99,14 +95,14 @@ public var globalLinkExecutor: TextViewInteractions {
             return (namedPeer(username, context: context) |> deliverOnMainQueue).start(next: { peer in
                 guard let peer else { return }
                 view.removeAllToolTips()
-                showHoverMenu(name: peer._asPeer().displayTitle, peer: peer._asPeer(), link: link, context: context, event: event, view: view)
+                showHoverMenu(name: peer._asPeer().displayTitle, peer: peer, link: link, context: context, event: event, view: view)
             })
         case let .route(.joinchat(_, hash), _, _):
             return (context.engine.peers.joinLinkInformation(hash) |> deliverOnMainQueue).start(next: { result in
                 view.removeAllToolTips()
                 switch result {
                 case let .alreadyJoined(peer), let .peek(peer, _):
-                    showHoverMenu(name: peer._asPeer().displayTitle, peer: peer._asPeer(), link: link, context: context, event: event, view: view)
+                    showHoverMenu(name: peer._asPeer().displayTitle, peer: peer, link: link, context: context, event: event, view: view)
                 case let .invite(invite):
                     showHoverMenu(name: invite.title, peer: nil, link: link, context: context, event: event, view: view)
                 case .invalidHash:
@@ -124,7 +120,7 @@ public var globalLinkExecutor: TextViewInteractions {
     interactions.translate = { text, window in
         translationAction(text, window: window).flatMap { open in LoomMenuHost.textItems("translation", facts: [:]) { _ in open() }.first }
     }
-    interactions.copyValue = { value, range in value.copy(range, trims: false, linkURL: { ($0 as? inAppLink)?.copied })?.write() == true }
+    interactions.copyValue = { value, range in FastSettings.enableRTF && value.copy(range, trims: false, linkURL: { ($0 as? inAppLink)?.copied })?.write() == true }
     return interactions
 }
 
